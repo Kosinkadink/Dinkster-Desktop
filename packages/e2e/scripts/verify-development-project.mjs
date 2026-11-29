@@ -329,18 +329,56 @@ try {
   )
   const nativeSource = process.env.DINKSTER_DEVELOPMENT_IMPORT_SOURCE
   if (nativeCaptions) {
+    const profileDirectory =
+      process.env.DINKSTER_DEVELOPMENT_STATUS_PROFILES === '1'
+        ? join(scratch, 'status-profiles')
+        : null
+    if (profileDirectory) await mkdir(profileDirectory)
     await app.evaluate(
-      (_electron, modulePath) => {
+      (_electron, { modulePath, profileDirectory }) => {
         const require = process
           .getBuiltinModule('module')
           .createRequire(modulePath)
         const { EnvironmentClient } = require(modulePath)
+        const { join } = require('node:path')
         globalThis.developmentCaptionOperations = []
         const original = EnvironmentClient.prototype.run
         EnvironmentClient.prototype.run = function (...args) {
           const timing = { operation: args[0].operation, started: Date.now() }
+          let receiver = this
+          if (profileDirectory && timing.operation === 'status') {
+            if (
+              this.prefix?.join(' ') !==
+                '-I -m dinkster_supervisor.environment' ||
+              this.toolsInput ||
+              this.wsl
+            ) {
+              throw new Error(
+                'Status profiling requires the explicit local tools Python',
+              )
+            }
+            timing.profile = join(
+              profileDirectory,
+              `${globalThis.developmentCaptionOperations.length}.pstats`,
+            )
+            const prefix = [
+              '-I',
+              '-m',
+              'cProfile',
+              '-o',
+              timing.profile,
+              ...this.prefix.slice(1),
+            ]
+            receiver = new Proxy(this, {
+              get(target, key, proxy) {
+                return key === 'prefix'
+                  ? prefix
+                  : Reflect.get(target, key, proxy)
+              },
+            })
+          }
           globalThis.developmentCaptionOperations.push(timing)
-          const pending = original.apply(this, args)
+          const pending = original.apply(receiver, args)
           void pending.then(
             () => {
               timing.finished = Date.now()
@@ -354,7 +392,10 @@ try {
           return pending
         }
       },
-      join(root, 'packages/desktop/dist/environment.js'),
+      {
+        modulePath: join(root, 'packages/desktop/dist/environment.js'),
+        profileDirectory,
+      },
     )
     await app.evaluate(() => {
       globalThis.developmentCaptionRequests = 0

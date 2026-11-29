@@ -119,6 +119,28 @@ export async function importFromEditor(
           input.id = 'development-native-source'
           input.hidden = true
           document.body.append(input)
+          const timing = { visibleAt: null }
+          const observer = new MutationObserver(() => {
+            const dialog = document.querySelector(
+              '[data-testid=canvas-import-dialog]',
+            )
+            if (!dialog) return
+            const bounds = dialog.getBoundingClientRect()
+            if (
+              bounds.width &&
+              bounds.height &&
+              getComputedStyle(dialog).visibility !== 'hidden'
+            ) {
+              timing.visibleAt = Date.now()
+              observer.disconnect()
+            }
+          })
+          window.developmentCaptionDialog = { timing, observer }
+          observer.observe(document.body, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+          })
         })
       await page.locator('#development-native-source').setInputFiles(file)
       const droppedAt = await page
@@ -285,6 +307,20 @@ export async function importFromEditor(
     }
     throw error
   } finally {
+    if (captions) {
+      const timing = await page
+        .evaluate(() => {
+          const observation = window.developmentCaptionDialog
+          observation?.observer.disconnect()
+          delete window.developmentCaptionDialog
+          return observation?.timing ?? null
+        })
+        .catch(() => null)
+      await writeFile(
+        join(artifacts, 'native-caption-dialog-timing.json'),
+        JSON.stringify(timing),
+      )
+    }
     page.off('request', request)
     page.off('pageerror', error)
   }

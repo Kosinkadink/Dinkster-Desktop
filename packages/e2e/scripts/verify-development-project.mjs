@@ -330,8 +330,11 @@ try {
   const nativeSource = process.env.DINKSTER_DEVELOPMENT_IMPORT_SOURCE
   if (nativeCaptions) {
     await app.evaluate(
-      async (_electron, moduleUrl) => {
-        const { EnvironmentClient } = await import(moduleUrl)
+      (_electron, modulePath) => {
+        const require = process
+          .getBuiltinModule('module')
+          .createRequire(modulePath)
+        const { EnvironmentClient } = require(modulePath)
         globalThis.developmentCaptionOperations = []
         const original = EnvironmentClient.prototype.run
         EnvironmentClient.prototype.run = function (...args) {
@@ -351,7 +354,7 @@ try {
           return pending
         }
       },
-      pathToFileURL(join(root, 'packages/desktop/dist/environment.js')).href,
+      join(root, 'packages/desktop/dist/environment.js'),
     )
     await app.evaluate(() => {
       globalThis.developmentCaptionRequests = 0

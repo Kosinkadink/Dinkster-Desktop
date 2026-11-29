@@ -340,6 +340,7 @@ try {
           .getBuiltinModule('module')
           .createRequire(modulePath)
         const { EnvironmentClient } = require(modulePath)
+        const { wslLocation } = require('./wsl.js')
         const { join } = require('node:path')
         globalThis.developmentCaptionOperations = []
         const original = EnvironmentClient.prototype.run
@@ -351,7 +352,7 @@ try {
               this.prefix?.join(' ') !==
                 '-I -m dinkster_supervisor.environment' ||
               this.toolsInput ||
-              this.wsl
+              wslLocation(args[0].root)
             ) {
               throw new Error(
                 'Status profiling requires the explicit local tools Python',

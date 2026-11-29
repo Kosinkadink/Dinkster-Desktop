@@ -90,69 +90,19 @@ export async function importFromEditor(
     } else {
       await page.locator('#development-native-source').setInputFiles(file)
       await page.locator('#development-native-source').evaluate((input) => {
-        const app = window.__dinksterTest.app
-        const identities = new WeakMap()
-        let nextIdentity = 0
-        const identity = (value) => {
-          if (!value) return null
-          if (!identities.has(value)) identities.set(value, ++nextIdentity)
-          return identities.get(value)
-        }
-        const events = []
-        const observe = (reason, detail = {}) => {
-          const tab = app.activeTab()
-          events.push({
-            reason,
-            at: performance.now(),
-            tab: identity(tab),
-            store: identity(tab?.store),
-            activeId: app.activeTabId.get(),
-            tabs: app.tabs.get().map((item) => ({
-              id: item.id,
-              tab: identity(item),
-              store: identity(item.store),
-            })),
-            sceneNodes: window.__dinksterTest.renderer
-              .getScene()
-              .nodes.map((node) => node.id),
-            dialog: !!document.querySelector(
-              '[data-testid=canvas-import-dialog]',
-            ),
-            ...detail,
-          })
-        }
-        const stops = [
-          app.tabs.subscribe(() => observe('tabs')),
-          app.activeTabId.subscribe(() => observe('active-tab')),
-          app.tabTargets.subscribe(() => observe('targets')),
-        ]
-        window.__nativeCanvasObservation = {
-          events,
-          stop: () => {
-            observe('finish')
-            stops.forEach((stop) => stop())
-          },
-        }
         const transfer = new DataTransfer()
         transfer.items.add(input.files[0])
         const canvas = document.querySelector('[data-testid=graph-canvas]')
         const bounds = canvas.getBoundingClientRect()
-        const event = new DragEvent('drop', {
-          bubbles: true,
-          cancelable: true,
-          clientX: bounds.left + bounds.width / 2,
-          clientY: bounds.top + bounds.height / 2,
-          dataTransfer: transfer,
-        })
-        observe('before-drop', {
-          canvases: document.querySelectorAll('[data-testid=graph-canvas]')
-            .length,
-          bounds: bounds.toJSON(),
-          types: [...transfer.types],
-          files: transfer.files.length,
-        })
-        canvas.dispatchEvent(event)
-        observe('after-drop', { defaultPrevented: event.defaultPrevented })
+        canvas.dispatchEvent(
+          new DragEvent('drop', {
+            bubbles: true,
+            cancelable: true,
+            clientX: bounds.left + bounds.width / 2,
+            clientY: bounds.top + bounds.height / 2,
+            dataTransfer: transfer,
+          }),
+        )
       })
       const dialog = page.getByTestId('canvas-import-dialog')
       await expect(dialog).toBeVisible()
@@ -246,20 +196,5 @@ export async function importFromEditor(
   } finally {
     page.off('request', request)
     page.off('pageerror', error)
-    if (surface === 'canvas') {
-      await page
-        .evaluate(() => {
-          const observation = window.__nativeCanvasObservation
-          observation?.stop()
-          delete window.__nativeCanvasObservation
-          return observation?.events ?? []
-        })
-        .then((events) =>
-          writeFile(
-            join(artifacts, 'native-canvas-observation.json'),
-            JSON.stringify(events, null, 2),
-          ),
-        )
-    }
   }
 }

@@ -40,6 +40,12 @@ export async function importFromEditor(
   )
   const uploads = []
   const errors = []
+  const guards = []
+  const diagnostic = (message) => {
+    const text = message.text()
+    if (text.startsWith('[asset-field-import]'))
+      guards.push({ time: new Date().toISOString(), text })
+  }
   const request = (value) => {
     if (
       value.method() === 'POST' &&
@@ -48,6 +54,7 @@ export async function importFromEditor(
       uploads.push(new URL(value.url()).pathname)
   }
   const error = (value) => errors.push(value.message)
+  page.on('console', diagnostic)
   page.on('request', request)
   page.on('pageerror', error)
   try {
@@ -194,7 +201,12 @@ export async function importFromEditor(
       .catch(() => {})
     throw error
   } finally {
+    page.off('console', diagnostic)
     page.off('request', request)
     page.off('pageerror', error)
+    await writeFile(
+      join(artifacts, `native-${surface}-guards.json`),
+      JSON.stringify(guards, null, 2),
+    )
   }
 }

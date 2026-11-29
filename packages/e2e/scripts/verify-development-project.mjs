@@ -582,6 +582,20 @@ try {
 } catch (error) {
   receipt.status = 'failed'
   receipt.error = String(error)
+  if (app) {
+    receipt.nativeImportFailure = await app
+      .evaluate(() => {
+        const proof = globalThis.developmentImportProof
+        if (!proof) return null
+        const { completed, ...observed } = proof
+        return {
+          ...observed,
+          responsePending:
+            completed !== undefined && proof.events === undefined,
+        }
+      })
+      .catch(() => null)
+  }
   if (manager && !manager.isClosed()) {
     receipt.visibleText = await manager
       .locator('body')

@@ -174,6 +174,18 @@ export async function importFromEditor(
     return { asset, uploads, pageErrors: errors }
   } catch (error) {
     await page
+      .evaluate(() => ({
+        document: window.__dinksterTest.app.activeTab().store.doc,
+        visibleText: document.body.innerText,
+      }))
+      .then((state) =>
+        writeFile(
+          join(artifacts, `native-${surface}-failure.json`),
+          JSON.stringify({ ...state, uploads, pageErrors: errors }, null, 2),
+        ),
+      )
+      .catch(() => {})
+    await page
       .screenshot({ path: join(artifacts, `native-${surface}-failure.png`) })
       .catch(() => {})
     throw error

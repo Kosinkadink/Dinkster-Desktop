@@ -50,13 +50,13 @@ const nativeCaller = process.env.DINKSTER_DEVELOPMENT_IMPORT_SURFACE
 const nativeDocument = process.env.DINKSTER_DEVELOPMENT_IMPORT_DOCUMENT
 if (
   nativeCaller &&
-  (!['field', 'canvas'].includes(nativeCaller) ||
+  (!['field', 'canvas', 'captions'].includes(nativeCaller) ||
     !frontendSource ||
     !nativeDocument ||
     !process.env.DINKSTER_DEVELOPMENT_IMPORT_SOURCE)
 )
   throw new Error(
-    'Native caller checks require field/canvas, a source frontend, retained workflow and source file',
+    'Native caller checks require field/canvas/captions, a source frontend, retained workflow and source file',
   )
 const project = join(scratch, 'project')
 const portServer = createServer()
@@ -326,7 +326,32 @@ try {
     ],
   )
   const nativeSource = process.env.DINKSTER_DEVELOPMENT_IMPORT_SOURCE
-  if (nativeSource) {
+  if (nativeCaller === 'captions') {
+    await app.evaluate(() => {
+      globalThis.developmentCaptionRequests = 0
+      const original = globalThis.fetch
+      globalThis.fetch = async (url, options) => {
+        if (new URL(url).pathname === '/api/mounts/import-file') {
+          globalThis.developmentCaptionRequests += 1
+          throw new Error('Caption inspection must not import a file')
+        }
+        return original(url, options)
+      }
+    })
+    receipt.nativeCaptions = await importFromEditor(
+      engine,
+      resolve(nativeSource),
+      nativeDocument,
+      nativeCaller,
+      scratch,
+    )
+    const importRequests = await app.evaluate(
+      () => globalThis.developmentCaptionRequests,
+    )
+    assert.equal(importRequests, 0)
+    receipt.nativeCaptions.importRequests = importRequests
+  }
+  if (nativeSource && nativeCaller !== 'captions') {
     const file = resolve(nativeSource)
     const size = (await stat(file)).size
     const mediaType = process.env.DINKSTER_DEVELOPMENT_IMPORT_TYPE

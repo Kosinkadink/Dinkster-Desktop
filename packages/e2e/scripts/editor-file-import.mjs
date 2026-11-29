@@ -51,7 +51,7 @@ export async function importFromEditor(
   page.on('request', request)
   page.on('pageerror', error)
   try {
-    if (surface === 'field') {
+    if (surface === 'field' || surface === 'captions') {
       const point = await page.waitForFunction(
         ({ node: id, input }) => {
           const renderer = window.__dinksterTest.renderer
@@ -82,12 +82,38 @@ export async function importFromEditor(
       await page.mouse.click(position.x, position.y)
       const editor = page.locator('[data-editor-surface="asset-quick-list"]')
       await expect(editor.locator('.asset-quick-list')).toBeVisible()
+      if (surface === 'captions') {
+        await expect(editor).toContainText('Any size')
+        await expect(editor).not.toContainText('Up to')
+      }
       await page.screenshot({
         path: join(artifacts, 'native-field-before.png'),
       })
-      await editor.locator('input[type=file]').setInputFiles(file)
-      await expect(editor).toHaveCount(0)
-    } else {
+      if (surface === 'captions') {
+        await editor
+          .getByRole('button', { name: 'Browse folders', exact: true })
+          .click()
+        const picker = page.getByTestId('asset-editor')
+        await expect(picker).toBeVisible()
+        await expect(picker).not.toContainText('Up to')
+        await page.screenshot({
+          path: join(artifacts, 'native-picker-caption.png'),
+        })
+        await page.keyboard.press('Escape')
+        await expect(picker).toHaveCount(0)
+        await page.evaluate(() => {
+          const input = document.createElement('input')
+          input.type = 'file'
+          input.id = 'development-native-source'
+          input.hidden = true
+          document.body.append(input)
+        })
+      } else {
+        await editor.locator('input[type=file]').setInputFiles(file)
+        await expect(editor).toHaveCount(0)
+      }
+    }
+    if (surface !== 'field') {
       await page.locator('#development-native-source').setInputFiles(file)
       await page.locator('#development-native-source').evaluate((input) => {
         const transfer = new DataTransfer()
@@ -109,6 +135,32 @@ export async function importFromEditor(
       await page.screenshot({
         path: join(artifacts, 'native-canvas-before.png'),
       })
+      if (surface === 'captions') {
+        await expect(dialog).not.toContainText('Up to')
+        await dialog
+          .getByRole('button', { name: 'Cancel import', exact: true })
+          .click()
+        await expect(dialog).toHaveCount(0)
+        const after = await page.evaluate(
+          () => window.__dinksterTest.app.activeTab().store.doc,
+        )
+        assert.deepEqual(
+          after,
+          document,
+          'Caption inspection must not edit the workflow',
+        )
+        assert.deepEqual(
+          uploads,
+          [],
+          'Caption inspection must not upload a file',
+        )
+        assert.deepEqual(errors, [])
+        await writeFile(
+          join(artifacts, 'native-caption-document.json'),
+          JSON.stringify(after, null, 2),
+        )
+        return { uploads, pageErrors: errors, unchanged: true }
+      }
       await dialog
         .getByRole('button', { name: 'Import video', exact: true })
         .click()

@@ -178,6 +178,7 @@ export async function importFromEditor(
         await expect(dialog).not.toContainText(/up to/i)
         await dialog
           .getByRole('button', { name: 'Cancel import', exact: true })
+          .filter({ hasText: /^Cancel import$/ })
           .click()
         await expect(dialog).toHaveCount(0)
         const after = await page.evaluate(

@@ -27,6 +27,7 @@ export async function importFromEditor(
         ?.registry.get()
         ?.schemas.has(type),
     graph.nodes[field.node].type,
+    { timeout: 30_000 },
   )
   await page.evaluate(async (document) => {
     await window.__dinksterTest.app.openDocument(document, 'Native caller')
@@ -51,28 +52,32 @@ export async function importFromEditor(
   page.on('pageerror', error)
   try {
     if (surface === 'field') {
-      const point = await page.waitForFunction(({ node: id, input }) => {
-        const renderer = window.__dinksterTest.renderer
-        const node = renderer.getScene().nodes.find((node) => node.id === id)
-        const row = node?.layout.rows.find(
-          (row) => row.kind === 'widget' && row.inputId === input,
-        )
-        if (!row) return undefined
-        const viewport = renderer.getViewport()
-        const rect = document
-          .querySelector('[data-testid=graph-canvas]')
-          .getBoundingClientRect()
-        return {
-          x:
-            rect.left +
-            (node.x + node.layout.width / 2) * viewport.scale +
-            viewport.x,
-          y:
-            rect.top +
-            (node.y + row.y + row.height / 2) * viewport.scale +
-            viewport.y,
-        }
-      }, field)
+      const point = await page.waitForFunction(
+        ({ node: id, input }) => {
+          const renderer = window.__dinksterTest.renderer
+          const node = renderer.getScene().nodes.find((node) => node.id === id)
+          const row = node?.layout.rows.find(
+            (row) => row.kind === 'widget' && row.inputId === input,
+          )
+          if (!row) return undefined
+          const viewport = renderer.getViewport()
+          const rect = document
+            .querySelector('[data-testid=graph-canvas]')
+            .getBoundingClientRect()
+          return {
+            x:
+              rect.left +
+              (node.x + node.layout.width / 2) * viewport.scale +
+              viewport.x,
+            y:
+              rect.top +
+              (node.y + row.y + row.height / 2) * viewport.scale +
+              viewport.y,
+          }
+        },
+        field,
+        { timeout: 30_000 },
+      )
       const position = await point.jsonValue()
       await page.mouse.click(position.x, position.y)
       const editor = page.locator('[data-editor-surface="asset-quick-list"]')

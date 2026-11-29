@@ -85,50 +85,6 @@ export async function importFromEditor(
       await page.screenshot({
         path: join(artifacts, 'native-field-before.png'),
       })
-      await page.evaluate(({ node, input }) => {
-        const { app, renderer } = window.__dinksterTest
-        const tab = app.activeTab()
-        const store = tab.store
-        const backend = app.backendForTab(tab)
-        const registry = app.registryForTab(tab)
-        const events = []
-        const record = (event) => {
-          events.push({
-            event,
-            time: new Date().toISOString(),
-            tabPresent: app.tabs.get().includes(tab),
-            activeTabSame: app.activeTab() === tab,
-            storeSame: tab.store === store,
-            backendSame: app.backendForTab(tab) === backend,
-            registrySame: app.registryForTab(tab) === registry,
-            status: backend.connection.status.get(),
-            value: structuredClone(
-              store.doc.graphs[store.doc.root].nodes[node]?.values[input],
-            ),
-            row: structuredClone(
-              renderer
-                .getScene()
-                .nodes.find((item) => item.id === node)
-                ?.layout.rows.find(
-                  (item) => item.kind === 'widget' && item.inputId === input,
-                ),
-            ),
-          })
-        }
-        const subscriptions = [
-          app.tabs.subscribe(() => record('tabs')),
-          backend.registry.subscribe(() => record('registry')),
-          backend.connection.status.subscribe(() => record('connection')),
-          store.document.subscribe(() => record('document')),
-        ]
-        record('before-file-selection')
-        window.__dinksterImportContext = () => {
-          record('finished')
-          for (const remove of subscriptions) remove()
-          delete window.__dinksterImportContext
-          return events
-        }
-      }, field)
       await editor.locator('input[type=file]').setInputFiles(file)
       await expect(editor).toHaveCount(0)
     } else {
@@ -240,16 +196,5 @@ export async function importFromEditor(
   } finally {
     page.off('request', request)
     page.off('pageerror', error)
-    if (surface === 'field') {
-      await page
-        .evaluate(() => window.__dinksterImportContext?.())
-        .then((events) =>
-          writeFile(
-            join(artifacts, 'native-field-context.json'),
-            JSON.stringify(events ?? [], null, 2),
-          ),
-        )
-        .catch(() => {})
-    }
   }
 }

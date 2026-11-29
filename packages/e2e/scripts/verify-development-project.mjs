@@ -329,11 +329,30 @@ try {
   if (nativeCaller === 'captions') {
     await app.evaluate(() => {
       globalThis.developmentCaptionRequests = 0
+      globalThis.developmentCaptionTimings = []
       const original = globalThis.fetch
       globalThis.fetch = async (url, options) => {
-        if (new URL(url).pathname === '/api/mounts/import-file') {
+        const path = new URL(url).pathname
+        if (path === '/api/mounts/import-file') {
           globalThis.developmentCaptionRequests += 1
           throw new Error('Caption inspection must not import a file')
+        }
+        if (
+          path === '/api/mounts/locations' ||
+          path === '/api/mounts/resolve-path'
+        ) {
+          const timing = { path, started: Date.now() }
+          globalThis.developmentCaptionTimings.push(timing)
+          try {
+            const response = await original(url, options)
+            timing.status = response.status
+            return response
+          } catch (error) {
+            timing.error = String(error)
+            throw error
+          } finally {
+            timing.finished = Date.now()
+          }
         }
         return original(url, options)
       }
@@ -638,6 +657,14 @@ try {
   }
   throw error
 } finally {
+  if (nativeCaller === 'captions' && app) {
+    receipt.nativeCaptionTimings = await app
+      .evaluate(() => ({
+        requests: globalThis.developmentCaptionTimings,
+        importRequests: globalThis.developmentCaptionRequests,
+      }))
+      .catch(() => null)
+  }
   const passed = receipt.status === 'passed'
   const cleanup = await Promise.allSettled([
     originalFrontend === undefined

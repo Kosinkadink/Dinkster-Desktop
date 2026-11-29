@@ -50,6 +50,7 @@ export async function importFromEditor(
   const error = (value) => errors.push(value.message)
   page.on('request', request)
   page.on('pageerror', error)
+  let awaitingCanvas = false
   try {
     if (surface === 'field' || surface === 'captions') {
       const point = await page.waitForFunction(
@@ -84,7 +85,7 @@ export async function importFromEditor(
       await expect(editor.locator('.asset-quick-list')).toBeVisible()
       if (surface === 'captions') {
         await expect(editor).toContainText('Any size')
-        await expect(editor).not.toContainText('Up to')
+        await expect(editor).not.toContainText(/up to/i)
       }
       await page.screenshot({
         path: join(artifacts, 'native-field-before.png'),
@@ -95,7 +96,10 @@ export async function importFromEditor(
           .click()
         const picker = page.getByTestId('asset-editor')
         await expect(picker).toBeVisible()
-        await expect(picker).not.toContainText('Up to')
+        await expect(
+          picker.getByText('Loading video sources', { exact: true }),
+        ).toHaveCount(0)
+        await expect(picker).not.toContainText(/up to/i)
         await page.screenshot({
           path: join(artifacts, 'native-picker-caption.png'),
         })
@@ -131,12 +135,14 @@ export async function importFromEditor(
         )
       })
       const dialog = page.getByTestId('canvas-import-dialog')
+      awaitingCanvas = true
       await expect(dialog).toBeVisible()
+      awaitingCanvas = false
       await page.screenshot({
         path: join(artifacts, 'native-canvas-before.png'),
       })
       if (surface === 'captions') {
-        await expect(dialog).not.toContainText('Up to')
+        await expect(dialog).not.toContainText(/up to/i)
         await dialog
           .getByRole('button', { name: 'Cancel import', exact: true })
           .click()
@@ -244,6 +250,24 @@ export async function importFromEditor(
     await page
       .screenshot({ path: join(artifacts, `native-${surface}-failure.png`) })
       .catch(() => {})
+    if (surface === 'captions' && awaitingCanvas) {
+      const started = Date.now()
+      const lateDialog = await page
+        .getByTestId('canvas-import-dialog')
+        .waitFor({ state: 'visible', timeout: 15_000 })
+        .then(
+          () => true,
+          () => false,
+        )
+      await writeFile(
+        join(artifacts, 'native-caption-late-dialog.json'),
+        JSON.stringify(
+          { lateDialog, observedMs: Date.now() - started },
+          null,
+          2,
+        ),
+      )
+    }
     throw error
   } finally {
     page.off('request', request)

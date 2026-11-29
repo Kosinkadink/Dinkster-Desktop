@@ -50,7 +50,80 @@ export async function importFromEditor(
   const error = (value) => errors.push(value.message)
   page.on('request', request)
   page.on('pageerror', error)
+  let debuggerSession
   try {
+    if (
+      surface === 'field' &&
+      process.env.DINKSTER_DEVELOPMENT_IMPORT_TRACE === '1'
+    ) {
+      debuggerSession = await page.context().newCDPSession(page)
+      const scripts = []
+      debuggerSession.on('Debugger.scriptParsed', (script) =>
+        scripts.push(script),
+      )
+      await debuggerSession.send('Debugger.enable')
+      const script = scripts.find((script) =>
+        script.url.split('?')[0].endsWith('/src/asset-field-imports.ts'),
+      )
+      assert.ok(script, 'The actual field import controller must be loaded')
+      const { scriptSource } = await debuggerSession.send(
+        'Debugger.getScriptSource',
+        { scriptId: script.scriptId },
+      )
+      await page.evaluate(() => {
+        window.__nativeFieldTrace = []
+      })
+      for (const [statement, observation] of [
+        [
+          'const editor = { ...opened };',
+          `{ phase: 'entered', targetKind: opened.target.kind,
+            execution: opened.tab.execution !== undefined,
+            allowed: assetQuickListAllowed(opened.spec, opened.declaredType, opened.mergeableTypes) }`,
+        ],
+        [
+          'if (!targetCurrent(editor)) return;',
+          `{
+          phase: 'start', targetCurrent: targetCurrent(editor),
+          tabPresent: app.tabs.get().includes(editor.tab),
+          editor: { graphId: editor.graphId, target: editor.target, spec: editor.spec,
+            declaredType: editor.declaredType, sourceFilename: editor.sourceFilename },
+          row: window.__dinksterTest.renderer.getScene().nodes.find(node => node.id === target.nodeId)
+            ?.layout.rows.find(row => row.kind === 'widget' && row.valueKey === target.valueKey)
+        }`,
+        ],
+        [
+          'abort.abort();',
+          `{
+          phase: 'cancel', connectionChanged, committing, aborted: abort.signal.aborted,
+          ownsOperation: operations.get(key) === operation,
+          tabPresent: app.tabs.get().includes(tab), sameStore: tab.store === store,
+          execution: tab.execution !== undefined, sameBackend: app.backendForTab(tab) === backend,
+          sameRegistry: app.registryForTab(tab) === registry, sameProject: activeProjectId() === project,
+          sameValue: JSON.stringify(storedValue()) === JSON.stringify(before),
+          targetCurrent: targetCurrent(editor),
+          row: window.__dinksterTest.renderer.getScene().nodes.find(node => node.id === target.nodeId)
+            ?.layout.rows.find(row => row.kind === 'widget' && row.valueKey === target.valueKey)
+        }`,
+        ],
+      ]) {
+        const offset = scriptSource.indexOf(statement)
+        assert.ok(
+          offset >= 0,
+          `Missing field controller tracepoint: ${statement}`,
+        )
+        const preceding = scriptSource.slice(0, offset).split('\n')
+        await debuggerSession.send('Debugger.setBreakpoint', {
+          location: {
+            scriptId: script.scriptId,
+            lineNumber: preceding.length - 1,
+            columnNumber: preceding.at(-1).length,
+          },
+          condition: `(() => { try { window.__nativeFieldTrace.push(${observation}) }
+            catch (error) { window.__nativeFieldTrace.push({ error: String(error) }) }
+            return false })()`,
+        })
+      }
+    }
     if (surface === 'field') {
       const point = await page.waitForFunction(
         ({ node: id, input }) => {
@@ -190,6 +263,18 @@ export async function importFromEditor(
       .catch(() => {})
     throw error
   } finally {
+    if (debuggerSession) {
+      await page
+        .evaluate(() => window.__nativeFieldTrace)
+        .then((trace) =>
+          writeFile(
+            join(artifacts, 'native-field-trace.json'),
+            JSON.stringify(trace, null, 2),
+          ),
+        )
+        .catch(() => {})
+      await debuggerSession.detach().catch(() => {})
+    }
     page.off('request', request)
     page.off('pageerror', error)
   }

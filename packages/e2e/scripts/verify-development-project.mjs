@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { importFromEditor } from './editor-file-import.mjs'
 import { installationManager } from './installation-manager.mjs'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -45,6 +46,18 @@ if ([frontendSource, frontendDev, frontendGit].filter(Boolean).length > 1)
   )
 if (frontendGit && !frontendGit.startsWith('https://'))
   throw new Error('frontend Git selection requires an explicit HTTPS source')
+const nativeCaller = process.env.DINKSTER_DEVELOPMENT_IMPORT_SURFACE
+const nativeDocument = process.env.DINKSTER_DEVELOPMENT_IMPORT_DOCUMENT
+if (
+  nativeCaller &&
+  (!['field', 'canvas'].includes(nativeCaller) ||
+    !frontendSource ||
+    !nativeDocument ||
+    !process.env.DINKSTER_DEVELOPMENT_IMPORT_SOURCE)
+)
+  throw new Error(
+    'Native caller checks require field/canvas, a source frontend, retained workflow and source file',
+  )
 const project = join(scratch, 'project')
 const portServer = createServer()
 await new Promise((done) => portServer.listen(0, '127.0.0.1', done))
@@ -97,6 +110,7 @@ try {
     process.env.DINKSTER_NATIVE_BACKEND = `http://127.0.0.1:${port}`
     frontendServer = await createViteServer({
       root: appRoot,
+      ...(nativeCaller ? { mode: 'test' } : {}),
       server: { host: '127.0.0.1', port: 0 },
     })
     await frontendServer.listen()
@@ -329,15 +343,37 @@ try {
       backend,
     )
     assert.equal(capabilities.importFile, true)
+    if (nativeCaller) assert.equal(capabilities.importProgress, true)
     await app.evaluate(() => {
       globalThis.developmentImportProof = { requests: 0, bytes: 0 }
       const original = globalThis.fetch
-      globalThis.fetch = (url, options) => {
+      globalThis.fetch = async (url, options) => {
         if (new URL(url).pathname === '/api/mounts/import-file') {
-          globalThis.developmentImportProof.requests += 1
-          globalThis.developmentImportProof.bytes += Buffer.byteLength(
-            options.body,
-          )
+          const proof = globalThis.developmentImportProof
+          proof.requests += 1
+          proof.bytes += Buffer.byteLength(options.body)
+          proof.accept = options.headers.accept
+          const response = await original(url, options)
+          proof.completed = response
+            .clone()
+            .text()
+            .then((text) => {
+              proof.events =
+                proof.accept === 'application/x-ndjson'
+                  ? text
+                      .trim()
+                      .split('\n')
+                      .map((line) => JSON.parse(line))
+                  : [
+                      {
+                        type: 'result',
+                        status: response.status,
+                        body: JSON.parse(text),
+                      },
+                    ]
+            })
+          proof.completed.catch(() => {})
+          return response
         }
         return original(url, options)
       }
@@ -373,28 +409,62 @@ try {
         }
       }
     })
-    await engine.locator('#development-native-source').setInputFiles(file)
-    const result = await engine.evaluate(
-      async ({ backend, mediaType }) => {
-        const file = document.querySelector('#development-native-source')
-          .files[0]
-        return window.dinksterDesktop.importFile(backend, file, {
-          name: file.name,
-          mediaType,
-        })
-      },
-      { backend, mediaType },
-    )
+    let caller
+    let result
+    if (nativeCaller) {
+      caller = await importFromEditor(
+        engine,
+        file,
+        nativeDocument,
+        nativeCaller,
+        scratch,
+      )
+      result = { status: 'imported', asset: caller.asset }
+    } else {
+      await engine.locator('#development-native-source').setInputFiles(file)
+      result = await engine.evaluate(
+        async ({ backend, mediaType }) => {
+          const file = document.querySelector('#development-native-source')
+            .files[0]
+          return window.dinksterDesktop.importFile(backend, file, {
+            name: file.name,
+            mediaType,
+          })
+        },
+        { backend, mediaType },
+      )
+    }
     assert.equal(result.status, 'imported')
     assert.equal(result.asset.size, size)
-    assert.equal(result.asset.name, basename(file))
+    if (!nativeCaller) assert.equal(result.asset.name, basename(file))
     assert.match(result.asset.virtualPath, /^mounts\//)
-    const proof = await app.evaluate(() => globalThis.developmentImportProof)
+    const proof = await app.evaluate(async () => {
+      await globalThis.developmentImportProof.completed
+      const { completed, ...proof } = globalThis.developmentImportProof
+      return proof
+    })
     assert.equal(proof.requests, 1)
     assert.ok(
       proof.bytes < size,
       'Native import must send path metadata, not source bytes',
     )
+    const terminal = proof.events.at(-1)
+    assert.equal(terminal.type, 'result')
+    assert.ok([200, 201].includes(terminal.status))
+    assert.deepEqual(terminal.body.asset, result.asset)
+    if (nativeCaller) {
+      assert.equal(proof.accept, 'application/x-ndjson')
+      const progress = proof.events.slice(0, -1)
+      assert.equal(progress[0].phase, 'copying')
+      assert.equal(progress[0].received, 0)
+      assert.equal(progress.at(-1).phase, 'publishing')
+      assert.equal(progress.at(-1).received, size)
+      for (const [index, event] of progress.entries()) {
+        assert.equal(event.type, 'progress')
+        assert.equal(event.total, size)
+        if (index) assert.ok(event.received >= progress[index - 1].received)
+      }
+    }
     const readbackUrl = new URL(
       `/api/assets/${encodeURIComponent(result.asset.digest)}`,
       backend,
@@ -423,6 +493,9 @@ try {
       capabilities,
       importRequests: proof.requests,
       requestBytes: proof.bytes,
+      ...(nativeCaller
+        ? { surface: nativeCaller, caller, events: proof.events }
+        : {}),
     }
   }
   const served = await fetch(`http://127.0.0.1:${port}/`)

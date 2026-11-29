@@ -47,16 +47,18 @@ if ([frontendSource, frontendDev, frontendGit].filter(Boolean).length > 1)
 if (frontendGit && !frontendGit.startsWith('https://'))
   throw new Error('frontend Git selection requires an explicit HTTPS source')
 const nativeCaller = process.env.DINKSTER_DEVELOPMENT_IMPORT_SURFACE
+const nativeCaptions =
+  nativeCaller === 'captions' || nativeCaller === 'canvas-caption'
 const nativeDocument = process.env.DINKSTER_DEVELOPMENT_IMPORT_DOCUMENT
 if (
   nativeCaller &&
-  (!['field', 'canvas', 'captions'].includes(nativeCaller) ||
+  (!['field', 'canvas', 'captions', 'canvas-caption'].includes(nativeCaller) ||
     !frontendSource ||
     !nativeDocument ||
     !process.env.DINKSTER_DEVELOPMENT_IMPORT_SOURCE)
 )
   throw new Error(
-    'Native caller checks require field/canvas/captions, a source frontend, retained workflow and source file',
+    'Native caller checks require field/canvas/captions/canvas-caption, a source frontend, retained workflow and source file',
   )
 const project = join(scratch, 'project')
 const portServer = createServer()
@@ -326,7 +328,31 @@ try {
     ],
   )
   const nativeSource = process.env.DINKSTER_DEVELOPMENT_IMPORT_SOURCE
-  if (nativeCaller === 'captions') {
+  if (nativeCaptions) {
+    await app.evaluate(
+      async (_electron, moduleUrl) => {
+        const { EnvironmentClient } = await import(moduleUrl)
+        globalThis.developmentCaptionOperations = []
+        const original = EnvironmentClient.prototype.run
+        EnvironmentClient.prototype.run = function (...args) {
+          const timing = { operation: args[0].operation, started: Date.now() }
+          globalThis.developmentCaptionOperations.push(timing)
+          const pending = original.apply(this, args)
+          void pending.then(
+            () => {
+              timing.finished = Date.now()
+              timing.failed = false
+            },
+            () => {
+              timing.finished = Date.now()
+              timing.failed = true
+            },
+          )
+          return pending
+        }
+      },
+      pathToFileURL(join(root, 'packages/desktop/dist/environment.js')).href,
+    )
     await app.evaluate(() => {
       globalThis.developmentCaptionRequests = 0
       globalThis.developmentCaptionTimings = []
@@ -370,7 +396,7 @@ try {
     assert.equal(importRequests, 0)
     receipt.nativeCaptions.importRequests = importRequests
   }
-  if (nativeSource && nativeCaller !== 'captions') {
+  if (nativeSource && !nativeCaptions) {
     const file = resolve(nativeSource)
     const size = (await stat(file)).size
     const mediaType = process.env.DINKSTER_DEVELOPMENT_IMPORT_TYPE
@@ -657,10 +683,11 @@ try {
   }
   throw error
 } finally {
-  if (nativeCaller === 'captions' && app) {
+  if (nativeCaptions && app) {
     receipt.nativeCaptionTimings = await app
       .evaluate(() => ({
         requests: globalThis.developmentCaptionTimings,
+        operations: globalThis.developmentCaptionOperations,
         importRequests: globalThis.developmentCaptionRequests,
       }))
       .catch(() => null)

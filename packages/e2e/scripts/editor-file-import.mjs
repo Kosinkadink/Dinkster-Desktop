@@ -10,6 +10,7 @@ export async function importFromEditor(
   surface,
   artifacts,
 ) {
+  const captions = surface === 'captions' || surface === 'canvas-caption'
   const document = JSON.parse(await readFile(documentPath, 'utf8'))
   const graph = document.graphs[document.root]
   const fields = Object.values(graph.nodes).flatMap((node) =>
@@ -105,6 +106,13 @@ export async function importFromEditor(
         })
         await page.keyboard.press('Escape')
         await expect(picker).toHaveCount(0)
+      } else {
+        await editor.locator('input[type=file]').setInputFiles(file)
+        await expect(editor).toHaveCount(0)
+      }
+    }
+    if (surface !== 'field') {
+      if (captions)
         await page.evaluate(() => {
           const input = document.createElement('input')
           input.type = 'file'
@@ -112,28 +120,31 @@ export async function importFromEditor(
           input.hidden = true
           document.body.append(input)
         })
-      } else {
-        await editor.locator('input[type=file]').setInputFiles(file)
-        await expect(editor).toHaveCount(0)
-      }
-    }
-    if (surface !== 'field') {
       await page.locator('#development-native-source').setInputFiles(file)
-      await page.locator('#development-native-source').evaluate((input) => {
-        const transfer = new DataTransfer()
-        transfer.items.add(input.files[0])
-        const canvas = document.querySelector('[data-testid=graph-canvas]')
-        const bounds = canvas.getBoundingClientRect()
-        canvas.dispatchEvent(
-          new DragEvent('drop', {
-            bubbles: true,
-            cancelable: true,
-            clientX: bounds.left + bounds.width / 2,
-            clientY: bounds.top + bounds.height / 2,
-            dataTransfer: transfer,
-          }),
+      const droppedAt = await page
+        .locator('#development-native-source')
+        .evaluate((input) => {
+          const transfer = new DataTransfer()
+          transfer.items.add(input.files[0])
+          const canvas = document.querySelector('[data-testid=graph-canvas]')
+          const bounds = canvas.getBoundingClientRect()
+          const started = Date.now()
+          canvas.dispatchEvent(
+            new DragEvent('drop', {
+              bubbles: true,
+              cancelable: true,
+              clientX: bounds.left + bounds.width / 2,
+              clientY: bounds.top + bounds.height / 2,
+              dataTransfer: transfer,
+            }),
+          )
+          return started
+        })
+      if (captions)
+        await writeFile(
+          join(artifacts, 'native-caption-drop.json'),
+          JSON.stringify({ droppedAt }),
         )
-      })
       const dialog = page.getByTestId('canvas-import-dialog')
       awaitingCanvas = true
       await expect(dialog).toBeVisible()
@@ -141,7 +152,7 @@ export async function importFromEditor(
       await page.screenshot({
         path: join(artifacts, 'native-canvas-before.png'),
       })
-      if (surface === 'captions') {
+      if (captions) {
         await expect(dialog).not.toContainText(/up to/i)
         await dialog
           .getByRole('button', { name: 'Cancel import', exact: true })
@@ -250,7 +261,7 @@ export async function importFromEditor(
     await page
       .screenshot({ path: join(artifacts, `native-${surface}-failure.png`) })
       .catch(() => {})
-    if (surface === 'captions' && awaitingCanvas) {
+    if (captions && awaitingCanvas) {
       const started = Date.now()
       const lateDialog = await page
         .getByTestId('canvas-import-dialog')
@@ -267,6 +278,10 @@ export async function importFromEditor(
           2,
         ),
       )
+      if (lateDialog)
+        await page.screenshot({
+          path: join(artifacts, 'native-caption-late-canvas.png'),
+        })
     }
     throw error
   } finally {

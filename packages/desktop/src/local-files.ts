@@ -41,7 +41,7 @@ export function requireLocalFiles(backendUrl: unknown, managedUrl: string | unde
 }
 
 /** Only the managed backend supplies host paths; renderer input is identity only. */
-export async function assetLocations(backendUrl: string, input: unknown, project: string, distribution?: string): Promise<readonly { path: string; root: string }[]> {
+export async function assetLocations(backendUrl: string, input: unknown, project: string, distribution?: string, choice?: unknown): Promise<readonly { path: string; root: string }[]> {
   if (!input || typeof input !== 'object') throw new Error('Invalid local asset identity')
   const asset = input as DesktopAssetIdentity
   if (Object.keys(asset).some((key) => !['digest', 'scope', 'project'].includes(key))
@@ -49,13 +49,23 @@ export async function assetLocations(backendUrl: string, input: unknown, project
     || asset.scope !== 'local' || !validProjectId(asset.project) || asset.project !== project) {
     throw new Error('Invalid local asset identity or requesting project')
   }
+  const chosen = choice as { storage?: unknown; virtualPath?: unknown } | undefined
+  if (choice !== undefined && (!chosen || typeof chosen !== 'object'
+    || (chosen.storage === 'vault' ? Object.keys(chosen).length !== 1
+      : chosen.storage !== 'mount' || Object.keys(chosen).length !== 2
+        || Object.keys(chosen).some((key) => !['storage', 'virtualPath'].includes(key))
+        || typeof chosen.virtualPath !== 'string' || !/^mounts\/[^/]+\/.+/.test(chosen.virtualPath)
+        || chosen.virtualPath.includes('\\') || chosen.virtualPath.includes('\0')
+        || chosen.virtualPath.split('/').some((part) => !part || part === '.' || part === '..')))) {
+    throw new Error('Invalid local asset location identity')
+  }
   const url = new URL('/api/mounts/locations', backendUrl)
   url.search = new URLSearchParams({ digest: asset.digest, scope: asset.scope, project: asset.project }).toString()
   const response = await fetch(url, { redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(10_000) })
   if (!response.ok) throw new Error(`Local asset verification failed (HTTP ${response.status})`)
   const body = await response.json() as {
     vault?: unknown
-    locations?: { storage?: unknown; path?: unknown; mount?: unknown }[]
+    locations?: { storage?: unknown; path?: unknown; mount?: unknown; virtualPath?: unknown }[]
     activeMounts?: { id?: unknown; path?: unknown }[]
   }
   if (distribution) {
@@ -70,7 +80,7 @@ export async function assetLocations(backendUrl: string, input: unknown, project
   if (typeof body.vault !== 'string' || !isAbsolute(body.vault) || !Array.isArray(body.locations) || !Array.isArray(body.activeMounts)) {
     throw new Error('This backend cannot authorize exact local asset reveal')
   }
-  return body.locations.map((location) => {
+  const locations = body.locations.map((location) => {
     const root = location?.storage === 'vault' ? body.vault
       : location?.storage === 'mount' && typeof location.mount === 'string'
         ? body.activeMounts!.find((mount) => mount?.id === location.mount)?.path : undefined
@@ -78,6 +88,33 @@ export async function assetLocations(backendUrl: string, input: unknown, project
       throw new Error('The backend did not return an active local asset grant')
     }
     return { path: location.path, root }
+  })
+  if (chosen === undefined) return locations
+  const matches = body.locations.flatMap((location, index) => location.storage === chosen.storage
+    && (chosen.storage === 'vault' || location.virtualPath === chosen.virtualPath) ? [locations[index]!] : [])
+  if (matches.length !== 1) throw new Error('The chosen local asset location is no longer authorized')
+  return matches
+}
+
+export async function revealFile(
+  backendUrl: string,
+  asset: unknown,
+  choice: unknown,
+  project: string,
+  shell: Parameters<typeof revealGrantedFile>[2],
+  authorize: () => Promise<void>,
+  distribution?: string,
+): Promise<{ mode: 'selected' | 'folder' }> {
+  const locations = await assetLocations(backendUrl, asset, project, distribution, choice)
+  const location = locations[0]
+  if (!location) throw new Error('No verified local copy exists in this project; copy the server path instead')
+  return revealGrantedFile(location.path, [location.root], shell, async () => {
+    await authorize()
+    const active = await assetLocations(backendUrl, asset, project, distribution, choice)
+    if (!active.some((item) => item.path === location.path && item.root === location.root)) {
+      throw new Error('The local asset location is no longer authorized')
+    }
+    await authorize()
   })
 }
 

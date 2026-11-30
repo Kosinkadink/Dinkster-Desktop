@@ -84,6 +84,10 @@ export interface DesktopAssetIdentity {
   readonly project: string
 }
 
+export type DesktopAssetLocation =
+  | { readonly storage: 'vault' }
+  | { readonly storage: 'mount'; readonly virtualPath: string }
+
 export type DesktopDroppedFileResult =
   | { readonly status: 'resolved'; readonly asset: {
       readonly digest: string
@@ -112,7 +116,7 @@ export interface DesktopBridge {
   installUpdate(): Promise<void>
   fileCapabilities(backendUrl: string): Promise<DesktopFileCapabilities>
   chooseDirectory(backendUrl: string): Promise<string | undefined>
-  revealFile(backendUrl: string, asset: DesktopAssetIdentity): Promise<{ mode: 'selected' | 'folder' }>
+  revealFile(backendUrl: string, asset: DesktopAssetIdentity, location?: DesktopAssetLocation): Promise<{ mode: 'selected' | 'folder' }>
   revealModelLocation(backendUrl: string, location: string): Promise<void>
   resolveDroppedFile(backendUrl: string, file: File): Promise<DesktopDroppedFileResult>
   systemCheck(): Promise<DesktopSystemCheck>

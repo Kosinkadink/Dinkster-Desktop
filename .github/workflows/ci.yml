@@ -156,6 +156,7 @@ jobs:
           path: |
             .amp/in/window-chrome/*.png
             .amp/in/window-chrome/*.json
+            .amp/in/window-chrome/*.log
             .amp/in/installed/*.png
             .amp/in/installed/*.json
             .amp/in/installed/*.log

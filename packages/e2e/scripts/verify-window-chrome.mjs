@@ -1,6 +1,6 @@
 // Exercise the real process-owned page, native window and tray lifecycle.
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -62,7 +62,26 @@ const results = []
 let app
 let page
 const errors = []
+const nativeMouse = join(root, 'native-window-mouse.exe')
 try {
+  if (process.platform === 'win32') {
+    execFileSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        join(
+          dirname(fileURLToPath(import.meta.url)),
+          'native-window-mouse.ps1',
+        ),
+        '-OutputPath',
+        nativeMouse,
+      ],
+      { windowsHide: true, timeout: 30_000 },
+    )
+  }
   // Hold load completion so real renderer IPC overlaps window restoration.
   const metadata = JSON.parse(
     await readFile(join(repository, 'packages/desktop/package.json'), 'utf8'),
@@ -387,32 +406,54 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
         'mouseup',
         '1',
       ])
-    else if (process.platform === 'win32')
-      execFileSync('powershell.exe', [
-        '-NoProfile',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-File',
-        join(
-          dirname(fileURLToPath(import.meta.url)),
-          'native-window-mouse.ps1',
-        ),
-        '-Handle',
-        window.handle,
-        '-ProcessId',
-        String(window.pid),
-        '-Action',
-        action,
-        '-X',
-        String(x),
-        '-Y',
-        String(y),
-        '-EndX',
-        String(endX),
-        '-EndY',
-        String(endY),
-      ])
-    else
+    else if (process.platform === 'win32') {
+      const helper = spawn(
+        nativeMouse,
+        [
+          window.handle,
+          String(window.pid),
+          action,
+          String(x),
+          String(y),
+          String(endX),
+          String(endY),
+        ],
+        { windowsHide: true, timeout: 30_000 },
+      )
+      await new Promise((resolve, reject) => {
+        let output = ''
+        let errors = ''
+        let started = false
+        helper.on('error', reject)
+        helper.stdin.on('error', reject)
+        helper.stderr.on('data', (data) => {
+          errors += data
+        })
+        helper.stdout.on('data', (data) => {
+          output += data
+          if (started || !output.includes('native-input-ready')) return
+          started = true
+          // Input begins only after helper startup and verified Electron focus.
+          void (async () => {
+            await setWindow('focus')
+            await expect.poll(async () => (await state()).focused).toBe(true)
+            helper.stdin.end('run\n')
+          })().catch((error) => {
+            helper.kill()
+            reject(error)
+          })
+        })
+        helper.on('close', (code, signal) => {
+          if (code === 0 && started) resolve()
+          else
+            reject(
+              new Error(
+                `Native mouse helper exited ${code}/${signal}: ${errors}\n${output}`,
+              ),
+            )
+        })
+      })
+    } else
       execFileSync('cliclick', [
         `dd:${x},${y}`,
         `dm:${endX},${endY}`,
@@ -556,15 +597,16 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
   )
   results.push({ name: 'tray-keeps-owned-process', window: await state() })
   assert.deepEqual(errors, [])
-  const closed = app.waitForEvent('close')
-  await app
-    .evaluate(({ Menu }) => {
-      Menu.getApplicationMenu()
-        .items[0].submenu.items.find((item) => item.label === 'Quit')
-        .click()
-    })
-    .catch(() => {})
-  await closed
+  await Promise.all([
+    app.waitForEvent('close'),
+    app
+      .evaluate(({ Menu }) => {
+        Menu.getApplicationMenu()
+          .items[0].submenu.items.find((item) => item.label === 'Quit')
+          .click()
+      })
+      .catch(() => {}),
+  ])
   app = undefined
   const deadline = Date.now() + 30_000
   let stopped = false
@@ -587,6 +629,13 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
     `Verified process-owned Desktop window, native drag and tray lifecycle on ${process.platform}`,
   )
 } finally {
+  for (const [name, path] of [
+    ['desktop.log', join(env.DINKSTER_DESKTOP_DATA, 'logs', 'desktop.log')],
+    ['home.log', join(env.DINKSTER_DESKTOP_DATA, 'home.log')],
+  ]) {
+    const text = await readFile(path, 'utf8').catch(() => undefined)
+    if (text !== undefined) await writeFile(join(root, name), text)
+  }
   await app?.evaluate(() => globalThis.releaseStartup?.()).catch(() => {})
   if (page && !page.isClosed())
     await page

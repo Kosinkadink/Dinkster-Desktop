@@ -9,7 +9,7 @@ import { acquireLifecycleLease, type LifecycleLease } from './lifecycle-lease.js
 import { LifecycleQueue } from './lifecycle-queue.js'
 import { HomeProcess, type HomeStatus } from './home-process.js'
 import { isTrustedDesktopIpc } from './ipc-security.js'
-import { assetLocations, chooseDirectory, dropResolutionSupported, requireLocalFiles, resolveDroppedPath, revealGrantedFile, revealModelLocation } from './local-files.js'
+import { assetLocations, chooseDirectory, dropResolutionSupported, requireLocalFiles, resolveDroppedPath, revealFile, revealModelLocation } from './local-files.js'
 import { saveFile } from './save-file.js'
 import { CredentialStore, credentialOrigin, hasAuthorizationHeader, type CredentialCipher } from './credential-store.js'
 import { deepLinkFromArgv, parseDeepLink } from './deep-link.js'
@@ -21,6 +21,7 @@ import { EnvironmentClient } from './environment.js'
 import { WslHost, wslLinuxPath } from './wsl.js'
 import toolsRelease from './environment-tools-release.json' with { type: 'json' }
 import { denyRendererPermissions, secureWebPreferences } from './security.js'
+import { installTextContextMenu } from './text-context-menu.js'
 import { installWindowChrome, readWindowChrome, windowChromeOptions } from './window-chrome.js'
 import {
   addChildWindow, addWorkspaceWindow, defaultWindowLayout, normalizeWindowBounds,
@@ -31,6 +32,7 @@ import {
 import type { DesktopDeepLink, DesktopInfo, DesktopPanelPlacement, DesktopWindowContext, DesktopWindowLayout } from './types.js'
 
 const { autoUpdater } = updater
+app.on('browser-window-created', (_event, window) => installTextContextMenu(window))
 const services = parseDesktopServices(process.argv)
 process.env['DINKSTER_SERVICES'] = services
 const dataDirectory = process.env['DINKSTER_DESKTOP_DATA'] ?? defaultDataDirectory()
@@ -112,12 +114,7 @@ async function currentHome(): Promise<HomeStatus> {
   return status
 }
 
-async function managedFiles(event: Electron.IpcMainInvokeEvent, backendUrl: unknown): Promise<Awaited<ReturnType<typeof captureManagedFiles>>> {
-  await captureManagedFiles(event, backendUrl)
-  throw new Error('Native file access requires execution-bound requests')
-}
-
-async function captureManagedFiles(event: Electron.IpcMainInvokeEvent, backendUrl: unknown): Promise<{
+async function managedFiles(event: Electron.IpcMainInvokeEvent, backendUrl: unknown): Promise<{
   url: string; project: string; execution: string; distribution?: string; revalidate(): Promise<void>
 }> {
   trustedIpc(event)
@@ -618,16 +615,9 @@ ipcMain.handle('desktop:resolve-dropped-file', async (event, backendUrl: unknown
   const context = await managedFiles(event, backendUrl)
   return resolveDroppedPath(context.url, path, context.project, context.revalidate, context.execution, context.distribution)
 })
-ipcMain.handle('desktop:reveal-file', async (event, backendUrl: unknown, asset: unknown) => {
+ipcMain.handle('desktop:reveal-file', async (event, backendUrl: unknown, asset: unknown, location: unknown) => {
   const context = await managedFiles(event, backendUrl)
-  const location = (await assetLocations(context.url, asset, context.project, context.distribution))[0]
-  if (!location) throw new Error('No verified local copy exists in this project; copy the server path instead')
-  return revealGrantedFile(location.path, [location.root], shell, async () => {
-    await context.revalidate()
-    const active = await assetLocations(context.url, asset, context.project, context.distribution)
-    if (!active.some((item) => item.path === location.path && item.root === location.root)) throw new Error('The local asset location is no longer authorized')
-    await context.revalidate()
-  })
+  return revealFile(context.url, asset, location, context.project, shell, context.revalidate, context.distribution)
 })
 ipcMain.handle('desktop:save-file', async (event, bytes: unknown, suggestedName: unknown) => {
   trustedIpc(event)

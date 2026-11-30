@@ -1,11 +1,5 @@
 param(
-  [Parameter(Mandatory)][long]$Handle,
-  [Parameter(Mandatory)][uint32]$ProcessId,
-  [Parameter(Mandatory)][ValidateSet('Click', 'DoubleClick', 'Drag')][string]$Action,
-  [Parameter(Mandatory)][int]$X,
-  [Parameter(Mandatory)][int]$Y,
-  [int]$EndX,
-  [int]$EndY
+  [Parameter(Mandatory)][string]$OutputPath
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') {
@@ -17,6 +11,22 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Threading;
 public static class NativeMouse {
+  public static void Main(string[] args) {
+    try {
+      if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true"
+        || Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted"
+        || Environment.GetEnvironmentVariable("RUNNER_OS") != "Windows")
+        throw new InvalidOperationException("Native input is restricted to GitHub-hosted Windows sessions");
+      if (args.Length != 7 || (args[2] != "Click" && args[2] != "DoubleClick" && args[2] != "Drag"))
+        throw new ArgumentException("Native input requires an owned window and explicit action coordinates");
+      Console.WriteLine("native-input-ready");
+      if (Console.ReadLine() != "run") throw new InvalidOperationException("Native input was not authorized after helper startup");
+      Run(long.Parse(args[0]), uint.Parse(args[1]), args[2], int.Parse(args[3]), int.Parse(args[4]), int.Parse(args[5]), int.Parse(args[6]));
+    } catch (Exception error) {
+      Console.Error.WriteLine(error);
+      Environment.Exit(1);
+    }
+  }
   [StructLayout(LayoutKind.Sequential)] struct MouseInput {
     public int dx, dy;
     public uint mouseData, flags, time;
@@ -31,7 +41,11 @@ public static class NativeMouse {
     public IntPtr cursor;
     public int x, y;
   }
+  [StructLayout(LayoutKind.Sequential)] struct Point { public int x, y; }
   [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CursorInfo info);
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
+  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint flags);
+  [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
   [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
@@ -40,8 +54,10 @@ public static class NativeMouse {
     uint pid;
     var foreground = GetForegroundWindow();
     GetWindowThreadProcessId(foreground, out pid);
-    if (foreground != window || pid != expectedPid)
-      throw new InvalidOperationException("Owned Electron window is not foreground; refusing input");
+    if (foreground != window || pid != expectedPid) {
+      var process = pid == 0 ? "none" : System.Diagnostics.Process.GetProcessById((int)pid).ProcessName;
+      throw new InvalidOperationException("Owned Electron window is not foreground; refusing input. Expected " + window + "/" + expectedPid + ", actual " + foreground + "/" + pid + " (" + process + ")");
+    }
   }
   static void Move(IntPtr window, uint pid, int x, int y) {
     Guard(window, pid);
@@ -60,8 +76,21 @@ public static class NativeMouse {
   }
   public static void Run(long handle, uint pid, string action, int x, int y, int endX, int endY) {
     var window = new IntPtr(handle);
+    uint owner;
+    GetWindowThreadProcessId(window, out owner);
+    if (owner != pid) throw new InvalidOperationException("Window does not belong to the expected Electron process");
     Move(window, pid, x, y);
     Guard(window, pid);
+    var start = new CursorInfo { size = (uint)Marshal.SizeOf(typeof(CursorInfo)) };
+    if (!GetCursorInfo(ref start)) throw new InvalidOperationException("Cannot read native cursor state before input");
+    var target = GetAncestor(WindowFromPoint(new Point { x = start.x, y = start.y }), 2);
+    uint targetPid;
+    GetWindowThreadProcessId(target, out targetPid);
+    IntPtr hitTest;
+    if (SendMessageTimeout(window, 0x84, IntPtr.Zero, new IntPtr((y << 16) | (x & 0xffff)), 2, 1000, out hitTest) == IntPtr.Zero)
+      throw new Win32Exception(Marshal.GetLastWin32Error());
+    Console.WriteLine("{\"requestedX\":" + x + ",\"requestedY\":" + y + ",\"actualX\":" + start.x + ",\"actualY\":" + start.y + ",\"targetWindow\":" + target + ",\"targetPid\":" + targetPid + ",\"hitTest\":" + hitTest + "}");
+    if (target != window || targetPid != pid) throw new InvalidOperationException("Native mouse target is not the verified Electron window; refusing input");
     Button(2);
     try {
       if (action == "Drag") {
@@ -89,5 +118,4 @@ public static class NativeMouse {
     Console.WriteLine("{\"cursorFlags\":" + cursor.flags + ",\"x\":" + cursor.x + ",\"y\":" + cursor.y + "}");
   }
 }
-'@
-[NativeMouse]::Run($Handle, $ProcessId, $Action, $X, $Y, $EndX, $EndY)
+'@ -OutputAssembly $OutputPath -OutputType WindowsApplication

@@ -18,38 +18,36 @@ assert(
 const root = resolve(process.env.DINKSTER_TEXT_MENU_ROOT)
 const disk = await statfs(root)
 assert(disk.bavail * disk.bsize >= 20 * 1024 ** 3, 'Free disk below 20 GB')
-assert.equal(
-  dirname(repository),
-  root,
-  'The checkout must be the lane root desktop child',
-)
 const run = join(root, process.env.DINKSTER_TEXT_MENU_RUN ?? 'run-01')
 await mkdir(run)
 const scratch = join(run, 'state')
 await mkdir(scratch)
-assert(
-  process.env.DINKSTER_TEXT_MENU_SOURCE,
-  'Set the explicit frontend source-preview path',
+const pin = JSON.parse(
+  await readFile(join(repository, 'scripts/frontend-release.json'), 'utf8'),
 )
-assert(
-  process.env.DINKSTER_TEXT_MENU_SOURCE_HEAD,
-  'Set the exact frontend source head',
-)
-const source = resolve(process.env.DINKSTER_TEXT_MENU_SOURCE)
-assert.equal(source, join(root, 'frontend'))
-const sourceHead = execFileSync('git', ['rev-parse', 'HEAD'], {
-  cwd: source,
-  encoding: 'utf8',
-}).trim()
-assert.equal(sourceHead, process.env.DINKSTER_TEXT_MENU_SOURCE_HEAD)
-assert.equal(
-  execFileSync('git', ['status', '--porcelain'], {
+const source = process.env.DINKSTER_TEXT_MENU_SOURCE
+  ? resolve(process.env.DINKSTER_TEXT_MENU_SOURCE)
+  : undefined
+let sourceHead
+if (source) {
+  assert(
+    process.env.DINKSTER_TEXT_MENU_SOURCE_HEAD,
+    'Set the exact frontend source head for a source preview',
+  )
+  sourceHead = execFileSync('git', ['rev-parse', 'HEAD'], {
     cwd: source,
     encoding: 'utf8',
-  }).trim(),
-  '',
-)
-const editor = join(source, 'packages/app/dist')
+  }).trim()
+  assert.equal(sourceHead, process.env.DINKSTER_TEXT_MENU_SOURCE_HEAD)
+  assert.equal(
+    execFileSync('git', ['status', '--porcelain'], {
+      cwd: source,
+      encoding: 'utf8',
+    }).trim(),
+    '',
+  )
+}
+const editor = join(source ?? repository, 'packages/app/dist')
 const sourceFiles = {}
 for (const name of (
   await readdir(editor, { recursive: true, withFileTypes: true })
@@ -495,13 +493,14 @@ try {
       join(run, 'results.json'),
       JSON.stringify(
         {
-          historicalProductHead: '5e11f842925a1f95e713589f1e24b9f8b53c6d6c',
-          packetHead: execFileSync('git', ['rev-parse', 'HEAD'], {
+          desktopHead: execFileSync('git', ['rev-parse', 'HEAD'], {
             cwd: repository,
             encoding: 'utf8',
           }).trim(),
           freeDiskBytesAtStart: disk.bavail * disk.bsize,
-          sourcePreview: { source, sourceHead, files: sourceFiles },
+          frontend: source
+            ? { sourcePreview: { source, sourceHead }, files: sourceFiles }
+            : { pin, files: sourceFiles },
           fixture:
             'HTTP schema catalog; real product widgets and real product connection-status logs; no engine or debug bridge',
           nativeScreenInspectionRequired: true,

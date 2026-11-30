@@ -45,6 +45,7 @@ public static class NativeMouse {
   [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CursorInfo info);
   [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
   [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint flags);
+  [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
   [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
@@ -85,7 +86,10 @@ public static class NativeMouse {
     var target = GetAncestor(WindowFromPoint(new Point { x = start.x, y = start.y }), 2);
     uint targetPid;
     GetWindowThreadProcessId(target, out targetPid);
-    Console.WriteLine("{\"requestedX\":" + x + ",\"requestedY\":" + y + ",\"actualX\":" + start.x + ",\"actualY\":" + start.y + ",\"targetWindow\":" + target + ",\"targetPid\":" + targetPid + "}");
+    IntPtr hitTest;
+    if (SendMessageTimeout(window, 0x84, IntPtr.Zero, new IntPtr((y << 16) | (x & 0xffff)), 2, 1000, out hitTest) == IntPtr.Zero)
+      throw new Win32Exception(Marshal.GetLastWin32Error());
+    Console.WriteLine("{\"requestedX\":" + x + ",\"requestedY\":" + y + ",\"actualX\":" + start.x + ",\"actualY\":" + start.y + ",\"targetWindow\":" + target + ",\"targetPid\":" + targetPid + ",\"hitTest\":" + hitTest + "}");
     if (target != window || targetPid != pid) throw new InvalidOperationException("Native mouse target is not the verified Electron window; refusing input");
     Button(2);
     try {

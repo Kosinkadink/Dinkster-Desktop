@@ -114,12 +114,7 @@ async function currentHome(): Promise<HomeStatus> {
   return status
 }
 
-async function managedFiles(event: Electron.IpcMainInvokeEvent, backendUrl: unknown): Promise<Awaited<ReturnType<typeof captureManagedFiles>>> {
-  await captureManagedFiles(event, backendUrl)
-  throw new Error('Native file access requires execution-bound requests')
-}
-
-async function captureManagedFiles(event: Electron.IpcMainInvokeEvent, backendUrl: unknown): Promise<{
+async function managedFiles(event: Electron.IpcMainInvokeEvent, backendUrl: unknown): Promise<{
   url: string; project: string; execution: string; distribution?: string; revalidate(): Promise<void>
 }> {
   trustedIpc(event)

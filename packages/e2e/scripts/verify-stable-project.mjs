@@ -5,6 +5,7 @@ import { appendFileSync } from 'node:fs'
 import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { _electron as electron, expect } from '@playwright/test'
 import { verifyChannel } from '../../desktop/src/channel-signatures.ts'
 import { forwardMirror } from './forward-mirror.mjs'
@@ -645,12 +646,12 @@ with fetched_git_source(sys.argv[1]) as (checkout, provenance):
     data: {
       id: 'native-drop',
       path: dropFolder,
-      mode: 'read',
+      mode: 'readwrite',
       project: 'default',
       shared: false,
     },
   })
-  assert.equal(mount.status(), 200)
+  assert.equal(mount.status(), 201)
   await page.evaluate(() => {
     const input = document.createElement('input')
     input.type = 'file'
@@ -683,6 +684,64 @@ with fetched_git_source(sys.argv[1]) as (checkout, provenance):
     resolved.value.asset.virtualPath,
     'mounts/native-drop/capture.txt',
   )
+  const imported = await page.request.post(
+    `${backendUrl}/api/assets?scope=local&project=default&mount=native-drop&name=reveal.txt`,
+    {
+      data: dropContent,
+      headers: { 'content-type': 'application/octet-stream' },
+    },
+  )
+  assert.equal(imported.status(), 201, await imported.text())
+  assert.equal(
+    (await imported.json()).asset.digest,
+    resolved.value.asset.digest,
+  )
+  const revealPath = join(dropFolder, 'reveal.txt')
+  assert.equal(await readFile(revealPath, 'utf8'), dropContent)
+  await app.evaluate(({ shell }) => {
+    globalThis.originalRevealExternal = shell.openExternal
+    globalThis.originalRevealSelected = shell.showItemInFolder
+    globalThis.revealFolders = []
+    globalThis.revealFiles = []
+    shell.openExternal = async (url) => {
+      globalThis.revealFolders.push(url)
+    }
+    shell.showItemInFolder = (path) => {
+      globalThis.revealFiles.push(path)
+    }
+  })
+  try {
+    const result = await page.evaluate(
+      ({ url, digest }) =>
+        window.dinksterDesktop.revealFile(
+          url,
+          { digest, scope: 'local', project: 'default' },
+          { storage: 'mount', virtualPath: 'mounts/native-drop/reveal.txt' },
+        ),
+      { url: backendUrl, digest: resolved.value.asset.digest },
+    )
+    const effects = await app.evaluate(() => ({
+      folders: globalThis.revealFolders,
+      files: globalThis.revealFiles,
+    }))
+    const selected = process.platform !== 'linux'
+    assert.deepEqual(result, { mode: selected ? 'selected' : 'folder' })
+    assert.deepEqual(effects.files, selected ? [revealPath] : [])
+    assert.deepEqual(
+      effects.folders,
+      selected ? [] : [pathToFileURL(dropFolder).href],
+    )
+    receipt.nativeFiles.reveal = { result, ...effects }
+  } finally {
+    await app.evaluate(({ shell }) => {
+      shell.openExternal = globalThis.originalRevealExternal
+      shell.showItemInFolder = globalThis.originalRevealSelected
+      delete globalThis.originalRevealExternal
+      delete globalThis.originalRevealSelected
+      delete globalThis.revealFolders
+      delete globalThis.revealFiles
+    })
+  }
   const originalExecution = await page.request
     .get(`${homeUrl}/supervisor/status?project=default`)
     .then((response) => {

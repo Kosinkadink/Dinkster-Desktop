@@ -135,8 +135,6 @@ const server = createServer(async (request, response) => {
   }
   response.writeHead(404).end()
 })
-await new Promise((done) => server.listen(0, '127.0.0.1', done))
-const url = `http://127.0.0.1:${server.address().port}`
 const env = Object.fromEntries(
   Object.entries(process.env).filter(
     ([name, value]) =>
@@ -170,6 +168,8 @@ const require = createRequire(join(repository, 'packages/desktop/package.json'))
 let app
 const results = []
 try {
+  await new Promise((done) => server.listen(0, '127.0.0.1', done))
+  const url = `http://127.0.0.1:${server.address().port}`
   app = await electron.launch({
     executablePath: require('electron'),
     args: [

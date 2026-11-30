@@ -63,6 +63,7 @@ let app
 let page
 let electronProcess
 let desktopPid
+let homePid
 let stdout = ''
 let stderr = ''
 const processEvents = []
@@ -106,7 +107,9 @@ const trace = (event, details = {}) => appendFileSync(${JSON.stringify(join(root
 for (const [prototype, method, name] of [[HomeProcess.prototype, 'stop', 'home-stop'], [EnvironmentClient.prototype, 'dispose', 'environment-dispose']]) {
   const original = prototype[method]
   prototype[method] = async function (...args) {
-    trace(name + '-started')
+    const child = name === 'home-stop' ? this.started?.child : undefined
+    trace(name + '-started', { pid: child?.pid, exitCode: child?.exitCode, signal: child?.signalCode })
+    for (const event of ['exit', 'close']) child?.once(event, (code, signal) => trace('home-process-' + event, { pid: child.pid, code, signal }))
     try { const value = await original.apply(this, args); trace(name + '-finished'); return value }
     catch (error) { trace(name + '-failed', { message: String(error) }); throw error }
   }
@@ -166,6 +169,7 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
   app.on('close', () =>
     processEvents.push({ time: Date.now(), event: 'playwright-close' }),
   )
+  desktopPid = await app.evaluate(() => process.pid)
   page = await app.firstWindow({ timeout: 180_000 })
   page.on('pageerror', (error) => errors.push(error.message))
   await expect
@@ -223,6 +227,7 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
   const status = await fetch(`${homeUrl}/supervisor/status`).then((response) =>
     response.json(),
   )
+  homePid = status.supervisor?.pid
   assert.equal(status.role, 'home')
   assert.equal(status.frontend, join(repository, 'packages/app/dist'))
   results.push({
@@ -630,6 +635,7 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
   results.push({ name: 'tray-keeps-owned-process', window: await state() })
   desktopPid = (await state()).pid
   assert.deepEqual(errors, [])
+  processEvents.push({ time: Date.now(), event: 'quit-requested' })
   await Promise.all([
     app.waitForEvent('close'),
     app
@@ -662,13 +668,13 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
     `Verified process-owned Desktop window, native drag and tray lifecycle on ${process.platform}`,
   )
 } finally {
-  let desktopAlive
-  if (desktopPid !== undefined) {
+  const alive = (pid) => {
+    if (pid === undefined) return undefined
     try {
-      process.kill(desktopPid, 0)
-      desktopAlive = true
+      process.kill(pid, 0)
+      return true
     } catch (error) {
-      desktopAlive = error.code === 'ESRCH' ? false : String(error)
+      return error.code === 'ESRCH' ? false : String(error)
     }
   }
   await writeFile(join(root, 'electron-stdout.log'), stdout)
@@ -679,7 +685,9 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
       {
         time: Date.now(),
         desktopPid,
-        desktopAlive,
+        desktopAlive: alive(desktopPid),
+        homePid,
+        homeAlive: alive(homePid),
         pageClosed: page?.isClosed(),
         launcherPid: electronProcess?.pid,
         launcherExitCode: electronProcess?.exitCode,

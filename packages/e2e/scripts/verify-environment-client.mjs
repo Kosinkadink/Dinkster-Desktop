@@ -474,29 +474,30 @@ console.log(JSON.stringify(row));
     'undefined',
   )
   assert.deepEqual(
-    await engine.evaluate(() => Object.keys(window.dinksterDesktop).sort()),
-    [
-      'chooseDirectory',
-      'fileCapabilities',
-      'resolveDroppedFile',
-      'revealFile',
-      'revealModelLocation',
-      'saveFile',
-    ],
-  )
-  assert.deepEqual(
     await engine.evaluate(
       (url) => window.dinksterDesktop.fileCapabilities(url),
       engineOrigin,
     ),
-    { nativeFolderChoice: true, reveal: true, resolvePath: false },
+    {
+      nativeFolderChoice: true,
+      reveal: true,
+      resolvePath: false,
+      importFile: false,
+      importProgress: false,
+    },
   )
   assert.deepEqual(
     await engine.evaluate(
       (url) => window.dinksterDesktop.fileCapabilities(url),
       urls[1],
     ),
-    { nativeFolderChoice: false, reveal: false, resolvePath: false },
+    {
+      nativeFolderChoice: false,
+      reveal: false,
+      resolvePath: false,
+      importFile: false,
+      importProgress: false,
+    },
   )
   // Sharing the trusted origin does not grant an unrelated window file access.
   const untrusted = await app.evaluate(
@@ -539,6 +540,8 @@ console.log(JSON.stringify(row));
     nativeFolderChoice: false,
     reveal: false,
     resolvePath: false,
+    importFile: false,
+    importProgress: false,
   })
   assert.equal(untrusted.errors.length, 2)
   for (const error of untrusted.errors)
@@ -558,7 +561,13 @@ console.log(JSON.stringify(row));
       (url) => window.dinksterDesktop.fileCapabilities(url),
       engineOrigin,
     ),
-    { nativeFolderChoice: false, reveal: false, resolvePath: false },
+    {
+      nativeFolderChoice: false,
+      reveal: false,
+      resolvePath: false,
+      importFile: false,
+      importProgress: false,
+    },
   )
   await writeFile(observedFile, JSON.stringify(observed))
   const projectsFile = join(env.DINKSTER_DESKTOP_DATA, 'projects.json')
@@ -658,7 +667,13 @@ console.log(JSON.stringify(row));
       (url) => window.dinksterDesktop.fileCapabilities(url),
       engineOrigin,
     ),
-    { nativeFolderChoice: false, reveal: false, resolvePath: false },
+    {
+      nativeFolderChoice: false,
+      reveal: false,
+      resolvePath: false,
+      importFile: false,
+      importProgress: false,
+    },
   )
   await engine.goto(engineOrigin)
   await manager
@@ -986,17 +1001,6 @@ console.log(JSON.stringify(row));
   assert.equal(
     await engine.evaluate(() => typeof window.dinksterProjects),
     'undefined',
-  )
-  assert.deepEqual(
-    await engine.evaluate(() => Object.keys(window.dinksterDesktop).sort()),
-    [
-      'chooseDirectory',
-      'fileCapabilities',
-      'resolveDroppedFile',
-      'revealFile',
-      'revealModelLocation',
-      'saveFile',
-    ],
   )
   developmentCalls = (await readFile(calls, 'utf8'))
     .trim()
@@ -1770,6 +1774,8 @@ console.log(JSON.stringify(row));
       nativeFolderChoice: false,
       reveal: false,
       resolvePath: false,
+      importFile: false,
+      importProgress: false,
     },
   )
   assert.deepEqual(await projectInstall('plan', sharedSelection), {

@@ -1,11 +1,5 @@
 param(
-  [Parameter(Mandatory)][long]$Handle,
-  [Parameter(Mandatory)][uint32]$ProcessId,
-  [Parameter(Mandatory)][ValidateSet('Click', 'DoubleClick', 'Drag')][string]$Action,
-  [Parameter(Mandatory)][int]$X,
-  [Parameter(Mandatory)][int]$Y,
-  [int]$EndX,
-  [int]$EndY
+  [Parameter(Mandatory)][string]$OutputPath
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') {
@@ -17,6 +11,22 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Threading;
 public static class NativeMouse {
+  public static void Main(string[] args) {
+    try {
+      if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true"
+        || Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted"
+        || Environment.GetEnvironmentVariable("RUNNER_OS") != "Windows")
+        throw new InvalidOperationException("Native input is restricted to GitHub-hosted Windows sessions");
+      if (args.Length != 7 || (args[2] != "Click" && args[2] != "DoubleClick" && args[2] != "Drag"))
+        throw new ArgumentException("Native input requires an owned window and explicit action coordinates");
+      Console.WriteLine("native-input-ready");
+      if (Console.ReadLine() != "run") throw new InvalidOperationException("Native input was not authorized after helper startup");
+      Run(long.Parse(args[0]), uint.Parse(args[1]), args[2], int.Parse(args[3]), int.Parse(args[4]), int.Parse(args[5]), int.Parse(args[6]));
+    } catch (Exception error) {
+      Console.Error.WriteLine(error);
+      Environment.Exit(1);
+    }
+  }
   [StructLayout(LayoutKind.Sequential)] struct MouseInput {
     public int dx, dy;
     public uint mouseData, flags, time;
@@ -104,7 +114,4 @@ public static class NativeMouse {
     Console.WriteLine("{\"cursorFlags\":" + cursor.flags + ",\"x\":" + cursor.x + ",\"y\":" + cursor.y + "}");
   }
 }
-'@
-[Console]::WriteLine('native-input-ready')
-if ([Console]::ReadLine() -ne 'run') { throw 'Native input was not authorized after helper startup' }
-[NativeMouse]::Run($Handle, $ProcessId, $Action, $X, $Y, $EndX, $EndY)
+'@ -OutputAssembly $OutputPath -OutputType WindowsApplication

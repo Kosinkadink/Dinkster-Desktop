@@ -62,7 +62,26 @@ const results = []
 let app
 let page
 const errors = []
+const nativeMouse = join(root, 'native-window-mouse.exe')
 try {
+  if (process.platform === 'win32') {
+    execFileSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        join(
+          dirname(fileURLToPath(import.meta.url)),
+          'native-window-mouse.ps1',
+        ),
+        '-OutputPath',
+        nativeMouse,
+      ],
+      { windowsHide: true, timeout: 30_000 },
+    )
+  }
   // Hold load completion so real renderer IPC overlaps window restoration.
   const metadata = JSON.parse(
     await readFile(join(repository, 'packages/desktop/package.json'), 'utf8'),
@@ -379,29 +398,14 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
       ])
     else if (process.platform === 'win32') {
       const helper = spawn(
-        'powershell.exe',
+        nativeMouse,
         [
-          '-NoProfile',
-          '-ExecutionPolicy',
-          'Bypass',
-          '-File',
-          join(
-            dirname(fileURLToPath(import.meta.url)),
-            'native-window-mouse.ps1',
-          ),
-          '-Handle',
           window.handle,
-          '-ProcessId',
           String(window.pid),
-          '-Action',
           action,
-          '-X',
           String(x),
-          '-Y',
           String(y),
-          '-EndX',
           String(endX),
-          '-EndY',
           String(endY),
         ],
         { windowsHide: true, timeout: 30_000 },
@@ -419,7 +423,7 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
           output += data
           if (started || !output.includes('native-input-ready')) return
           started = true
-          // Launching a console can steal focus after the pre-launch check.
+          // Input begins only after helper startup and verified Electron focus.
           void (async () => {
             await setWindow('focus')
             await expect.poll(async () => (await state()).focused).toBe(true)

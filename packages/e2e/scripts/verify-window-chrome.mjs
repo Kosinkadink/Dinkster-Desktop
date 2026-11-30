@@ -1,6 +1,6 @@
 // Exercise the real process-owned page, native window and tray lifecycle.
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -377,8 +377,8 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
         'mouseup',
         '1',
       ])
-    else if (process.platform === 'win32')
-      execFileSync(
+    else if (process.platform === 'win32') {
+      const helper = spawn(
         'powershell.exe',
         [
           '-NoProfile',
@@ -404,9 +404,42 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
           '-EndY',
           String(endY),
         ],
-        { windowsHide: true },
+        { windowsHide: true, timeout: 30_000 },
       )
-    else
+      await new Promise((resolve, reject) => {
+        let output = ''
+        let errors = ''
+        let started = false
+        helper.on('error', reject)
+        helper.stdin.on('error', reject)
+        helper.stderr.on('data', (data) => {
+          errors += data
+        })
+        helper.stdout.on('data', (data) => {
+          output += data
+          if (started || !output.includes('native-input-ready')) return
+          started = true
+          // Launching a console can steal focus after the pre-launch check.
+          void (async () => {
+            await setWindow('focus')
+            await expect.poll(async () => (await state()).focused).toBe(true)
+            helper.stdin.end('run\n')
+          })().catch((error) => {
+            helper.kill()
+            reject(error)
+          })
+        })
+        helper.on('close', (code, signal) => {
+          if (code === 0 && started) resolve()
+          else
+            reject(
+              new Error(
+                `Native mouse helper exited ${code}/${signal}: ${errors}\n${output}`,
+              ),
+            )
+        })
+      })
+    } else
       execFileSync('cliclick', [
         `dd:${x},${y}`,
         `dm:${endX},${endY}`,

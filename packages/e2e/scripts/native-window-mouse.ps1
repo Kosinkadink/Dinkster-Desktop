@@ -34,7 +34,6 @@ public static class NativeMouse {
   [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CursorInfo info);
   [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
-  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
   [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint count, Input[] inputs, int size);
   static void Guard(IntPtr window, uint expectedPid) {
@@ -66,8 +65,6 @@ public static class NativeMouse {
     uint owner;
     GetWindowThreadProcessId(window, out owner);
     if (owner != pid) throw new InvalidOperationException("Window does not belong to the expected Electron process");
-    // Windows Terminal may take focus while PowerShell starts, after Electron's check.
-    SetForegroundWindow(window);
     Move(window, pid, x, y);
     Guard(window, pid);
     Button(2);
@@ -98,4 +95,6 @@ public static class NativeMouse {
   }
 }
 '@
+[Console]::WriteLine('native-input-ready')
+if ([Console]::ReadLine() -ne 'run') { throw 'Native input was not authorized after helper startup' }
 [NativeMouse]::Run($Handle, $ProcessId, $Action, $X, $Y, $EndX, $EndY)

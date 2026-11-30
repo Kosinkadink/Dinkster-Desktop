@@ -34,6 +34,7 @@ public static class NativeMouse {
   [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CursorInfo info);
   [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
   [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint count, Input[] inputs, int size);
   static void Guard(IntPtr window, uint expectedPid) {
@@ -62,6 +63,11 @@ public static class NativeMouse {
   }
   public static void Run(long handle, uint pid, string action, int x, int y, int endX, int endY) {
     var window = new IntPtr(handle);
+    uint owner;
+    GetWindowThreadProcessId(window, out owner);
+    if (owner != pid) throw new InvalidOperationException("Window does not belong to the expected Electron process");
+    // Windows Terminal may take focus while PowerShell starts, after Electron's check.
+    SetForegroundWindow(window);
     Move(window, pid, x, y);
     Guard(window, pid);
     Button(2);

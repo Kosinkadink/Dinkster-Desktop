@@ -61,6 +61,11 @@ const require = createRequire(join(repository, 'packages/desktop/package.json'))
 const results = []
 let app
 let page
+let electronProcess
+let desktopPid
+let stdout = ''
+let stderr = ''
+const processEvents = []
 const errors = []
 const nativeMouse = join(root, 'native-window-mouse.exe')
 try {
@@ -94,6 +99,28 @@ try {
   await writeFile(
     startupEntry,
     `import { app, BrowserWindow, ipcMain } from 'electron'
+import { appendFileSync } from 'node:fs'
+import { HomeProcess } from ${JSON.stringify(pathToFileURL(join(repository, 'packages/desktop/dist/home-process.js')).href)}
+import { EnvironmentClient } from ${JSON.stringify(pathToFileURL(join(repository, 'packages/desktop/dist/environment.js')).href)}
+const trace = (event, details = {}) => appendFileSync(${JSON.stringify(join(root, 'shutdown.log'))}, JSON.stringify({ time: Date.now(), event, ...details }) + '\\n')
+for (const [prototype, method, name] of [[HomeProcess.prototype, 'stop', 'home-stop'], [EnvironmentClient.prototype, 'dispose', 'environment-dispose']]) {
+  const original = prototype[method]
+  prototype[method] = async function (...args) {
+    trace(name + '-started')
+    try { const value = await original.apply(this, args); trace(name + '-finished'); return value }
+    catch (error) { trace(name + '-failed', { message: String(error) }); throw error }
+  }
+}
+const destroy = BrowserWindow.prototype.destroy
+BrowserWindow.prototype.destroy = function (...args) {
+  trace('window-destroy-started', { id: this.id })
+  const value = destroy.apply(this, args)
+  trace('window-destroy-finished')
+  return value
+}
+const exit = app.exit
+app.exit = function (...args) { trace('app-exit', { code: args[0] }); return exit.apply(this, args) }
+process.on('exit', code => trace('process-exit', { code }))
 app.setAppPath(${JSON.stringify(join(repository, 'packages/desktop'))})
 const load = BrowserWindow.prototype.loadURL
 BrowserWindow.prototype.loadURL = async function (url, ...args) {
@@ -124,6 +151,21 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
     env,
     timeout: 180_000,
   })
+  electronProcess = app.process()
+  electronProcess.stdout.on('data', (data) => {
+    stdout = (stdout + data).slice(-262144)
+  })
+  electronProcess.stderr.on('data', (data) => {
+    stderr = (stderr + data).slice(-262144)
+  })
+  for (const event of ['exit', 'close']) {
+    electronProcess.on(event, (code, signal) =>
+      processEvents.push({ time: Date.now(), event, code, signal }),
+    )
+  }
+  app.on('close', () =>
+    processEvents.push({ time: Date.now(), event: 'playwright-close' }),
+  )
   page = await app.firstWindow({ timeout: 180_000 })
   page.on('pageerror', (error) => errors.push(error.message))
   await expect
@@ -596,6 +638,7 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
     status.supervisor.pid,
   )
   results.push({ name: 'tray-keeps-owned-process', window: await state() })
+  desktopPid = (await state()).pid
   assert.deepEqual(errors, [])
   await Promise.all([
     app.waitForEvent('close'),
@@ -629,6 +672,34 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
     `Verified process-owned Desktop window, native drag and tray lifecycle on ${process.platform}`,
   )
 } finally {
+  let desktopAlive
+  if (desktopPid !== undefined) {
+    try {
+      process.kill(desktopPid, 0)
+      desktopAlive = true
+    } catch (error) {
+      desktopAlive = error.code === 'ESRCH' ? false : String(error)
+    }
+  }
+  await writeFile(join(root, 'electron-stdout.log'), stdout)
+  await writeFile(join(root, 'electron-stderr.log'), stderr)
+  await writeFile(
+    join(root, 'process-exit.json'),
+    JSON.stringify(
+      {
+        time: Date.now(),
+        desktopPid,
+        desktopAlive,
+        pageClosed: page?.isClosed(),
+        launcherPid: electronProcess?.pid,
+        launcherExitCode: electronProcess?.exitCode,
+        launcherSignal: electronProcess?.signalCode,
+        events: processEvents,
+      },
+      null,
+      2,
+    ),
+  )
   for (const [name, path] of [
     ['desktop.log', join(env.DINKSTER_DESKTOP_DATA, 'logs', 'desktop.log')],
     ['home.log', join(env.DINKSTER_DESKTOP_DATA, 'home.log')],

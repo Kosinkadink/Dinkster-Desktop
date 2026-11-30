@@ -9,7 +9,7 @@ import { acquireLifecycleLease, type LifecycleLease } from './lifecycle-lease.js
 import { LifecycleQueue } from './lifecycle-queue.js'
 import { HomeProcess, type HomeStatus } from './home-process.js'
 import { isTrustedDesktopIpc } from './ipc-security.js'
-import { assetLocations, chooseDirectory, dropResolutionSupported, requireLocalFiles, resolveDroppedPath, revealGrantedFile, revealModelLocation } from './local-files.js'
+import { assetLocations, chooseDirectory, dropResolutionSupported, requireLocalFiles, resolveDroppedPath, revealFile, revealModelLocation } from './local-files.js'
 import { saveFile } from './save-file.js'
 import { CredentialStore, credentialOrigin, hasAuthorizationHeader, type CredentialCipher } from './credential-store.js'
 import { deepLinkFromArgv, parseDeepLink } from './deep-link.js'
@@ -605,16 +605,9 @@ ipcMain.handle('desktop:resolve-dropped-file', async (event, backendUrl: unknown
   const context = await managedFiles(event, backendUrl)
   return resolveDroppedPath(context.url, path, context.project, context.revalidate, context.execution, context.distribution)
 })
-ipcMain.handle('desktop:reveal-file', async (event, backendUrl: unknown, asset: unknown) => {
+ipcMain.handle('desktop:reveal-file', async (event, backendUrl: unknown, asset: unknown, location: unknown) => {
   const context = await managedFiles(event, backendUrl)
-  const location = (await assetLocations(context.url, asset, context.project, context.distribution))[0]
-  if (!location) throw new Error('No verified local copy exists in this project; copy the server path instead')
-  return revealGrantedFile(location.path, [location.root], shell, async () => {
-    await context.revalidate()
-    const active = await assetLocations(context.url, asset, context.project, context.distribution)
-    if (!active.some((item) => item.path === location.path && item.root === location.root)) throw new Error('The local asset location is no longer authorized')
-    await context.revalidate()
-  })
+  return revealFile(context.url, asset, location, context.project, shell, context.revalidate, context.distribution)
 })
 ipcMain.handle('desktop:save-file', async (event, bytes: unknown, suggestedName: unknown) => {
   trustedIpc(event)

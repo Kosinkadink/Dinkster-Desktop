@@ -5,11 +5,91 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
-import { assetLocations, fileCapabilities, grantedFile, requireLocalFiles, resolveDroppedPath, revealGrantedFile, revealModelLocation } from '../src/local-files.js'
+import type { DesktopAssetLocation, DesktopBridge } from '../src/types.js'
+import { assetLocations, fileCapabilities, grantedFile, requireLocalFiles, resolveDroppedPath, revealFile, revealGrantedFile, revealModelLocation } from '../src/local-files.js'
+
+const electron = vi.hoisted(() => ({
+  contextBridge: { exposeInMainWorld: vi.fn() },
+  ipcRenderer: { invoke: vi.fn() },
+  webUtils: {},
+}))
+vi.mock('electron', () => electron)
 
 vi.mock('node:fs/promises', async (original) => ({ ...await original<typeof filesystem>() }))
 
 describe('local file authority', () => {
+  it('reveals only the chosen currently authorized copy through the public bridge, without fallback', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dinkster-reveal-'))
+    const vault = join(root, 'vault')
+    const mounted = join(root, 'mounted')
+    await mkdir(vault)
+    await mkdir(mounted)
+    const first = join(vault, 'blob')
+    const second = join(mounted, 'image.png')
+    await writeFile(first, 'same bytes')
+    await writeFile(second, 'same bytes')
+    const asset = { digest: `blake3:${'ab'.repeat(32)}`, scope: 'local', project: 'work' }
+    const choice = { storage: 'mount' as const, virtualPath: 'mounts/imports/image.png' }
+    let revoked = false
+    let revokeDuringVerification = false
+    const opened: string[] = []
+    const shell = {
+      showItemInFolder: (path: string) => { opened.push(path) },
+      openExternal: async (url: string) => { opened.push(url) },
+    }
+    const server = createServer((request, response) => {
+      const query = new URL(request.url!, 'http://localhost').searchParams
+      const authorized = query.get('digest') === asset.digest && query.get('scope') === asset.scope && query.get('project') === asset.project
+      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        vault, activeMounts: [{ id: 'imports', path: mounted }],
+        locations: authorized ? [
+          { storage: 'vault', path: first },
+          ...revoked ? [] : [{ ...choice, mount: 'imports', path: second }],
+        ] : [],
+      }))
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('server unavailable')
+    const url = `http://127.0.0.1:${address.port}`
+    try {
+      await import('../src/preload.js')
+      const bridge = electron.contextBridge.exposeInMainWorld.mock.calls.find(([name]) => name === 'dinksterDesktop')?.[1] as DesktopBridge
+      electron.ipcRenderer.invoke.mockImplementation(async (channel, backendUrl, identity, location) => {
+        if (channel !== 'desktop:reveal-file') throw new Error('Unexpected IPC channel')
+        return revealFile(backendUrl, identity, location, 'work', shell, async () => {
+          if (revokeDuringVerification) revoked = true
+        })
+      })
+      const target = (file: string, folder: string) => process.platform === 'linux' ? pathToFileURL(folder).href : file
+      await bridge.revealFile(url, asset, choice)
+      expect(opened.splice(0)).toEqual([target(await realpath(second), await realpath(mounted))])
+      await bridge.revealFile(url, asset)
+      expect(opened.splice(0)).toEqual([target(await realpath(first), await realpath(vault))])
+      await bridge.revealFile(url, asset, { storage: 'vault' })
+      expect(opened.splice(0)).toEqual([target(await realpath(first), await realpath(vault))])
+
+      revokeDuringVerification = true
+      await expect(bridge.revealFile(url, asset, choice)).rejects.toThrow('no longer authorized')
+      await expect(bridge.revealFile(url, asset, choice)).rejects.toThrow('no longer authorized')
+      revoked = false
+      revokeDuringVerification = false
+      await expect(bridge.revealFile(url, { ...asset, digest: `blake3:${'cd'.repeat(32)}` }, choice)).rejects.toThrow('no longer authorized')
+      await expect(bridge.revealFile(url, { ...asset, scope: 'remote' }, choice)).rejects.toThrow('identity')
+      await expect(bridge.revealFile(url, { ...asset, project: 'other' }, choice)).rejects.toThrow('project')
+      await expect(bridge.revealFile(url, asset, { ...choice, virtualPath: 'mounts/imports/other.png' })).rejects.toThrow('no longer authorized')
+      for (const invalid of [second, null, { ...choice, path: second }, { storage: 'vault', path: first }, { ...choice, virtualPath: '../image.png' }]) {
+        await expect(bridge.revealFile(url, asset, invalid as DesktopAssetLocation)).rejects.toThrow('location identity')
+      }
+      expect(opened).toEqual([])
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))
+      await rm(root, { recursive: true, force: true })
+      vi.resetAllMocks()
+      vi.resetModules()
+    }
+  })
+
   it('binds capabilities and requests to the running managed connection only', () => {
     const backend = 'http://127.0.0.1:5011'
     const managed = `${backend}/?dinksterProject=work`

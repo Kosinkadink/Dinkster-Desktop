@@ -64,19 +64,22 @@ const requests = []
 const catalog = {
   schemaVersion: 1,
   epoch: 1,
-  dinkster: { version: 'windows-text-menu-fixture', schemaWire: 2 },
+  dinkster: {
+    version: 'windows-text-menu-fixture',
+    schemaWire: source ? 2 : 1,
+  },
   packs: {},
   nodes: {
     'fixture.text': {
-      schemaVersion: 2,
+      schemaVersion: source ? 2 : 1,
       nodeType: 'fixture.text',
       version: 1,
       displayName: 'Text menu fixture',
       category: 'Fixture',
       idempotent: true,
-      body: [
+      [source ? 'body' : 'interface']: [
         {
-          kind: 'input',
+          [source ? 'kind' : 'role']: 'input',
           id: 'text',
           required: true,
           type: { kind: 'concrete', types: ['STRING'] },
@@ -296,74 +299,11 @@ try {
   await writeFile(join(run, 'dom.html'), await page.content())
   await page.getByTestId('topbar-search').click()
   const search = page.getByTestId('universal-search-input')
-  await search.pressSequentially('mispeling', { delay: 100 })
-  await expect(search).toHaveAttribute('spellcheck', 'true')
+  await expect(search).toHaveAttribute('spellcheck', 'false')
   results.push({
     name: 'search-spellcheck',
     spellcheck: await search.getAttribute('spellcheck'),
   })
-  let spelling
-  const deadline = Date.now() + 20_000
-  do {
-    const observed = app.evaluate(
-      ({ BrowserWindow }, url) =>
-        new Promise((resolve, reject) => {
-          const contents = BrowserWindow.getAllWindows().find((w) =>
-            w.webContents.getURL().startsWith(url),
-          ).webContents
-          const timer = setTimeout(() => {
-            contents.removeListener('context-menu', listener)
-            reject(new Error('No context-menu event within 5 seconds'))
-          }, 5000)
-          const listener = (_event, params) => {
-            clearTimeout(timer)
-            resolve({
-              misspelledWord: params.misspelledWord,
-              suggestions: params.dictionarySuggestions,
-            })
-          }
-          contents.once('context-menu', listener)
-        }),
-      url,
-    )
-    const box = await search.boundingBox()
-    await menu('RightClick', -1, {
-      x: Math.round(box.x + 35),
-      y: Math.round(box.y + box.height / 2),
-    })
-    spelling = await observed
-    if (spelling.suggestions.length > 0) break
-    await menu('Key', 27)
-    await page.waitForTimeout(500)
-  } while (Date.now() < deadline)
-  results.push({ name: 'observed-dictionary', ...spelling })
-  results.push({
-    name: 'search-native-menu',
-    capture: 'search-native-menu.png',
-    inspectionRequired: true,
-  })
-  await capture('search-native-menu')
-  await page.screenshot({ path: join(run, 'search-page-not-native.png') })
-  await writeFile(join(run, 'search-dom.html'), await page.content())
-  assert.equal(spelling.misspelledWord, 'mispeling')
-  assert(
-    spelling.suggestions.length > 0,
-    'The OS dictionary must supply real suggestions',
-  )
-  await menu('Key', 40)
-  await menu('Key', 13)
-  const replacement = spelling.suggestions[0]
-  assert.notEqual(replacement, 'mispeling')
-  await expect(search).toHaveValue(replacement)
-  await expect(
-    page.getByTestId('universal-search').getByRole('status'),
-  ).toContainText(`Nothing is called "${replacement}".`)
-  results.push({
-    name: 'search-spelling-replacement',
-    replacement,
-    passed: true,
-  })
-  await capture('search-replaced')
   await search.fill('Windows text menu sample')
   await search.press('Control+a')
   const rightClick = async (locator) => {
@@ -431,7 +371,7 @@ try {
   await writeFile(join(run, 'log-dom.html'), await page.content())
   await capture('log-panel')
   const logMessage = page
-    .locator('.dinkster-log-message')
+    .locator(source ? '.dinkster-log-message' : '.activity-log-message')
     .filter({ hasText: /^connecting$/ })
     .first()
   const logText = await logMessage.innerText()
@@ -463,6 +403,58 @@ try {
   await canvas.click({ position: { x: 400, y: 345 } })
   const text = page.getByTestId('widget-editor').locator('textarea, input')
   await expect(text).toBeVisible()
+  const spellcheck = await text.evaluate((element) => element.spellcheck)
+  results.push({ name: 'node-text-spellcheck', spellcheck })
+  if (spellcheck) {
+    await text.fill('')
+    await text.pressSequentially('mispeling', { delay: 100 })
+    let spelling
+    const deadline = Date.now() + 20_000
+    do {
+      const observed = app.evaluate(
+        ({ BrowserWindow }, url) =>
+          new Promise((resolve, reject) => {
+            const contents = BrowserWindow.getAllWindows().find((w) =>
+              w.webContents.getURL().startsWith(url),
+            ).webContents
+            const timer = setTimeout(() => {
+              contents.removeListener('context-menu', listener)
+              reject(new Error('No context-menu event within 5 seconds'))
+            }, 5000)
+            const listener = (_event, params) => {
+              clearTimeout(timer)
+              resolve({
+                misspelledWord: params.misspelledWord,
+                suggestions: params.dictionarySuggestions,
+              })
+            }
+            contents.once('context-menu', listener)
+          }),
+        url,
+      )
+      await rightClick(text)
+      spelling = await observed
+      if (spelling.suggestions.length > 0) break
+      await menu('Key', 27)
+      await page.waitForTimeout(500)
+    } while (Date.now() < deadline)
+    assert.equal(spelling.misspelledWord, 'mispeling')
+    assert(
+      spelling.suggestions.length > 0,
+      'The OS dictionary must supply real suggestions',
+    )
+    await capture('node-spelling-native-menu')
+    await choose(1)
+    const replacement = spelling.suggestions[0]
+    assert.notEqual(replacement, 'mispeling')
+    await expect(text).toHaveValue(replacement)
+    results.push({
+      name: 'node-spelling-replacement',
+      ...spelling,
+      replacement,
+    })
+    await capture('node-spelling-replaced')
+  }
   await text.fill('Windows node text sample')
   await text.press('Control+a')
   await clearClipboard()

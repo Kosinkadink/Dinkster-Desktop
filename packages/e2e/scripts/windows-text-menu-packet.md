@@ -25,8 +25,9 @@ The HTTP fixture provides one schema-defined text node, not an engine.
 Other engine APIs return unavailable. The test uses the real palette, node
 widget and connection-status logs, with no injected controls or debug bridge.
 Native input requires the exact owned foreground HWND/PID and hit-tested
-coordinates. Native dictionary suggestions must replace the query and update
-the normal search status. Copy/Cut/Paste/Select All use actual native keys and
+coordinates. Native dictionary suggestions must replace a misspelling in the
+existing multiline node text when that field already enables spelling;
+search remains spelling-disabled. Copy/Cut/Paste/Select All use actual native keys and
 exact eventual clipboard readback. Canvas app-menu behavior is also checked.
 
 Each execution refuses an existing run directory and stops below 20 GB free.

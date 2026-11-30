@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { mkdir, readFile, readdir, statfs, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { dirname, extname, join, resolve } from 'node:path'
@@ -15,6 +16,8 @@ assert(
   'Set DINKSTER_TEXT_MENU_ROOT to the retained lane root',
 )
 const root = resolve(process.env.DINKSTER_TEXT_MENU_ROOT)
+const disk = await statfs(root)
+assert(disk.bavail * disk.bsize >= 20 * 1024 ** 3, 'Free disk below 20 GB')
 assert.equal(
   dirname(repository),
   root,
@@ -24,24 +27,58 @@ const run = join(root, process.env.DINKSTER_TEXT_MENU_RUN ?? 'run-01')
 await mkdir(run)
 const scratch = join(run, 'state')
 await mkdir(scratch)
-const editor = join(repository, 'packages/app/dist')
+assert(
+  process.env.DINKSTER_TEXT_MENU_SOURCE,
+  'Set the explicit frontend source-preview path',
+)
+assert(
+  process.env.DINKSTER_TEXT_MENU_SOURCE_HEAD,
+  'Set the exact frontend source head',
+)
+const source = resolve(process.env.DINKSTER_TEXT_MENU_SOURCE)
+assert.equal(source, join(root, 'frontend'))
+const sourceHead = execFileSync('git', ['rev-parse', 'HEAD'], {
+  cwd: source,
+  encoding: 'utf8',
+}).trim()
+assert.equal(sourceHead, process.env.DINKSTER_TEXT_MENU_SOURCE_HEAD)
+assert.equal(
+  execFileSync('git', ['status', '--porcelain'], {
+    cwd: source,
+    encoding: 'utf8',
+  }).trim(),
+  '',
+)
+const editor = join(source, 'packages/app/dist')
+const sourceFiles = {}
+for (const name of (
+  await readdir(editor, { recursive: true, withFileTypes: true })
+).filter((entry) => entry.isFile())) {
+  const path = join(name.parentPath, name.name)
+  sourceFiles[path.slice(editor.length + 1).replaceAll('\\', '/')] = createHash(
+    'sha256',
+  )
+    .update(await readFile(path))
+    .digest('hex')
+}
+assert(Object.keys(sourceFiles).length > 0)
 const requests = []
 const catalog = {
   schemaVersion: 1,
   epoch: 1,
-  dinkster: { version: 'windows-text-menu-fixture', schemaWire: 1 },
+  dinkster: { version: 'windows-text-menu-fixture', schemaWire: 2 },
   packs: {},
   nodes: {
     'fixture.text': {
-      schemaVersion: 1,
+      schemaVersion: 2,
       nodeType: 'fixture.text',
       version: 1,
       displayName: 'Text menu fixture',
       category: 'Fixture',
       idempotent: true,
-      interface: [
+      body: [
         {
-          role: 'input',
+          kind: 'input',
           id: 'text',
           required: true,
           type: { kind: 'concrete', types: ['STRING'] },
@@ -221,11 +258,13 @@ try {
           '-Y',
           String(point.y),
         ],
-        { encoding: 'utf8', env },
+        { encoding: 'utf8', env, timeout: 10_000 },
       ).trim(),
     )
   }
   const capture = async (name) => {
+    const disk = await statfs(root)
+    assert(disk.bavail * disk.bsize >= 20 * 1024 ** 3, 'Free disk below 20 GB')
     await menu()
     const png = await app.evaluate(
       async ({ desktopCapturer, screen }, bounds) => {
@@ -259,17 +298,47 @@ try {
   await writeFile(join(run, 'dom.html'), await page.content())
   await page.getByTestId('topbar-search').click()
   const search = page.getByTestId('universal-search-input')
-  await search.fill('mispeling')
+  await search.pressSequentially('mispeling', { delay: 100 })
+  await expect(search).toHaveAttribute('spellcheck', 'true')
   results.push({
     name: 'search-spellcheck',
     spellcheck: await search.getAttribute('spellcheck'),
   })
-  const box = await search.boundingBox()
-  await menu('RightClick', -1, {
-    x: Math.round(box.x + 50),
-    y: Math.round(box.y + box.height / 2),
-  })
-  await page.waitForTimeout(1000)
+  let spelling
+  const deadline = Date.now() + 20_000
+  do {
+    const observed = app.evaluate(
+      ({ BrowserWindow }, url) =>
+        new Promise((resolve, reject) => {
+          const contents = BrowserWindow.getAllWindows().find((w) =>
+            w.webContents.getURL().startsWith(url),
+          ).webContents
+          const timer = setTimeout(() => {
+            contents.removeListener('context-menu', listener)
+            reject(new Error('No context-menu event within 5 seconds'))
+          }, 5000)
+          const listener = (_event, params) => {
+            clearTimeout(timer)
+            resolve({
+              misspelledWord: params.misspelledWord,
+              suggestions: params.dictionarySuggestions,
+            })
+          }
+          contents.once('context-menu', listener)
+        }),
+      url,
+    )
+    const box = await search.boundingBox()
+    await menu('RightClick', -1, {
+      x: Math.round(box.x + 35),
+      y: Math.round(box.y + box.height / 2),
+    })
+    spelling = await observed
+    if (spelling.suggestions.length > 0) break
+    await menu('Key', 27)
+    await page.waitForTimeout(500)
+  } while (Date.now() < deadline)
+  results.push({ name: 'observed-dictionary', ...spelling })
   results.push({
     name: 'search-native-menu',
     capture: 'search-native-menu.png',
@@ -278,7 +347,25 @@ try {
   await capture('search-native-menu')
   await page.screenshot({ path: join(run, 'search-page-not-native.png') })
   await writeFile(join(run, 'search-dom.html'), await page.content())
-  await menu('Key', 27)
+  assert.equal(spelling.misspelledWord, 'mispeling')
+  assert(
+    spelling.suggestions.length > 0,
+    'The OS dictionary must supply real suggestions',
+  )
+  await menu('Key', 40)
+  await menu('Key', 13)
+  const replacement = spelling.suggestions[0]
+  assert.notEqual(replacement, 'mispeling')
+  await expect(search).toHaveValue(replacement)
+  await expect(
+    page.getByTestId('universal-search').getByRole('status'),
+  ).toContainText(`Nothing is called "${replacement}".`)
+  results.push({
+    name: 'search-spelling-replacement',
+    replacement,
+    passed: true,
+  })
+  await capture('search-replaced')
   await search.fill('Windows text menu sample')
   await search.press('Control+a')
   const rightClick = async (locator) => {
@@ -345,7 +432,10 @@ try {
   await page.getByTestId('bottom-panel-toggle').click()
   await writeFile(join(run, 'log-dom.html'), await page.content())
   await capture('log-panel')
-  const logMessage = page.locator('.activity-log-message').first()
+  const logMessage = page
+    .locator('.dinkster-log-message')
+    .filter({ hasText: /^connecting$/ })
+    .first()
   const logText = await logMessage.innerText()
   await logMessage.dblclick({ position: { x: 15, y: 10 } })
   await expect
@@ -363,7 +453,11 @@ try {
   await canvas.dblclick({ position: { x: 300, y: 200 } })
   await expect(page.getByTestId('node-palette')).toBeVisible()
   await page.getByTestId('palette-search').fill('Text menu fixture')
-  await page.locator('[data-node-type="fixture.text"]').click()
+  await page
+    .getByTestId('node-palette')
+    .getByRole('option')
+    .filter({ hasText: 'Text menu fixture' })
+    .click()
   await canvas.click({ position: { x: 400, y: 300 } })
   await page.waitForTimeout(1000)
   await capture('node-added')
@@ -396,21 +490,33 @@ try {
   results.push({ error: String(error), stack: error.stack })
   throw error
 } finally {
-  await writeFile(
-    join(run, 'results.json'),
-    JSON.stringify(
-      {
-        historicalProductHead: '5e11f842925a1f95e713589f1e24b9f8b53c6d6c',
-        fixture:
-          'HTTP schema catalog; real product widgets and real product connection-status logs; no engine or debug bridge',
-        nativeScreenInspectionRequired: true,
-        results,
-        requests,
-      },
-      null,
-      2,
-    ),
-  )
-  await app?.close()
-  await new Promise((done) => server.close(done))
+  try {
+    await writeFile(
+      join(run, 'results.json'),
+      JSON.stringify(
+        {
+          historicalProductHead: '5e11f842925a1f95e713589f1e24b9f8b53c6d6c',
+          packetHead: execFileSync('git', ['rev-parse', 'HEAD'], {
+            cwd: repository,
+            encoding: 'utf8',
+          }).trim(),
+          freeDiskBytesAtStart: disk.bavail * disk.bsize,
+          sourcePreview: { source, sourceHead, files: sourceFiles },
+          fixture:
+            'HTTP schema catalog; real product widgets and real product connection-status logs; no engine or debug bridge',
+          nativeScreenInspectionRequired: true,
+          results,
+          requests,
+        },
+        null,
+        2,
+      ),
+    )
+  } finally {
+    try {
+      await app?.close()
+    } finally {
+      await new Promise((done) => server.close(done))
+    }
+  }
 }

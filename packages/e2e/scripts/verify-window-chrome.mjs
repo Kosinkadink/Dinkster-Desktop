@@ -587,15 +587,16 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
   )
   results.push({ name: 'tray-keeps-owned-process', window: await state() })
   assert.deepEqual(errors, [])
-  const closed = app.waitForEvent('close')
-  await app
-    .evaluate(({ Menu }) => {
-      Menu.getApplicationMenu()
-        .items[0].submenu.items.find((item) => item.label === 'Quit')
-        .click()
-    })
-    .catch(() => {})
-  await closed
+  await Promise.all([
+    app.waitForEvent('close'),
+    app
+      .evaluate(({ Menu }) => {
+        Menu.getApplicationMenu()
+          .items[0].submenu.items.find((item) => item.label === 'Quit')
+          .click()
+      })
+      .catch(() => {}),
+  ])
   app = undefined
   const deadline = Date.now() + 30_000
   let stopped = false
@@ -618,6 +619,13 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
     `Verified process-owned Desktop window, native drag and tray lifecycle on ${process.platform}`,
   )
 } finally {
+  for (const [name, path] of [
+    ['desktop.log', join(env.DINKSTER_DESKTOP_DATA, 'logs', 'desktop.log')],
+    ['home.log', join(env.DINKSTER_DESKTOP_DATA, 'home.log')],
+  ]) {
+    const text = await readFile(path, 'utf8').catch(() => undefined)
+    if (text !== undefined) await writeFile(join(root, name), text)
+  }
   await app?.evaluate(() => globalThis.releaseStartup?.()).catch(() => {})
   if (page && !page.isClosed())
     await page

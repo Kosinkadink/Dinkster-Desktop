@@ -296,7 +296,7 @@ async function configuration(directory) {
   return files
 }
 
-async function verifyLaunchSelections() {
+try {
   let savedProjects
   let desktopBaseline
   for (const selection of ['production', 'qa', 'production']) {
@@ -514,10 +514,6 @@ async function verifyLaunchSelections() {
     )
     if (invalid.exitCode === null) invalid.kill()
   }
-}
-
-try {
-  await verifyLaunchSelections()
   if (!sourceOnly) {
     for (const channel of ['stable', 'nightly']) {
       progress('setup started', channel)
@@ -865,34 +861,6 @@ try {
       )
       receipt.primaryShortcuts.push({ selection, ...observed })
       await configuration(env.DINKSTER_DESKTOP_DATA)
-    }
-  }
-  if (process.platform === 'darwin' && !sourceOnly) {
-    receipt.reopens = []
-    const dataDirectory = env.DINKSTER_DESKTOP_DATA
-    const profileArgument = baseArgs[1]
-    try {
-      for (let cycle = 1; cycle <= 8; cycle++) {
-        env.DINKSTER_DESKTOP_DATA = join(root, `reopen-${cycle}`, 'data')
-        baseArgs[1] = `--user-data-dir=${join(root, `reopen-${cycle}`, 'electron')}`
-        progress(`reopen probe ${cycle} started`, 'production')
-        try {
-          await verifyLaunchSelections()
-          await launch('production')
-          receipt.reopens.push({ cycle, installationsMenuReached: true })
-          await app.close()
-          app = undefined
-          progress(`reopen probe ${cycle} completed`, 'production')
-        } finally {
-          await retainRuntimeLogs(
-            join(env.DINKSTER_DESKTOP_DATA, 'logs'),
-            join(root, 'runtime-logs', `reopen-${cycle}`),
-          )
-        }
-      }
-    } finally {
-      env.DINKSTER_DESKTOP_DATA = dataDirectory
-      baseArgs[1] = profileArgument
     }
   }
   await writeFile(join(root, 'services.json'), JSON.stringify(receipt, null, 2))

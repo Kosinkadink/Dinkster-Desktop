@@ -78,6 +78,10 @@ jobs:
       - name: Install contributor frontend dependencies
         if: matrix.frontend == 'dev-server'
         run: pnpm --dir test-sources/frontend install --frozen-lockfile
+      - name: Build contributor frontend UI assets
+        if: matrix.frontend == 'dev-server'
+        working-directory: test-sources/frontend
+        run: pnpm build:ui
       - run: pnpm build
       - name: Package Linux Desktop
         if: runner.os == 'Linux'

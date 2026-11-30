@@ -40,8 +40,10 @@ public static class NativeMouse {
     uint pid;
     var foreground = GetForegroundWindow();
     GetWindowThreadProcessId(foreground, out pid);
-    if (foreground != window || pid != expectedPid)
-      throw new InvalidOperationException("Owned Electron window is not foreground; refusing input");
+    if (foreground != window || pid != expectedPid) {
+      var process = pid == 0 ? "none" : System.Diagnostics.Process.GetProcessById((int)pid).ProcessName;
+      throw new InvalidOperationException("Owned Electron window is not foreground; refusing input. Expected " + window + "/" + expectedPid + ", actual " + foreground + "/" + pid + " (" + process + ")");
+    }
   }
   static void Move(IntPtr window, uint pid, int x, int y) {
     Guard(window, pid);

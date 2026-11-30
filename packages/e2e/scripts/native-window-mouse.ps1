@@ -31,7 +31,10 @@ public static class NativeMouse {
     public IntPtr cursor;
     public int x, y;
   }
+  [StructLayout(LayoutKind.Sequential)] struct Point { public int x, y; }
   [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CursorInfo info);
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
+  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint flags);
   [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
@@ -67,6 +70,13 @@ public static class NativeMouse {
     if (owner != pid) throw new InvalidOperationException("Window does not belong to the expected Electron process");
     Move(window, pid, x, y);
     Guard(window, pid);
+    var start = new CursorInfo { size = (uint)Marshal.SizeOf(typeof(CursorInfo)) };
+    if (!GetCursorInfo(ref start)) throw new InvalidOperationException("Cannot read native cursor state before input");
+    var target = GetAncestor(WindowFromPoint(new Point { x = start.x, y = start.y }), 2);
+    uint targetPid;
+    GetWindowThreadProcessId(target, out targetPid);
+    Console.WriteLine("{\"requestedX\":" + x + ",\"requestedY\":" + y + ",\"actualX\":" + start.x + ",\"actualY\":" + start.y + ",\"targetWindow\":" + target + ",\"targetPid\":" + targetPid + "}");
+    if (target != window || targetPid != pid) throw new InvalidOperationException("Native mouse target is not the verified Electron window; refusing input");
     Button(2);
     try {
       if (action == "Drag") {

@@ -21,6 +21,7 @@ import { EnvironmentClient } from './environment.js'
 import { WslHost, wslLinuxPath } from './wsl.js'
 import toolsRelease from './environment-tools-release.json' with { type: 'json' }
 import { denyRendererPermissions, secureWebPreferences } from './security.js'
+import { installTextContextMenu } from './text-context-menu.js'
 import { installWindowChrome, readWindowChrome, windowChromeOptions } from './window-chrome.js'
 import {
   addChildWindow, addWorkspaceWindow, defaultWindowLayout, normalizeWindowBounds,
@@ -31,6 +32,7 @@ import {
 import type { DesktopDeepLink, DesktopInfo, DesktopPanelPlacement, DesktopWindowContext, DesktopWindowLayout } from './types.js'
 
 const { autoUpdater } = updater
+app.on('browser-window-created', (_event, window) => installTextContextMenu(window))
 const services = parseDesktopServices(process.argv)
 process.env['DINKSTER_SERVICES'] = services
 const dataDirectory = process.env['DINKSTER_DESKTOP_DATA'] ?? defaultDataDirectory()

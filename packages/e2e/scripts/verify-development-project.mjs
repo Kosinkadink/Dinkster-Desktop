@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict'
+import { importFromEditor } from './editor-file-import.mjs'
 import { installationManager } from './installation-manager.mjs'
 import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { createReadStream } from 'node:fs'
 import { createRequire } from 'node:module'
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { _electron as electron, expect } from '@playwright/test'
@@ -43,6 +46,20 @@ if ([frontendSource, frontendDev, frontendGit].filter(Boolean).length > 1)
   )
 if (frontendGit && !frontendGit.startsWith('https://'))
   throw new Error('frontend Git selection requires an explicit HTTPS source')
+const nativeCaller = process.env.DINKSTER_DEVELOPMENT_IMPORT_SURFACE
+const nativeCaptions =
+  nativeCaller === 'captions' || nativeCaller === 'canvas-caption'
+const nativeDocument = process.env.DINKSTER_DEVELOPMENT_IMPORT_DOCUMENT
+if (
+  nativeCaller &&
+  (!['field', 'canvas', 'captions', 'canvas-caption'].includes(nativeCaller) ||
+    !frontendSource ||
+    !nativeDocument ||
+    !process.env.DINKSTER_DEVELOPMENT_IMPORT_SOURCE)
+)
+  throw new Error(
+    'Native caller checks require field/canvas/captions/canvas-caption, a source frontend, retained workflow and source file',
+  )
 const project = join(scratch, 'project')
 const portServer = createServer()
 await new Promise((done) => portServer.listen(0, '127.0.0.1', done))
@@ -60,6 +77,12 @@ if (process.env.GITHUB_TOKEN) env.GITHUB_TOKEN = process.env.GITHUB_TOKEN
 env.CUDA_VISIBLE_DEVICES = ''
 env.DINKSTER_ACCELERATOR = 'cpu'
 env.DINKSTER_DESKTOP_DATA = join(scratch, 'desktop')
+env.DINKSTER_HOME = join(scratch, 'home')
+await mkdir(env.DINKSTER_HOME)
+await writeFile(
+  join(env.DINKSTER_HOME, 'model-settings.json'),
+  JSON.stringify({ version: 1, locations: [], downloadLocation: null }),
+)
 env.XDG_DATA_HOME = join(scratch, 'user-data')
 env.LOCALAPPDATA = join(scratch, 'user-data')
 if (process.env.DINKSTER_DEVELOPMENT_TOOLS_PYTHON)
@@ -89,6 +112,7 @@ try {
     process.env.DINKSTER_NATIVE_BACKEND = `http://127.0.0.1:${port}`
     frontendServer = await createViteServer({
       root: appRoot,
+      ...(nativeCaller ? { mode: 'test' } : {}),
       server: { host: '127.0.0.1', port: 0 },
     })
     await frontendServer.listen()
@@ -293,14 +317,302 @@ try {
   assert.deepEqual(
     await engine.evaluate(() => Object.keys(window.dinksterDesktop).sort()),
     [
+      'cancelFileImport',
       'chooseDirectory',
       'fileCapabilities',
+      'importFile',
       'resolveDroppedFile',
       'revealFile',
       'revealModelLocation',
       'saveFile',
     ],
   )
+  const nativeSource = process.env.DINKSTER_DEVELOPMENT_IMPORT_SOURCE
+  if (nativeCaptions) {
+    const profileDirectory =
+      process.env.DINKSTER_DEVELOPMENT_STATUS_PROFILES === '1'
+        ? join(scratch, 'status-profiles')
+        : null
+    if (profileDirectory) await mkdir(profileDirectory)
+    await app.evaluate(
+      (_electron, { modulePath, profileDirectory }) => {
+        const require = process
+          .getBuiltinModule('module')
+          .createRequire(modulePath)
+        const { EnvironmentClient } = require(modulePath)
+        const { wslLocation } = require('./wsl.js')
+        const { join } = require('node:path')
+        globalThis.developmentCaptionOperations = []
+        const original = EnvironmentClient.prototype.run
+        EnvironmentClient.prototype.run = function (...args) {
+          const timing = { operation: args[0].operation, started: Date.now() }
+          let receiver = this
+          if (profileDirectory && timing.operation === 'status') {
+            if (
+              this.prefix?.join(' ') !==
+                '-I -m dinkster_supervisor.environment' ||
+              this.toolsInput ||
+              wslLocation(args[0].root)
+            ) {
+              throw new Error(
+                'Status profiling requires the explicit local tools Python',
+              )
+            }
+            timing.profile = join(
+              profileDirectory,
+              `${globalThis.developmentCaptionOperations.length}.pstats`,
+            )
+            const prefix = [
+              '-I',
+              '-m',
+              'cProfile',
+              '-o',
+              timing.profile,
+              ...this.prefix.slice(1),
+            ]
+            receiver = new Proxy(this, {
+              get(target, key, proxy) {
+                return key === 'prefix'
+                  ? prefix
+                  : Reflect.get(target, key, proxy)
+              },
+            })
+          }
+          globalThis.developmentCaptionOperations.push(timing)
+          const pending = original.apply(receiver, args)
+          void pending.then(
+            () => {
+              timing.finished = Date.now()
+              timing.failed = false
+            },
+            () => {
+              timing.finished = Date.now()
+              timing.failed = true
+            },
+          )
+          return pending
+        }
+      },
+      {
+        modulePath: join(root, 'packages/desktop/dist/environment.js'),
+        profileDirectory,
+      },
+    )
+    await app.evaluate(() => {
+      globalThis.developmentCaptionRequests = 0
+      globalThis.developmentCaptionTimings = []
+      const original = globalThis.fetch
+      globalThis.fetch = async (url, options) => {
+        const path = new URL(url).pathname
+        if (path === '/api/mounts/import-file') {
+          globalThis.developmentCaptionRequests += 1
+          throw new Error('Caption inspection must not import a file')
+        }
+        if (
+          path === '/api/mounts/locations' ||
+          path === '/api/mounts/resolve-path'
+        ) {
+          const timing = { path, started: Date.now() }
+          globalThis.developmentCaptionTimings.push(timing)
+          try {
+            const response = await original(url, options)
+            timing.status = response.status
+            return response
+          } catch (error) {
+            timing.error = String(error)
+            throw error
+          } finally {
+            timing.finished = Date.now()
+          }
+        }
+        return original(url, options)
+      }
+    })
+    receipt.nativeCaptions = await importFromEditor(
+      engine,
+      resolve(nativeSource),
+      nativeDocument,
+      nativeCaller,
+      scratch,
+    )
+    const importRequests = await app.evaluate(
+      () => globalThis.developmentCaptionRequests,
+    )
+    assert.equal(importRequests, 0)
+    receipt.nativeCaptions.importRequests = importRequests
+  }
+  if (nativeSource && !nativeCaptions) {
+    const file = resolve(nativeSource)
+    const size = (await stat(file)).size
+    const mediaType = process.env.DINKSTER_DEVELOPMENT_IMPORT_TYPE
+    assert(
+      mediaType,
+      'DINKSTER_DEVELOPMENT_IMPORT_TYPE is required with a source',
+    )
+    const address = new URL(engine.url())
+    const backend = address.origin
+    const libraryProject =
+      address.searchParams.get('dinksterProject') ?? 'default'
+    const capabilities = await engine.evaluate(
+      (backend) => window.dinksterDesktop.fileCapabilities(backend),
+      backend,
+    )
+    assert.equal(capabilities.importFile, true)
+    if (nativeCaller) assert.equal(capabilities.importProgress, true)
+    await app.evaluate(() => {
+      globalThis.developmentImportProof = { requests: 0, bytes: 0 }
+      const original = globalThis.fetch
+      globalThis.fetch = async (url, options) => {
+        if (new URL(url).pathname === '/api/mounts/import-file') {
+          const proof = globalThis.developmentImportProof
+          proof.requests += 1
+          proof.bytes += Buffer.byteLength(options.body)
+          proof.accept = options.headers.accept
+          const response = await original(url, options)
+          proof.completed = response
+            .clone()
+            .text()
+            .then((text) => {
+              proof.events =
+                proof.accept === 'application/x-ndjson'
+                  ? text
+                      .trim()
+                      .split('\n')
+                      .map((line) => JSON.parse(line))
+                  : [
+                      {
+                        type: 'result',
+                        status: response.status,
+                        body: JSON.parse(text),
+                      },
+                    ]
+            })
+          proof.completed.catch(() => {})
+          return response
+        }
+        return original(url, options)
+      }
+    })
+    const expected = createHash('sha256')
+    for await (const chunk of createReadStream(file)) expected.update(chunk)
+    const digest = expected.digest('hex')
+    await engine.evaluate(() => {
+      const input = document.createElement('input')
+      input.type = 'file'
+      input.id = 'development-native-source'
+      input.hidden = true
+      document.body.append(input)
+      for (const method of ['arrayBuffer', 'text']) {
+        const original = Blob.prototype[method]
+        Blob.prototype[method] = function (...args) {
+          if (this.size > 64 * 1024)
+            throw new Error('Whole-file page read is forbidden')
+          return original.apply(this, args)
+        }
+      }
+      for (const method of [
+        'readAsArrayBuffer',
+        'readAsText',
+        'readAsDataURL',
+        'readAsBinaryString',
+      ]) {
+        const original = FileReader.prototype[method]
+        FileReader.prototype[method] = function (blob, ...args) {
+          if (blob.size > 64 * 1024)
+            throw new Error('Whole-file page read is forbidden')
+          return original.call(this, blob, ...args)
+        }
+      }
+    })
+    let caller
+    let result
+    if (nativeCaller) {
+      caller = await importFromEditor(
+        engine,
+        file,
+        nativeDocument,
+        nativeCaller,
+        scratch,
+      )
+      result = { status: 'imported', asset: caller.asset }
+    } else {
+      await engine.locator('#development-native-source').setInputFiles(file)
+      result = await engine.evaluate(
+        async ({ backend, mediaType }) => {
+          const file = document.querySelector('#development-native-source')
+            .files[0]
+          return window.dinksterDesktop.importFile(backend, file, {
+            name: file.name,
+            mediaType,
+          })
+        },
+        { backend, mediaType },
+      )
+    }
+    assert.equal(result.status, 'imported')
+    assert.equal(result.asset.size, size)
+    if (!nativeCaller) assert.equal(result.asset.name, basename(file))
+    assert.match(result.asset.virtualPath, /^mounts\//)
+    const proof = await app.evaluate(async () => {
+      await globalThis.developmentImportProof.completed
+      const { completed, ...proof } = globalThis.developmentImportProof
+      return proof
+    })
+    assert.equal(proof.requests, 1)
+    assert.ok(
+      proof.bytes < size,
+      'Native import must send path metadata, not source bytes',
+    )
+    const terminal = proof.events.at(-1)
+    assert.equal(terminal.type, 'result')
+    assert.ok([200, 201].includes(terminal.status))
+    assert.deepEqual(terminal.body.asset, result.asset)
+    if (nativeCaller) {
+      assert.equal(proof.accept, 'application/x-ndjson')
+      const progress = proof.events.slice(0, -1)
+      assert.equal(progress[0].phase, 'copying')
+      assert.equal(progress[0].received, 0)
+      assert.equal(progress.at(-1).phase, 'publishing')
+      assert.equal(progress.at(-1).received, size)
+      for (const [index, event] of progress.entries()) {
+        assert.equal(event.type, 'progress')
+        assert.equal(event.total, size)
+        if (index) assert.ok(event.received >= progress[index - 1].received)
+      }
+    }
+    const readbackUrl = new URL(
+      `/api/assets/${encodeURIComponent(result.asset.digest)}`,
+      backend,
+    )
+    readbackUrl.search = new URLSearchParams({
+      scope: 'local',
+      project: libraryProject,
+    }).toString()
+    const readback = await fetch(readbackUrl, {
+      signal: AbortSignal.timeout(180_000),
+    })
+    assert.equal(readback.status, 200)
+    const actual = createHash('sha256')
+    let copied = 0
+    for await (const chunk of readback.body) {
+      actual.update(chunk)
+      copied += chunk.length
+    }
+    assert.equal(copied, size)
+    assert.equal(actual.digest('hex'), digest)
+    receipt.nativeImport = {
+      size,
+      copied,
+      sha256: digest,
+      asset: result.asset,
+      capabilities,
+      importRequests: proof.requests,
+      requestBytes: proof.bytes,
+      ...(nativeCaller
+        ? { surface: nativeCaller, caller, events: proof.events }
+        : {}),
+    }
+  }
   const served = await fetch(`http://127.0.0.1:${port}/`)
   if (frontendDev) {
     assert((await served.text()).includes('/@vite/client'))
@@ -344,12 +656,38 @@ try {
       await served.text(),
       await readFile(join(sources.frontend, 'index.html'), 'utf8'),
     )
-  await expect(engine.getByText('connected', { exact: true })).toBeVisible({
+  const connection = engine.getByTestId('status-connection')
+  await expect(connection).toHaveAttribute('data-state', 'connected', {
     timeout: 120_000,
   })
+  const catalogResponse = await engine.request.get(
+    new URL('/api/nodes', engine.url()).href,
+  )
+  assert(catalogResponse.ok())
+  const catalog = await catalogResponse.json()
+  assert(catalog.nodes && typeof catalog.nodes === 'object')
+  const nodeCount = Object.keys(catalog.nodes).length
+  assert(nodeCount > 0, 'The managed engine must provide node types')
+  const projectCatalogUrl = new URL('/api/nodes', engine.url())
+  projectCatalogUrl.searchParams.set(
+    'project',
+    new URL(engine.url()).searchParams.get('dinksterProject') ?? 'default',
+  )
+  const projectCatalogResponse = await engine.request.get(
+    projectCatalogUrl.href,
+  )
+  assert(projectCatalogResponse.ok())
+  const projectCatalog = await projectCatalogResponse.json()
+  assert(projectCatalog.nodes && typeof projectCatalog.nodes === 'object')
+  const projectNodeCount = Object.keys(projectCatalog.nodes).length
+  await connection.click()
   await expect(
-    engine.getByText('27 node schemas', { exact: true }),
+    engine
+      .getByTestId('backends-panel')
+      .getByText(new RegExp(`, ${projectNodeCount} node types?$`)),
   ).toBeVisible({ timeout: 120_000 })
+  receipt.nodeTypes = nodeCount
+  receipt.projectNodeTypes = projectNodeCount
   await manager
     .getByRole('list', { name: 'Saved environments' })
     .screenshot({ path: join(scratch, 'development-project-list.png') })
@@ -359,6 +697,20 @@ try {
 } catch (error) {
   receipt.status = 'failed'
   receipt.error = String(error)
+  if (app) {
+    receipt.nativeImportFailure = await app
+      .evaluate(() => {
+        const proof = globalThis.developmentImportProof
+        if (!proof) return null
+        const { completed, ...observed } = proof
+        return {
+          ...observed,
+          responsePending:
+            completed !== undefined && proof.events === undefined,
+        }
+      })
+      .catch(() => null)
+  }
   if (manager && !manager.isClosed()) {
     receipt.visibleText = await manager
       .locator('body')
@@ -376,6 +728,15 @@ try {
   }
   throw error
 } finally {
+  if (nativeCaptions && app) {
+    receipt.nativeCaptionTimings = await app
+      .evaluate(() => ({
+        requests: globalThis.developmentCaptionTimings,
+        operations: globalThis.developmentCaptionOperations,
+        importRequests: globalThis.developmentCaptionRequests,
+      }))
+      .catch(() => null)
+  }
   const passed = receipt.status === 'passed'
   const cleanup = await Promise.allSettled([
     originalFrontend === undefined

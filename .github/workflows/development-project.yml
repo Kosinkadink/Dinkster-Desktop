@@ -35,7 +35,7 @@ jobs:
       DINKSTER_DEVELOPMENT_HELPER: ${{ matrix.sources == 'mixed-git' && 'https://github.com/Kosinkadink/dinkster-nodes.git#ref=99da4d54d260ec72fef944f358f006846f2383ef&subdirectory=packages/dinkster-pack-helpers' || format('{0}/test-sources/nodes/packages/dinkster-pack-helpers', github.workspace) }}
       DINKSTER_DEVELOPMENT_PACK: ${{ github.workspace }}/test-sources/nodes/packages/dinkster-nodes-utilities
       DINKSTER_DEVELOPMENT_FRONTEND_SOURCE: ${{ matrix.frontend == 'dev-server' && format('{0}/test-sources/frontend', github.workspace) || '' }}
-      DINKSTER_DEVELOPMENT_FRONTEND_GIT: ${{ matrix.frontend == 'git' && 'https://github.com/Kosinkadink/Dinkster-Frontend.git#ref=6af6cb494d2989331b56cef9cfa610e06fd77da5' || '' }}
+      DINKSTER_DEVELOPMENT_FRONTEND_GIT: ${{ matrix.frontend == 'git' && 'https://github.com/Kosinkadink/Dinkster-Frontend.git#ref=cf3bded271edd51929143590567a18f4ae770b84' || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -63,7 +63,7 @@ jobs:
         if: matrix.frontend == 'dev-server'
         with:
           repository: Kosinkadink/Dinkster-Frontend
-          ref: 6af6cb494d2989331b56cef9cfa610e06fd77da5
+          ref: cf3bded271edd51929143590567a18f4ae770b84
           path: test-sources/frontend
           persist-credentials: false
       - uses: pnpm/action-setup@v4

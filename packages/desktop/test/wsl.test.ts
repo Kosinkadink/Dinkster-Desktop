@@ -102,9 +102,14 @@ describe('private WSL readiness', () => {
       if (args[0] === '--list') return output('User-Ubuntu')
       throw new Error('Download cancellation must not mutate a distribution')
     })
-    const job = local.startPrepare('first-window')
+    expect(local.activeJob('first-window')).toBeUndefined()
+    local.startPrepare('first-window')
     try {
       await downloading
+      const job = local.activeJob('first-window')!
+      expect(job.operation).toBe('prepare')
+      expect(job.state).toBe('running')
+      expect(local.activeJob('other-window')).toBeUndefined()
       expect(() => local.cancelJob('other-window', job.id)).toThrow('Unknown WSL job')
       expect(local.job('first-window', job.id).progress.stage).toBe('downloading-distribution')
       if (reason === 'window-close') {
@@ -113,8 +118,10 @@ describe('private WSL readiness', () => {
         local.cancelOwner('first-window')
         expect(local.job('first-window', job.id).state).toBe('cancelling')
       } else expect(local.cancelJob('first-window', job.id).state).toBe('cancelling')
+      expect(local.activeJob('first-window')?.state).toBe('cancelling')
       expect(() => local.startPrepare('other-window')).toThrow('still running')
       await vi.waitFor(() => expect(local.job('first-window', job.id).state).toBe('cancelled'))
+      expect(local.activeJob('first-window')).toBeUndefined()
       expect(await readdir(join(root, 'wsl'))).toEqual([])
       expect((await local.status()).ready).toBe(false)
     } finally { await local.close(); await rm(root, { recursive: true, force: true }) }
@@ -150,10 +157,20 @@ describe('private WSL readiness', () => {
       })).rejects.toMatchObject({ name: 'AbortError' })
       expect(await readdir(models)).toEqual([])
       expect(await readFile(join(sourceDisk, 'weights.bin'))).toEqual(bytes)
-      expect(await service.copyModels(source)).toBe('/home/dinkster/models/source-models')
+      expect(service.activeJob('first-window')).toBeUndefined()
+      service.startCopy('first-window', source)
+      const job = service.activeJob('first-window')!
+      expect(job.operation).toBe('copy-models')
+      expect(service.activeJob('other-window')).toBeUndefined()
+      await vi.waitFor(() => expect(service.job('first-window', job.id).state).toBe('completed'))
+      expect(service.job('first-window', job.id).result).toBe('/home/dinkster/models/source-models')
+      expect(service.activeJob('first-window')).toBeUndefined()
       expect(await readFile(join(models, 'source-models/weights.bin'))).toEqual(bytes)
       expect(await readdir(models)).toEqual(['source-models'])
-      await expect(service.copyModels(source)).rejects.toThrow('already exists')
+      const retry = service.startCopy('first-window', source)
+      await vi.waitFor(() => expect(service.job('first-window', retry.id).state).toBe('failed'))
+      expect(service.job('first-window', retry.id).error).toContain('already exists')
+      expect(service.activeJob('first-window')).toBeUndefined()
       const link = join(root, 'source-link')
       await symlink(sourceDisk, link, 'junction')
       const linkedSource = 'C:\\linked-models'

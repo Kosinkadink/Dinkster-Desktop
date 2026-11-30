@@ -18,6 +18,7 @@ const bridge: DesktopBridge = {
   prepareWsl: () => ipcRenderer.invoke('desktop:wsl-prepare'),
   wslProjectRoot: (id) => ipcRenderer.invoke('desktop:wsl-project-root', id),
   copyWslModels: () => ipcRenderer.invoke('desktop:wsl-copy-models'),
+  activeWslJob: () => ipcRenderer.invoke('desktop:wsl-active-job'),
   wslJob: (id) => ipcRenderer.invoke('desktop:wsl-job', id),
   cancelWslJob: (id) => ipcRenderer.invoke('desktop:wsl-cancel-job', id),
   saveFile: (bytes, suggestedName) => ipcRenderer.invoke('desktop:save-file', bytes, suggestedName),

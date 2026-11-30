@@ -72,6 +72,7 @@ const receipt = {
   engines: [],
 }
 let app
+let launchNumber = 0
 const runtimeRoots = new Map()
 
 function progress(stage, channel, selection) {
@@ -101,6 +102,8 @@ async function retainRuntimeLogs(directory, destination) {
 }
 
 async function launch(selection) {
+  const number = ++launchNumber
+  progress(`launch ${number} requested`, selection)
   app = await electron.launch({
     executablePath,
     args: [...baseArgs, ...(selection === 'qa' ? ['--services=qa'] : [])],
@@ -110,6 +113,7 @@ async function launch(selection) {
     },
     timeout: 60_000,
   })
+  progress(`launch ${number} connected; pid ${app.process().pid}`, selection)
   app
     .process()
     .stderr?.on('data', (bytes) =>
@@ -120,7 +124,7 @@ async function launch(selection) {
     .once('exit', (code, signal) =>
       appendFileSync(
         join(root, 'desktop-stderr.log'),
-        `\nDesktop ${selection} exited: ${code}, signal: ${signal}\n`,
+        `\nDesktop ${selection} launch ${number} exited: ${code}, signal: ${signal}\n`,
       ),
     )
   assert.equal(await app.evaluate(({ app }) => app.isPackaged), !sourceOnly)
@@ -129,6 +133,7 @@ async function launch(selection) {
     selection,
   )
   const manager = await installationManager(app)
+  progress(`launch ${number} Installations menu reached`, selection)
   await manager
     .getByRole('heading', { name: 'Environments', exact: true })
     .waitFor()
@@ -875,7 +880,14 @@ try {
         await retainRuntimeLogs(directory, join(root, 'runtime-logs', channel))
       }
     } finally {
-      await new Promise((done) => fixture.close(done))
+      try {
+        await retainRuntimeLogs(
+          join(env.DINKSTER_DESKTOP_DATA, 'logs'),
+          join(root, 'runtime-logs', 'desktop'),
+        )
+      } finally {
+        await new Promise((done) => fixture.close(done))
+      }
     }
   }
 }

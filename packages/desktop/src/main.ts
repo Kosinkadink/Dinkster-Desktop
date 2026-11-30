@@ -110,6 +110,31 @@ const windowQueue = new LifecycleQueue()
 const layoutPersistenceQueue = new LifecycleQueue()
 const shellLog = new RotatingLog(join(dataDirectory, 'logs', 'desktop.log'))
 
+function lifecycleDiagnostic(event: string, details: Record<string, unknown> = {}): void {
+  const line = JSON.stringify({ event, at: new Date().toISOString(), pid: process.pid, quitting, ...details })
+  console.error(line)
+  void shellLog.append(line)
+}
+
+app.on('browser-window-created', (_event, panel) => {
+  const id = panel.id
+  lifecycleDiagnostic('window-created', { id })
+  panel.on('close', () => lifecycleDiagnostic('window-close', { id }))
+  panel.on('closed', () => lifecycleDiagnostic('window-closed', { id }))
+  panel.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => {
+    lifecycleDiagnostic('navigation-started', { id, inPlace, mainFrame })
+  })
+  panel.webContents.on('did-finish-load', () => lifecycleDiagnostic('navigation-finished', { id }))
+  panel.webContents.on('did-fail-load', (_event, code, description, _url, mainFrame) => {
+    lifecycleDiagnostic('navigation-failed', { id, code, description, mainFrame })
+  })
+  panel.webContents.on('render-process-gone', (_event, details) => {
+    lifecycleDiagnostic('renderer-gone', { id, reason: details.reason, exitCode: details.exitCode })
+  })
+})
+app.on('will-quit', () => lifecycleDiagnostic('will-quit'))
+app.on('quit', (_event, exitCode) => lifecycleDiagnostic('quit', { exitCode }))
+
 function windowContext(id: string): DesktopWindowContext {
   const workspace = windowLayout.workspaces.find((candidate) => candidate.id === id)
   if (workspace) return { id: workspace.id, kind: 'primary' }
@@ -897,6 +922,7 @@ async function openManagedProject(projectId: unknown, engineId: unknown, prepare
 }
 
 async function shutdown(): Promise<void> {
+  lifecycleDiagnostic('shutdown-requested')
   if (quitting) return
   quitting = true
   await windowQueue.run(async () => {})
@@ -920,6 +946,7 @@ async function shutdown(): Promise<void> {
   } finally {
     await lifecycleLease?.release()
     lifecycleLease = undefined
+    lifecycleDiagnostic('shutdown-exit')
     app.exit(0)
   }
 }
@@ -1518,6 +1545,7 @@ autoUpdater.on('error', () => {
 })
 
 app.on('before-quit', (event) => {
+  lifecycleDiagnostic('before-quit')
   if (quitting) return
   event.preventDefault()
   setImmediate(() => { void serializeLifecycle(shutdown) })
@@ -1535,6 +1563,7 @@ if (process.defaultApp) {
 }
 
 const primaryInstance = app.requestSingleInstanceLock({ services })
+lifecycleDiagnostic('instance-lock', { primaryInstance, services })
 if (!primaryInstance) app.quit()
 app.on('second-instance', (_event, argv, _directory, additionalData) => {
   const incoming = (additionalData as { services?: unknown } | undefined)?.services
@@ -1558,6 +1587,7 @@ app.on('open-url', (event, url) => {
 })
 
 if (primaryInstance) app.whenReady().then(async () => {
+  lifecycleDiagnostic('startup-ready')
   lifecycleLease = await acquireLifecycleLease(dataDirectory)
   await shellLog.append(JSON.stringify({ event: 'desktop-startup', version: app.getVersion(), pid: process.pid }))
   // Unsigned macOS releases cannot replace an installed app.
@@ -1570,7 +1600,9 @@ if (primaryInstance) app.whenReady().then(async () => {
   })
   credentialStore = await CredentialStore.open(join(dataDirectory, 'credentials.json'), desktopCredentialCipher())
   applyCredentialHeaders()
+  lifecycleDiagnostic('library-loading')
   await createLibraryWindow()
+  lifecycleDiagnostic('library-loaded')
   tray = new Tray(trayIcon())
   tray.setToolTip(desktopTitle(services))
   const navigation: Electron.MenuItemConstructorOptions[] = [
@@ -1587,9 +1619,13 @@ if (primaryInstance) app.whenReady().then(async () => {
   ]))
   tray.on('double-click', () => { void createLibraryWindow() })
 }).catch((error: unknown) => {
+  lifecycleDiagnostic('startup-failed')
   console.error(error)
   void shellLog.append(redactDiagnosticText(error instanceof Error ? error.stack ?? error.message : String(error)))
   app.quit()
 })
 
-app.on('window-all-closed', () => { void serializeLifecycle(shutdown) })
+app.on('window-all-closed', () => {
+  lifecycleDiagnostic('window-all-closed')
+  void serializeLifecycle(shutdown)
+})

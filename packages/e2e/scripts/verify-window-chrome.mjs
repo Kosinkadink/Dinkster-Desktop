@@ -378,30 +378,34 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
         '1',
       ])
     else if (process.platform === 'win32')
-      execFileSync('powershell.exe', [
-        '-NoProfile',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-File',
-        join(
-          dirname(fileURLToPath(import.meta.url)),
-          'native-window-mouse.ps1',
-        ),
-        '-Handle',
-        window.handle,
-        '-ProcessId',
-        String(window.pid),
-        '-Action',
-        action,
-        '-X',
-        String(x),
-        '-Y',
-        String(y),
-        '-EndX',
-        String(endX),
-        '-EndY',
-        String(endY),
-      ])
+      execFileSync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-File',
+          join(
+            dirname(fileURLToPath(import.meta.url)),
+            'native-window-mouse.ps1',
+          ),
+          '-Handle',
+          window.handle,
+          '-ProcessId',
+          String(window.pid),
+          '-Action',
+          action,
+          '-X',
+          String(x),
+          '-Y',
+          String(y),
+          '-EndX',
+          String(endX),
+          '-EndY',
+          String(endY),
+        ],
+        { windowsHide: true },
+      )
     else
       execFileSync('cliclick', [
         `dd:${x},${y}`,

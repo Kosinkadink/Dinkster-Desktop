@@ -17,11 +17,17 @@ public static class NativeMouse {
         || Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted"
         || Environment.GetEnvironmentVariable("RUNNER_OS") != "Windows")
         throw new InvalidOperationException("Native input is restricted to GitHub-hosted Windows sessions");
-      if (args.Length != 7 || (args[2] != "Click" && args[2] != "DoubleClick" && args[2] != "Drag"))
-        throw new ArgumentException("Native input requires an owned window and explicit action coordinates");
+      if (args.Length != 2)
+        throw new ArgumentException("Native input requires an owned window and process");
       Console.WriteLine("native-input-ready");
-      if (Console.ReadLine() != "run") throw new InvalidOperationException("Native input was not authorized after helper startup");
-      Run(long.Parse(args[0]), uint.Parse(args[1]), args[2], int.Parse(args[3]), int.Parse(args[4]), int.Parse(args[5]), int.Parse(args[6]));
+      string line;
+      while ((line = Console.ReadLine()) != null) {
+        var command = line.Split(' ');
+        if (command.Length != 5 || (command[0] != "Click" && command[0] != "DoubleClick" && command[0] != "Drag"))
+          throw new ArgumentException("Native input requires an explicit action and coordinates");
+        Run(long.Parse(args[0]), uint.Parse(args[1]), command[0], int.Parse(command[1]), int.Parse(command[2]), int.Parse(command[3]), int.Parse(command[4]));
+        Console.WriteLine("native-input-complete");
+      }
     } catch (Exception error) {
       Console.Error.WriteLine(error);
       Environment.Exit(1);

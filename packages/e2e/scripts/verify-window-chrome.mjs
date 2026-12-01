@@ -423,6 +423,23 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
   })
   const x = Math.round(before.content.x + drag.x)
   const y = Math.round(before.content.y + drag.y)
+  if (process.platform === 'win32')
+    await page.evaluate(() => {
+      globalThis.nativeInputEvents = []
+      for (const type of ['focus', 'blur', 'dragstart', 'dragend'])
+        window.addEventListener(
+          type,
+          (event) => {
+            globalThis.nativeInputEvents.push({
+              time: Date.now(),
+              type,
+              target: event.target?.tagName,
+              focused: document.hasFocus(),
+            })
+          },
+          true,
+        )
+    })
   async function pointer(action, x, y, endX = x, endY = y) {
     await expect.poll(async () => (await state()).focused).toBe(true)
     const window = await state()
@@ -502,10 +519,19 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
               ),
             )
         })
-      }).catch(async (error) => {
-        await capture('native-input-failure').catch(() => {})
-        throw error
       })
+        .catch(async (error) => {
+          await capture('native-input-failure').catch(() => {})
+          throw error
+        })
+        .finally(async () => {
+          results.push({
+            name: 'native-input-page-events',
+            events: await page
+              .evaluate(() => globalThis.nativeInputEvents.splice(0))
+              .catch(() => []),
+          })
+        })
     } else
       execFileSync('cliclick', [
         `dd:${x},${y}`,

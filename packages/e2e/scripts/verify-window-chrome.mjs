@@ -5,7 +5,6 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { createInterface } from 'node:readline'
 import { setTimeout } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { _electron as electron, expect as baseExpect } from '@playwright/test'
@@ -65,15 +64,13 @@ let page
 let electronProcess
 let desktopPid
 let homePid
-let nativeHelper
-let nativeLines
-let nativeExit
-let nativeErrors = ''
 let stdout = ''
 let stderr = ''
 const processEvents = []
 const errors = []
 const nativeMouse = join(root, 'native-window-mouse.exe')
+const nativeFocusSession = `desktop-native-focus-${process.pid}`
+let nativeFocusTrace = false
 try {
   if (process.platform === 'win32') {
     execFileSync(
@@ -89,6 +86,22 @@ try {
         ),
         '-OutputPath',
         nativeMouse,
+      ],
+      { windowsHide: true, timeout: 30_000 },
+    )
+    nativeFocusTrace = true
+    execFileSync(
+      'logman.exe',
+      [
+        'start',
+        nativeFocusSession,
+        '-ets',
+        '-p',
+        'Microsoft-Windows-Win32k',
+        '0x22000',
+        '5',
+        '-o',
+        join(root, 'native-focus.etl'),
       ],
       { windowsHide: true, timeout: 30_000 },
     )
@@ -480,78 +493,77 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
         '1',
       ])
     else if (process.platform === 'win32') {
-      const receipt = {
-        name: 'native-input',
-        action,
-        window,
-        x,
-        y,
-        endX,
-        endY,
-        output: '',
-        complete: false,
-      }
-      results.push(receipt)
-      try {
-        if (!nativeHelper) {
-          nativeHelper = spawn(
-            nativeMouse,
-            [window.handle, String(window.pid)],
-            {
-              windowsHide: true,
-              timeout: 30_000,
-            },
-          )
-          const recordError = (error) => {
-            nativeErrors += String(error)
-          }
-          nativeHelper.on('error', recordError)
-          nativeHelper.stdin.on('error', recordError)
-          nativeHelper.stderr.on('data', (data) => {
-            nativeErrors += data
-          })
-          nativeExit = new Promise((resolve) =>
-            nativeHelper.on('close', (code, signal) =>
-              resolve({ code, signal }),
-            ),
-          )
-          nativeLines = createInterface({ input: nativeHelper.stdout })[
-            Symbol.asyncIterator
-          ]()
-          const ready = await nativeLines.next()
-          assert.equal(
-            ready.value,
-            'native-input-ready',
-            `Native helper startup failed: ${nativeErrors}`,
-          )
-        }
-        // Authorize each gesture after startup, without exiting between gestures.
-        await setWindow('focus')
-        await expect.poll(async () => (await state()).focused).toBe(true)
-        nativeHelper.stdin.write(`${action} ${x} ${y} ${endX} ${endY}\n`)
-        while (true) {
-          const line = await nativeLines.next()
-          if (line.done) {
-            const exit = await nativeExit
-            throw new Error(
-              `Native mouse helper exited ${exit.code}/${exit.signal}: ${nativeErrors}\n${receipt.output}`,
-            )
-          }
-          receipt.output += `${line.value}\n`
-          if (line.value === 'native-input-complete') break
-        }
-        receipt.complete = true
-      } catch (error) {
-        await capture('native-input-failure').catch(() => {})
-        throw error
-      } finally {
-        results.push({
-          name: 'native-input-page-events',
-          events: await page
-            .evaluate(() => globalThis.nativeInputEvents.splice(0))
-            .catch(() => []),
+      const helper = spawn(
+        nativeMouse,
+        [
+          window.handle,
+          String(window.pid),
+          action,
+          String(x),
+          String(y),
+          String(endX),
+          String(endY),
+        ],
+        { windowsHide: true, timeout: 30_000 },
+      )
+      await new Promise((resolve, reject) => {
+        let output = ''
+        let errors = ''
+        let started = false
+        helper.on('error', reject)
+        helper.stdin.on('error', reject)
+        helper.stderr.on('data', (data) => {
+          errors += data
         })
-      }
+        helper.stdout.on('data', (data) => {
+          output += data
+          if (started || !output.includes('native-input-ready')) return
+          started = true
+          // Input begins only after helper startup and verified Electron focus.
+          void (async () => {
+            await setWindow('focus')
+            await expect.poll(async () => (await state()).focused).toBe(true)
+            helper.stdin.end('run\n')
+          })().catch((error) => {
+            helper.kill()
+            reject(error)
+          })
+        })
+        helper.on('close', (code, signal) => {
+          results.push({
+            name: 'native-input',
+            action,
+            window,
+            x,
+            y,
+            endX,
+            endY,
+            code,
+            signal,
+            output,
+            errors,
+          })
+          if (code === 0 && started) resolve()
+          else
+            reject(
+              new Error(
+                `Native mouse helper exited ${code}/${signal}: ${errors}\n${output}`,
+              ),
+            )
+        })
+      })
+        .catch(async (error) => {
+          await capture('native-input-failure').catch(() => {})
+          throw error
+        })
+        .finally(async () => {
+          results.push({
+            name: 'native-input-page-events',
+            events: await page
+              .evaluate(() => globalThis.nativeInputEvents.splice(0))
+              .catch(() => []),
+          })
+        })
     } else
       execFileSync('cliclick', [
         `dd:${x},${y}`,
@@ -587,6 +599,15 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
   )
   results.push({ name: 'native-control-no-drag', window: await state() })
   await page.keyboard.press('Escape')
+  if (process.platform === 'win32') {
+    const focusedBeforeIdle = await state()
+    await setTimeout(1000)
+    results.push({
+      name: 'native-focus-without-input',
+      before: focusedBeforeIdle,
+      after: await state(),
+    })
+  }
   await pointer('Drag', x, y, x + 90, y + 80)
   await expect
     .poll(async () => {
@@ -610,10 +631,6 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
     )
   }
   results.push({ name: 'native-toolbar-drag', before, after })
-  if (nativeHelper) {
-    nativeHelper.stdin.end()
-    assert.deepEqual(await nativeExit, { code: 0, signal: null })
-  }
   await setWindow('maximize')
   await expect.poll(async () => (await state()).maximized).toBe(true)
   await check('maximized')
@@ -757,14 +774,6 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
     `Verified process-owned Desktop window, native drag and tray lifecycle on ${process.platform}`,
   )
 } finally {
-  if (nativeHelper) {
-    nativeHelper.stdin.end()
-    results.push({
-      name: 'native-input-helper-exit',
-      ...(await nativeExit),
-      errors: nativeErrors,
-    })
-  }
   const alive = (pid) => {
     if (pid === undefined) return undefined
     try {
@@ -811,5 +820,34 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
     join(root, 'window-chrome.json'),
     JSON.stringify({ results, errors }, null, 2),
   )
+  if (nativeFocusTrace) {
+    try {
+      execFileSync('logman.exe', ['stop', nativeFocusSession, '-ets'], {
+        windowsHide: true,
+        timeout: 30_000,
+      })
+      execFileSync(
+        'tracerpt.exe',
+        [
+          join(root, 'native-focus.etl'),
+          '-of',
+          'XML',
+          '-o',
+          join(root, 'native-focus.log'),
+          '-y',
+        ],
+        { windowsHide: true, timeout: 30_000 },
+      )
+      await writeFile(
+        join(root, 'native-focus-processes.log'),
+        execFileSync('tasklist.exe', ['/FO', 'CSV', '/NH'], {
+          windowsHide: true,
+          timeout: 30_000,
+        }),
+      )
+    } catch (error) {
+      await writeFile(join(root, 'native-focus-collection.log'), String(error))
+    }
+  }
   await app?.close()
 }

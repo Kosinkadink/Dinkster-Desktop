@@ -41,7 +41,14 @@ public static class NativeMouse {
     public IntPtr cursor;
     public int x, y;
   }
+  [StructLayout(LayoutKind.Sequential)] struct Rect { public int left, top, right, bottom; }
+  [StructLayout(LayoutKind.Sequential)] struct GuiThreadInfo {
+    public uint size, flags;
+    public IntPtr active, focus, capture, menuOwner, moveSize, caret;
+    public Rect caretRect;
+  }
   [StructLayout(LayoutKind.Sequential)] struct Point { public int x, y; }
+  [DllImport("user32.dll", SetLastError = true)] static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
   [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CursorInfo info);
   [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
   [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint flags);
@@ -50,6 +57,18 @@ public static class NativeMouse {
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
   [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint count, Input[] inputs, int size);
+  static void TraceThread(IntPtr window, string name) {
+    uint pid;
+    var thread = GetWindowThreadProcessId(window, out pid);
+    var info = new GuiThreadInfo { size = (uint)Marshal.SizeOf(typeof(GuiThreadInfo)) };
+    if (!GetGUIThreadInfo(thread, ref info)) {
+      Console.Error.WriteLine(name + " GUI thread query failed: " + Marshal.GetLastWin32Error());
+      return;
+    }
+    Console.Error.WriteLine(name + " thread=" + thread + " pid=" + pid + " flags=" + info.flags
+      + " active=" + info.active + " focus=" + info.focus + " capture=" + info.capture
+      + " menu=" + info.menuOwner + " moveSize=" + info.moveSize);
+  }
   static void Guard(IntPtr window, uint expectedPid, string stage) {
     uint pid;
     var foreground = GetForegroundWindow();
@@ -61,6 +80,8 @@ public static class NativeMouse {
       var target = GetAncestor(WindowFromPoint(new Point { x = cursor.x, y = cursor.y }), 2);
       uint targetPid;
       GetWindowThreadProcessId(target, out targetPid);
+      TraceThread(window, "expected");
+      TraceThread(foreground, "foreground");
       throw new InvalidOperationException("Owned Electron window is not foreground; refusing input during " + stage + ". Expected " + window + "/" + expectedPid + ", actual " + foreground + "/" + pid + " (" + process + "), cursor " + cursor.x + "," + cursor.y + ", target " + target + "/" + targetPid);
     }
   }

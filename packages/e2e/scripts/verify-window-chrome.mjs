@@ -582,10 +582,16 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
       ariaDisabled: element.getAttribute('aria-disabled'),
     })),
   })
-  const control = await controlButton.boundingBox()
-  assert(control, 'The toolbar must have an interactive control')
-  const controlX = Math.round(after.content.x + control.x + control.width / 2)
-  const controlY = Math.round(after.content.y + control.y + control.height / 2)
+  const control = await controlButton.evaluate((element) => {
+    const rect = element.getBoundingClientRect()
+    const y = Math.round(rect.top + rect.height / 2)
+    // Test the button, not its image's native drag-and-drop gesture.
+    for (let x = Math.ceil(rect.left + 2); x < rect.right - 2; x += 2)
+      if (document.elementFromPoint(x, y) === element) return { x, y }
+    throw new Error('The toolbar control has no exposed button surface')
+  })
+  const controlX = Math.round(after.content.x + control.x)
+  const controlY = Math.round(after.content.y + control.y)
   await pointer('Drag', controlX, controlY, controlX + 90, controlY + 80)
   assert.deepEqual(
     (await state()).bounds,

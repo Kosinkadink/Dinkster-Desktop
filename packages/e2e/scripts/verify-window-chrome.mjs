@@ -481,6 +481,19 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
           })
         })
         helper.on('close', (code, signal) => {
+          results.push({
+            name: 'native-input',
+            action,
+            window,
+            x,
+            y,
+            endX,
+            endY,
+            code,
+            signal,
+            output,
+            errors,
+          })
           if (code === 0 && started) resolve()
           else
             reject(
@@ -489,6 +502,9 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
               ),
             )
         })
+      }).catch(async (error) => {
+        await capture('native-input-failure').catch(() => {})
+        throw error
       })
     } else
       execFileSync('cliclick', [
@@ -520,7 +536,17 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
     )
   }
   results.push({ name: 'native-toolbar-drag', before, after })
-  const control = await bar.locator('button').first().boundingBox()
+  const controlButton = bar.locator('button').first()
+  results.push({
+    name: 'toolbar-control-target',
+    control: await controlButton.evaluate((element) => ({
+      html: element.outerHTML,
+      region: getComputedStyle(element).webkitAppRegion,
+      disabled: element.disabled,
+      ariaDisabled: element.getAttribute('aria-disabled'),
+    })),
+  })
+  const control = await controlButton.boundingBox()
   assert(control, 'The toolbar must have an interactive control')
   const controlX = Math.round(after.content.x + control.x + control.width / 2)
   const controlY = Math.round(after.content.y + control.y + control.height / 2)

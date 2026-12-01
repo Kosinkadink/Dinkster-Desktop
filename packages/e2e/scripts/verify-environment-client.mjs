@@ -99,6 +99,8 @@ try {
     nativeFolderChoice: false,
     reveal: false,
     resolvePath: false,
+    importFile: false,
+    importProgress: false,
   }
   for (const project of [undefined, '', 'default', 'invalid_project']) {
     const url = new URL(homeUrl)

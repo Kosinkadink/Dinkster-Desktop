@@ -683,18 +683,12 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
       window.dinksterDesktop.fileCapabilities(location.origin),
     ),
     {
-      nativeFolderChoice: false,
+      nativeFolderChoice: true,
       reveal: false,
       resolvePath: false,
       importFile: false,
       importProgress: false,
     },
-  )
-  await assert.rejects(
-    page.evaluate(() =>
-      window.dinksterDesktop.chooseDirectory(location.origin),
-    ),
-    /authoritative execution-host and filesystem provenance/,
   )
   await assert.rejects(
     page.evaluate(() =>

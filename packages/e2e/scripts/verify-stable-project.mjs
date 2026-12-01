@@ -589,12 +589,19 @@ with fetched_git_source(sys.argv[1]) as (checkout, provenance):
           return { capabilities, error: error.message }
         }
       }, backendUrl)
-      assert.deepEqual(result.capabilities, denied)
-      assert.equal(result.accepted, undefined)
-      assert.equal(typeof result.error, 'string')
+      const setupChoice = query === '' && invalidUrl.origin === homeUrl
+      assert.deepEqual(result.capabilities, {
+        ...denied,
+        nativeFolderChoice: setupChoice,
+      })
+      assert.equal(result.accepted, setupChoice ? true : undefined)
+      if (!setupChoice) assert.equal(typeof result.error, 'string')
       receipt.nativeFiles.invalidProjects.push({ query, ...result })
     }
-    assert.equal(await app.evaluate(() => globalThis.invalidFolderRequests), 0)
+    assert.equal(
+      await app.evaluate(() => globalThis.invalidFolderRequests),
+      projectUrl.origin === homeUrl ? 1 : 0,
+    )
   } finally {
     await app.evaluate(({ dialog }) => {
       dialog.showOpenDialog = globalThis.originalFolderDialog

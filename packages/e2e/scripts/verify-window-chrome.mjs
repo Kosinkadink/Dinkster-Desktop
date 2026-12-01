@@ -553,6 +553,34 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
         `du:${endX},${endY}`,
       ])
   }
+  const controlButton = bar.locator('button').first()
+  results.push({
+    name: 'toolbar-control-target',
+    control: await controlButton.evaluate((element) => ({
+      html: element.outerHTML,
+      region: getComputedStyle(element).webkitAppRegion,
+      disabled: element.disabled,
+      ariaDisabled: element.getAttribute('aria-disabled'),
+    })),
+  })
+  const control = await controlButton.evaluate((element) => {
+    const rect = element.getBoundingClientRect()
+    const y = Math.round(rect.top + rect.height / 2)
+    // Test the button, not its image's native drag-and-drop gesture.
+    for (let x = Math.ceil(rect.left + 2); x < rect.right - 2; x += 2)
+      if (document.elementFromPoint(x, y) === element) return { x, y }
+    throw new Error('The toolbar control has no exposed button surface')
+  })
+  const controlX = Math.round(before.content.x + control.x)
+  const controlY = Math.round(before.content.y + control.y)
+  await pointer('Drag', controlX, controlY, controlX + 90, controlY + 80)
+  assert.deepEqual(
+    (await state()).bounds,
+    before.bounds,
+    'A toolbar control must not drag the window',
+  )
+  results.push({ name: 'native-control-no-drag', window: await state() })
+  await page.keyboard.press('Escape')
   await pointer('Drag', x, y, x + 90, y + 80)
   await expect
     .poll(async () => {
@@ -576,33 +604,6 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
     )
   }
   results.push({ name: 'native-toolbar-drag', before, after })
-  const controlButton = bar.locator('button').first()
-  results.push({
-    name: 'toolbar-control-target',
-    control: await controlButton.evaluate((element) => ({
-      html: element.outerHTML,
-      region: getComputedStyle(element).webkitAppRegion,
-      disabled: element.disabled,
-      ariaDisabled: element.getAttribute('aria-disabled'),
-    })),
-  })
-  const control = await controlButton.evaluate((element) => {
-    const rect = element.getBoundingClientRect()
-    const y = Math.round(rect.top + rect.height / 2)
-    // Test the button, not its image's native drag-and-drop gesture.
-    for (let x = Math.ceil(rect.left + 2); x < rect.right - 2; x += 2)
-      if (document.elementFromPoint(x, y) === element) return { x, y }
-    throw new Error('The toolbar control has no exposed button surface')
-  })
-  const controlX = Math.round(after.content.x + control.x)
-  const controlY = Math.round(after.content.y + control.y)
-  await pointer('Drag', controlX, controlY, controlX + 90, controlY + 80)
-  assert.deepEqual(
-    (await state()).bounds,
-    after.bounds,
-    'A toolbar control must not drag the window',
-  )
-  await page.keyboard.press('Escape')
   await setWindow('maximize')
   await expect.poll(async () => (await state()).maximized).toBe(true)
   await check('maximized')

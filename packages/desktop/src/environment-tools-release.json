@@ -1,29 +1,29 @@
 {
   "repository": "Kosinkadink/Dinkster",
-  "commit": "277a66b087f82bee112ee73cb21491a84c29277f",
-  "releaseTag": "tools-2026-12-01-0.0.16-78aa1090",
-  "label": "2026-12-01-0.0.16-78aa1090",
-  "pinnedAt": "2026-12-01T07:45:55Z",
+  "commit": "5df516eb60859e3cb3db9f634020cb76bceac505",
+  "releaseTag": "tools-2026-12-01-0.0.18.dev1506-41fa1e89",
+  "label": "2026-12-01-0.0.18.dev1506-41fa1e89",
+  "pinnedAt": "2026-12-01T12:41:22Z",
   "manifest": {
     "name": "tools-manifest.json",
-    "size": 762,
-    "sha256": "78aa10903256d03272cf55858784eee6f70a16e0a1f80dd42fcb8ea093156c6c"
+    "size": 778,
+    "sha256": "41fa1e892f4edbf1e0a08f5225ab3927d103d6ec6e40e0dce5c4c4c2c25e1150"
   },
   "artifacts": [
     {
       "name": "dinkster-tools-linux-x86_64.zip",
-      "size": 181602473,
-      "sha256": "03352c293b26173867be3a21ecdaddcbb8647fa3108bb21a1b9fd46371e43363"
+      "size": 181603231,
+      "sha256": "c1e38f6930cc1d0272ce7e315b3416f58b7e6ed9ba9c95f151c3eb4f8b5fc330"
     },
     {
       "name": "dinkster-tools-macos-arm64.zip",
-      "size": 103851712,
-      "sha256": "1191fc20a58605759e48b998173da04d8bbded009da443ec3855d8361c3d382b"
+      "size": 103852481,
+      "sha256": "cee4524218ee5e70fe657164af9914ce903e352e70da0e9baf339842ee060378"
     },
     {
       "name": "dinkster-tools-windows-x86_64.zip",
-      "size": 100736454,
-      "sha256": "10ff59ca210af83dbabedd461f7095fa67e031b1c39ec65e7a2a46f494a36d71"
+      "size": 100737206,
+      "sha256": "f2676c1d9a548f23925142422afd8be1dca6b6501348ee53c140d4d142a98cf8"
     }
   ]
 }

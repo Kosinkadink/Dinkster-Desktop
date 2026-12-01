@@ -557,6 +557,8 @@ with fetched_git_source(sys.argv[1]) as (checkout, provenance):
     nativeFolderChoice: false,
     reveal: false,
     resolvePath: false,
+    importFile: false,
+    importProgress: false,
   }
   receipt.nativeFiles.invalidProjects = []
   await app.evaluate(({ dialog }) => {

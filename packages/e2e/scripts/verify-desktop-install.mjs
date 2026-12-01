@@ -81,7 +81,7 @@ for (const launch of ['first-run', 'restart']) {
     assert.equal(renderer.context.id, 'primary')
     assert(renderer.info.appVersion.length > 0)
     assert(renderer.locale.length > 0)
-    assert.deepEqual(renderer.files, { nativeFolderChoice: false, reveal: false, resolvePath: false })
+    assert.deepEqual(renderer.files, { nativeFolderChoice: false, reveal: false, resolvePath: false, importFile: false, importProgress: false })
     await assert.rejects(stat(join(env.DINKSTER_DESKTOP_DATA, 'projects.json')), { code: 'ENOENT' })
     if (process.env.DINKSTER_VERIFY_PUBLIC_UPDATE === '1') {
       const update = await app.evaluate(async ({ app }) => {

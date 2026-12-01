@@ -18,7 +18,7 @@ import { RemoteWorkerFileGrants, RemoteWorkerLifecycle } from './remote-workers.
 import { desktopTitle, parseDesktopServices } from './services.js'
 import { ShellUpdater } from './shell-updater.js'
 import { EnvironmentClient } from './environment.js'
-import { WslHost, wslLinuxPath } from './wsl.js'
+import { WslHost } from './wsl.js'
 import toolsRelease from './environment-tools-release.json' with { type: 'json' }
 import { denyRendererPermissions, secureWebPreferences } from './security.js'
 import { installTextContextMenu } from './text-context-menu.js'
@@ -112,6 +112,33 @@ async function currentHome(): Promise<HomeStatus> {
     throw new Error('The Dinkster process changed; reopen Desktop')
   }
   return status
+}
+
+async function managedFolderChoice(event: Electron.IpcMainInvokeEvent, backendUrl: unknown): Promise<() => Promise<void>> {
+  trustedIpc(event)
+  const id = senderWindowId(event)
+  const document = documents.get(id)
+  const href = event.senderFrame!.url
+  const page = new URL(href)
+  const target = typeof backendUrl === 'string' ? new URL(backendUrl) : undefined
+  const projects = page.searchParams.getAll('dinksterProject')
+  if (!target || target.origin !== new URL(home.url).origin || target.origin !== page.origin
+    || target.pathname !== '/' || target.username || target.password || target.search || target.hash
+    || projects.length > 1 || (projects.length === 1 && !validProjectId(projects[0]))) {
+    throw new Error('Folder choice requires the owned local Dinkster page')
+  }
+  // Choosing a setup folder does not grant access to an executing project's files.
+  const owner = await home.ownedStatus()
+  const revalidate = async (): Promise<void> => {
+    trustedIpc(event)
+    if (documents.get(id) !== document || event.senderFrame!.url !== href) throw new Error('The requesting folder document changed')
+    const status = await home.ownedStatus()
+    if (status.instance !== owner.instance || status.supervisor.pid !== owner.supervisor.pid) throw new Error('The folder chooser process changed')
+    trustedIpc(event)
+    if (documents.get(id) !== document || event.senderFrame!.url !== href) throw new Error('The requesting folder document changed')
+  }
+  await revalidate()
+  return revalidate
 }
 
 async function managedFiles(event: Electron.IpcMainInvokeEvent, backendUrl: unknown): Promise<{
@@ -614,9 +641,15 @@ ipcMain.handle('desktop:wsl-copy-models', (event) => serializeLifecycle(async ()
   return result.canceled || !path ? undefined : wslHost.startCopy(senderWindowId(event), path)
 }))
 ipcMain.handle('desktop:file-capabilities', async (event, backendUrl: unknown) => {
+  let folder: (() => Promise<void>) | undefined
+  try { folder = await managedFolderChoice(event, backendUrl) }
+  catch { /* Other native capabilities still require project execution provenance. */ }
   let context: Awaited<ReturnType<typeof managedFiles>>
   try { context = await managedFiles(event, backendUrl) }
-  catch { return { nativeFolderChoice: false, reveal: false, resolvePath: false, importFile: false, importProgress: false } }
+  catch {
+    if (folder) await folder()
+    return { nativeFolderChoice: !!folder, reveal: false, resolvePath: false, importFile: false, importProgress: false }
+  }
   const { url, project, revalidate, distribution } = context
   const { resolvePath, importFile, importProgress } = await nativeFileCapabilities(url)
   let exact = false
@@ -626,13 +659,13 @@ ipcMain.handle('desktop:file-capabilities', async (event, backendUrl: unknown) =
   return { nativeFolderChoice: true, reveal: exact, resolvePath, importFile, importProgress }
 })
 ipcMain.handle('desktop:choose-directory', async (event, backendUrl: unknown) => {
-  const context = await managedFiles(event, backendUrl)
+  const revalidate = await managedFolderChoice(event, backendUrl).catch(async () => (await managedFiles(event, backendUrl)).revalidate)
   const parent = BrowserWindow.fromWebContents(event.sender)
   if (!parent) throw new Error('The requesting window is no longer available')
-  const result = await chooseDirectory(app.isPackaged, () => dialog.showOpenDialog(parent, { title: 'Choose an existing asset folder', properties: ['openDirectory'] }))
-  await context.revalidate()
+  const result = await chooseDirectory(app.isPackaged, () => dialog.showOpenDialog(parent, { title: 'Choose a folder', properties: ['openDirectory'] }))
+  await revalidate()
   const path = result.filePaths[0]
-  return result.canceled || !path ? undefined : context.distribution ? wslLinuxPath(context.distribution, path) : path
+  return result.canceled || !path ? undefined : path
 })
 ipcMain.handle('desktop:reveal-model-location', async (event, backendUrl: unknown, location: unknown) => {
   const context = await managedFiles(event, backendUrl)

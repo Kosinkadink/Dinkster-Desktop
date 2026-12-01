@@ -111,8 +111,94 @@ try {
         (url) => window.dinksterDesktop.fileCapabilities(url),
         homeUrl,
       ),
-      denied,
+      {
+        ...denied,
+        nativeFolderChoice: project === undefined || project === 'default',
+      },
     )
+  }
+  await page.goto(homeUrl)
+  const chosen = join(root, 'chosen-folder')
+  await mkdir(chosen)
+  await app.evaluate(({ dialog }, path) => {
+    globalThis.originalFolderDialog = dialog.showOpenDialog
+    globalThis.folderRequests = 0
+    dialog.showOpenDialog = async () => {
+      globalThis.folderRequests++
+      return { canceled: false, filePaths: [path] }
+    }
+  }, chosen)
+  try {
+    assert.equal(
+      await page.evaluate(
+        (url) => window.dinksterDesktop.chooseDirectory(url),
+        homeUrl,
+      ),
+      chosen,
+    )
+    await app.evaluate(({ dialog }) => {
+      dialog.showOpenDialog = async () => {
+        globalThis.folderRequests++
+        return { canceled: true, filePaths: [] }
+      }
+    })
+    assert.equal(
+      await page.evaluate(
+        (url) => window.dinksterDesktop.chooseDirectory(url),
+        homeUrl,
+      ),
+      undefined,
+    )
+    for (const target of ['https://remote.invalid', `${homeUrl}/other`]) {
+      await assert.rejects(
+        page.evaluate(
+          (url) => window.dinksterDesktop.chooseDirectory(url),
+          target,
+        ),
+      )
+    }
+    assert.equal(await app.evaluate(() => globalThis.folderRequests), 2)
+    await app.evaluate(({ dialog }) => {
+      dialog.showOpenDialog = () =>
+        new Promise((resolve) => {
+          globalThis.finishFolderChoice = resolve
+        })
+    })
+    await page.evaluate((url) => {
+      window.pendingFolderChoice = window.dinksterDesktop
+        .chooseDirectory(url)
+        .then(
+          () => 'accepted',
+          () => 'revoked',
+        )
+    }, homeUrl)
+    await expect
+      .poll(() => app.evaluate(() => typeof globalThis.finishFolderChoice))
+      .toBe('function')
+    await page.evaluate(() =>
+      history.replaceState({}, '', '?dinksterProject=default'),
+    )
+    await app.evaluate(
+      (_electron, path) =>
+        globalThis.finishFolderChoice({ canceled: false, filePaths: [path] }),
+      chosen,
+    )
+    assert.equal(
+      await page.evaluate(() => window.pendingFolderChoice),
+      'revoked',
+    )
+    receipt.setupFolderChoice = {
+      chosen,
+      canceled: true,
+      navigationRevoked: true,
+    }
+  } finally {
+    await app.evaluate(({ dialog }) => {
+      dialog.showOpenDialog = globalThis.originalFolderDialog
+      delete globalThis.originalFolderDialog
+      delete globalThis.finishFolderChoice
+      delete globalThis.folderRequests
+    })
   }
   receipt.untrusted = await app.evaluate(
     async ({ BrowserWindow, app, dialog }, url) => {

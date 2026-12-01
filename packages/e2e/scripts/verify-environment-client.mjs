@@ -90,6 +90,10 @@ try {
     (await page.evaluate(() => window.dinksterDesktop.windowContext())).kind,
     'primary',
   )
+  assert.equal(
+    await page.evaluate(() => window.dinksterDesktop.activeWslJob()),
+    undefined,
+  )
   receipt.home = await page.request
     .get(`${homeUrl}/supervisor/status`)
     .then((response) => response.json())
@@ -139,6 +143,7 @@ try {
         for (const action of [
           () => bridge.locale(),
           () => bridge.info(),
+          () => bridge.activeWslJob(),
           () => bridge.chooseDirectory(location.origin),
           () => bridge.revealFile(location.origin, { digest: 'blake3:' + 'a1'.repeat(32), scope: 'local', project: 'default' }),
         ]) {
@@ -157,7 +162,7 @@ try {
   )
   assert.deepEqual(receipt.untrusted.capabilities, denied)
   assert.equal(receipt.untrusted.dialogRequests, 0)
-  assert.equal(receipt.untrusted.errors.length, 4)
+  assert.equal(receipt.untrusted.errors.length, 5)
   for (const error of receipt.untrusted.errors)
     assert.match(error, /window is not registered|untrusted renderer/)
   await page.evaluate(() => {

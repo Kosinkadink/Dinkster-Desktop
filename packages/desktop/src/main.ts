@@ -588,6 +588,11 @@ ipcMain.handle('desktop:check-for-updates', async (event) => { trustedIpc(event)
 ipcMain.handle('desktop:install-update', (event) => { trustedIpc(event); return shellUpdater.manualStatus() })
 ipcMain.handle('desktop:wsl-status', (event) => { trustedIpc(event); return wslHost.status() })
 ipcMain.handle('desktop:wsl-prepare', (event) => serializeLifecycle(async () => { trustedIpc(event); return wslHost.startPrepare(senderWindowId(event)) }))
+// Settle queued starts and the native picker before confirming that no job exists.
+ipcMain.handle('desktop:wsl-active-job', (event) => serializeLifecycle(async () => {
+  trustedIpc(event)
+  return wslHost.activeJob(senderWindowId(event))
+}))
 ipcMain.handle('desktop:wsl-job', (event, id: unknown) => {
   trustedIpc(event)
   if (typeof id !== 'string') throw new Error('Invalid WSL job id')

@@ -129,6 +129,7 @@ export interface DesktopBridge {
   prepareWsl(): Promise<WslJob>
   wslProjectRoot(id: string): Promise<string>
   copyWslModels(): Promise<WslJob | undefined>
+  activeWslJob(): Promise<WslJob | undefined>
   wslJob(id: string): Promise<WslJob>
   cancelWslJob(id: string): Promise<WslJob>
   saveFile(bytes: Uint8Array, suggestedName: string): Promise<DesktopSaveResult>

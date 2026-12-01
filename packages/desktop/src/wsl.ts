@@ -94,6 +94,13 @@ export class WslHost {
     return job.value
   }
 
+  activeJob(owner: string): WslJob | undefined {
+    for (const job of this.jobs.values()) {
+      if (job.owner === owner && (job.value.state === 'running' || job.value.state === 'cancelling')) return job.value
+    }
+    return undefined
+  }
+
   cancelJob(owner: string, id: string): WslJob {
     const value = this.job(owner, id)
     if (value.state === 'running') {

@@ -598,7 +598,13 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
     await page.evaluate(() =>
       window.dinksterDesktop.fileCapabilities(location.origin),
     ),
-    { nativeFolderChoice: false, reveal: false, resolvePath: false },
+    {
+      nativeFolderChoice: false,
+      reveal: false,
+      resolvePath: false,
+      importFile: false,
+      importProgress: false,
+    },
   )
   await assert.rejects(
     page.evaluate(() =>

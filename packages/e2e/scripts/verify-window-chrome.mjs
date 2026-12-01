@@ -104,6 +104,10 @@ import { appendFileSync } from 'node:fs'
 import { HomeProcess } from ${JSON.stringify(pathToFileURL(join(repository, 'packages/desktop/dist/home-process.js')).href)}
 import { EnvironmentClient } from ${JSON.stringify(pathToFileURL(join(repository, 'packages/desktop/dist/environment.js')).href)}
 const trace = (event, details = {}) => appendFileSync(${JSON.stringify(join(root, 'shutdown.log'))}, JSON.stringify({ time: Date.now(), event, ...details }) + '\\n')
+app.on('browser-window-created', (_event, window) => {
+  for (const event of ['focus', 'blur', 'move', 'closed'])
+    window.on(event, () => trace('window-' + event, { id: window.id }))
+})
 for (const [prototype, method, name] of [[HomeProcess.prototype, 'stop', 'home-stop'], [EnvironmentClient.prototype, 'dispose', 'environment-dispose']]) {
   const original = prototype[method]
   prototype[method] = async function (...args) {

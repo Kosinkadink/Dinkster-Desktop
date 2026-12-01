@@ -19,6 +19,18 @@ public static class NativeMouse {
         throw new InvalidOperationException("Native input is restricted to GitHub-hosted Windows sessions");
       if (args.Length != 7 || (args[2] != "Click" && args[2] != "DoubleClick" && args[2] != "Drag"))
         throw new ArgumentException("Native input requires an owned window and explicit action coordinates");
+      // The hosted agent's Terminal activates itself even while no input is sent.
+      // Hide its windows in this disposable hosted session before authorizing input.
+      var terminals = System.Diagnostics.Process.GetProcessesByName("WindowsTerminal");
+      EnumWindows((window, unused) => {
+        uint owner;
+        GetWindowThreadProcessId(window, out owner);
+        if (Array.Exists(terminals, terminal => terminal.Id == owner)) {
+          ShowWindow(window, 0);
+          Console.WriteLine("{\"hiddenRunnerTerminal\":" + window + ",\"pid\":" + owner + "}");
+        }
+        return true;
+      }, IntPtr.Zero);
       Console.WriteLine("native-input-ready");
       if (Console.ReadLine() != "run") throw new InvalidOperationException("Native input was not authorized after helper startup");
       Run(long.Parse(args[0]), uint.Parse(args[1]), args[2], int.Parse(args[3]), int.Parse(args[4]), int.Parse(args[5]), int.Parse(args[6]));
@@ -48,6 +60,9 @@ public static class NativeMouse {
     public Rect caretRect;
   }
   [StructLayout(LayoutKind.Sequential)] struct Point { public int x, y; }
+  delegate bool EnumWindowProc(IntPtr window, IntPtr parameter);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowProc callback, IntPtr parameter);
+  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window, int command);
   [DllImport("user32.dll", SetLastError = true)] static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
   [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CursorInfo info);
   [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);

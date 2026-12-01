@@ -50,17 +50,19 @@ public static class NativeMouse {
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
   [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint count, Input[] inputs, int size);
-  static void Guard(IntPtr window, uint expectedPid) {
+  static void Guard(IntPtr window, uint expectedPid, string stage) {
     uint pid;
     var foreground = GetForegroundWindow();
     GetWindowThreadProcessId(foreground, out pid);
     if (foreground != window || pid != expectedPid) {
       var process = pid == 0 ? "none" : System.Diagnostics.Process.GetProcessById((int)pid).ProcessName;
-      throw new InvalidOperationException("Owned Electron window is not foreground; refusing input. Expected " + window + "/" + expectedPid + ", actual " + foreground + "/" + pid + " (" + process + ")");
+      var cursor = new CursorInfo { size = (uint)Marshal.SizeOf(typeof(CursorInfo)) };
+      GetCursorInfo(ref cursor);
+      throw new InvalidOperationException("Owned Electron window is not foreground; refusing input during " + stage + ". Expected " + window + "/" + expectedPid + ", actual " + foreground + "/" + pid + " (" + process + "), cursor " + cursor.x + "," + cursor.y);
     }
   }
-  static void Move(IntPtr window, uint pid, int x, int y) {
-    Guard(window, pid);
+  static void Move(IntPtr window, uint pid, int x, int y, string stage) {
+    Guard(window, pid, stage + " to " + x + "," + y);
     var input = new Input { mouse = new MouseInput {
       dx = (int)Math.Round((x - GetSystemMetrics(76)) * 65535.0 / (GetSystemMetrics(78) - 1)),
       dy = (int)Math.Round((y - GetSystemMetrics(77)) * 65535.0 / (GetSystemMetrics(79) - 1)),
@@ -79,8 +81,8 @@ public static class NativeMouse {
     uint owner;
     GetWindowThreadProcessId(window, out owner);
     if (owner != pid) throw new InvalidOperationException("Window does not belong to the expected Electron process");
-    Move(window, pid, x, y);
-    Guard(window, pid);
+    Move(window, pid, x, y, "initial move");
+    Guard(window, pid, "target verification");
     var start = new CursorInfo { size = (uint)Marshal.SizeOf(typeof(CursorInfo)) };
     if (!GetCursorInfo(ref start)) throw new InvalidOperationException("Cannot read native cursor state before input");
     var target = GetAncestor(WindowFromPoint(new Point { x = start.x, y = start.y }), 2);
@@ -97,18 +99,18 @@ public static class NativeMouse {
         int thresholdX = GetSystemMetrics(68), thresholdY = GetSystemMetrics(69);
         Console.WriteLine("{\"thresholdX\":" + thresholdX + ",\"thresholdY\":" + thresholdY + "}");
         for (int step = 1; step <= 20; step++) {
-          Move(window, pid, x + (endX - x) * step / 20, y + (endY - y) * step / 20);
+          Move(window, pid, x + (endX - x) * step / 20, y + (endY - y) * step / 20, "drag step " + step);
           Thread.Sleep(20);
         }
       } else Thread.Sleep(60);
-      Guard(window, pid);
+      Guard(window, pid, "button release");
     } finally {
       // Balance our press even after foreground loss; no new movement or press on failure.
       Button(4);
     }
     if (action == "DoubleClick") {
       Thread.Sleep(80);
-      Guard(window, pid);
+      Guard(window, pid, "second click");
       Button(2);
       try { Thread.Sleep(60); }
       finally { Button(4); }

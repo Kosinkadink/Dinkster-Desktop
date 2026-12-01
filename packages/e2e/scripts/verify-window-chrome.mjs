@@ -73,7 +73,7 @@ const nativeFocusSession = `desktop-native-focus-${process.pid}`
 let nativeFocusTrace = false
 try {
   if (process.platform === 'win32') {
-    execFileSync(
+    const preparation = execFileSync(
       'powershell.exe',
       [
         '-NoProfile',
@@ -89,6 +89,10 @@ try {
       ],
       { windowsHide: true, timeout: 30_000 },
     )
+    results.push({
+      name: 'native-input-preparation',
+      output: preparation.toString(),
+    })
     nativeFocusTrace = true
     execFileSync(
       'logman.exe',

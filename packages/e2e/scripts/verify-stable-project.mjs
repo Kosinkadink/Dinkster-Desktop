@@ -535,6 +535,26 @@ with fetched_git_source(sys.argv[1]) as (checkout, provenance):
       { timeout: 120_000 },
     )
     .toBe(true)
+  const catalogResponse = await page.request.get(
+    new URL('/api/nodes?wire=1', page.url()).href,
+  )
+  assert.equal(catalogResponse.status(), 200)
+  const catalog = await catalogResponse.json()
+  await writeFile(join(root, 'nodes.json'), JSON.stringify(catalog, null, 2))
+  receipt.requiredGenerationNodes = [
+    'dinkster.models.checkpoint_loader_simple',
+    'dinkster.conditioning.clip_text_encode',
+    'dinkster.latent.empty_latent_image',
+    'dinkster.sampling.k_sampler',
+    'dinkster.latent.vae_decode',
+    'dinkster.image.save_image',
+  ]
+  for (const type of receipt.requiredGenerationNodes) {
+    assert(
+      Object.hasOwn(catalog.nodes, type),
+      `Missing generation node: ${type}`,
+    )
+  }
   await expect(page.getByText(/loading schemas/i)).toHaveCount(0, {
     timeout: 120_000,
   })

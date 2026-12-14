@@ -306,16 +306,37 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
     'no-drag',
   )
   const before = await state()
-  await control.click()
-  await expect(page.getByRole('menu')).toBeVisible()
-  await page.keyboard.press('Escape')
-  await expect(page.getByRole('menu')).toBeHidden()
+  if (process.platform === 'darwin') {
+    // macOS owns the application menu; Home has no DOM logo-menu button.
+    await app.evaluate(({ Menu }) => {
+      const projects =
+        Menu.getApplicationMenu().getMenuItemById('desktop-projects')
+      if (!projects?.enabled)
+        throw new Error('The native Projects menu must be enabled')
+      projects.click()
+    })
+    await expect(page).toHaveURL(`${homeUrl}/`)
+    await expect(
+      page.getByRole('heading', { name: 'Projects', exact: true }),
+    ).toBeVisible()
+  } else {
+    await control.click()
+    await expect(page.getByRole('menu')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('menu')).toBeHidden()
+  }
   assert.deepEqual(
     (await state()).bounds,
     before.bounds,
     'Toolbar menu must not move the window',
   )
-  results.push({ name: 'toolbar-dom-menu-and-no-drag', regions })
+  results.push({
+    name:
+      process.platform === 'darwin'
+        ? 'native-projects-menu-and-no-drag'
+        : 'toolbar-dom-menu-and-no-drag',
+    regions,
+  })
   for (const [action, property, value] of [
     ['minimize', 'minimized', true],
     ['restore-minimized', 'minimized', false],

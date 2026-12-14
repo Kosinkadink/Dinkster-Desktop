@@ -9,7 +9,7 @@ import { acquireLifecycleLease, type LifecycleLease } from './lifecycle-lease.js
 import { LifecycleQueue } from './lifecycle-queue.js'
 import { HomeProcess, type HomeStatus } from './home-process.js'
 import { isTrustedDesktopIpc } from './ipc-security.js'
-import { assetLocations, chooseDirectory, dropResolutionSupported, requireLocalFiles, resolveDroppedPath, revealFile, revealModelLocation } from './local-files.js'
+import { assetLocations, chooseDirectory, importNativeFile, nativeFileCapabilities, requireLocalFiles, resolveDroppedPath, revealFile, revealModelLocation } from './local-files.js'
 import { saveFile } from './save-file.js'
 import { CredentialStore, credentialOrigin, hasAuthorizationHeader, type CredentialCipher } from './credential-store.js'
 import { deepLinkFromArgv, parseDeepLink } from './deep-link.js'
@@ -18,7 +18,7 @@ import { RemoteWorkerFileGrants, RemoteWorkerLifecycle } from './remote-workers.
 import { desktopTitle, parseDesktopServices } from './services.js'
 import { ShellUpdater } from './shell-updater.js'
 import { EnvironmentClient } from './environment.js'
-import { WslHost, wslLinuxPath } from './wsl.js'
+import { WslHost } from './wsl.js'
 import toolsRelease from './environment-tools-release.json' with { type: 'json' }
 import { denyRendererPermissions, secureWebPreferences } from './security.js'
 import { installTextContextMenu } from './text-context-menu.js'
@@ -114,6 +114,33 @@ async function currentHome(): Promise<HomeStatus> {
   return status
 }
 
+async function managedFolderChoice(event: Electron.IpcMainInvokeEvent, backendUrl: unknown): Promise<() => Promise<void>> {
+  trustedIpc(event)
+  const id = senderWindowId(event)
+  const document = documents.get(id)
+  const href = event.senderFrame!.url
+  const page = new URL(href)
+  const target = typeof backendUrl === 'string' ? new URL(backendUrl) : undefined
+  const projects = page.searchParams.getAll('dinksterProject')
+  if (!target || target.origin !== new URL(home.url).origin || target.origin !== page.origin
+    || target.pathname !== '/' || target.username || target.password || target.search || target.hash
+    || projects.length > 1 || (projects.length === 1 && !validProjectId(projects[0]))) {
+    throw new Error('Folder choice requires the owned local Dinkster page')
+  }
+  // Choosing a setup folder does not grant access to an executing project's files.
+  const owner = await home.ownedStatus()
+  const revalidate = async (): Promise<void> => {
+    trustedIpc(event)
+    if (documents.get(id) !== document || event.senderFrame!.url !== href) throw new Error('The requesting folder document changed')
+    const status = await home.ownedStatus()
+    if (status.instance !== owner.instance || status.supervisor.pid !== owner.supervisor.pid) throw new Error('The folder chooser process changed')
+    trustedIpc(event)
+    if (documents.get(id) !== document || event.senderFrame!.url !== href) throw new Error('The requesting folder document changed')
+  }
+  await revalidate()
+  return revalidate
+}
+
 async function managedFiles(event: Electron.IpcMainInvokeEvent, backendUrl: unknown): Promise<{
   url: string; project: string; execution: string; distribution?: string; revalidate(): Promise<void>
 }> {
@@ -157,6 +184,31 @@ async function managedFiles(event: Electron.IpcMainInvokeEvent, backendUrl: unkn
     if ((await currentBinding()).binding !== initial.binding) throw new Error('The native execution context changed')
   } }
 }
+
+function lifecycleDiagnostic(event: string, details: Record<string, unknown> = {}): void {
+  const line = JSON.stringify({ event, at: new Date().toISOString(), pid: process.pid, quitting, ...details })
+  console.error(line)
+  void shellLog.append(line)
+}
+
+app.on('browser-window-created', (_event, panel) => {
+  const id = panel.id
+  lifecycleDiagnostic('window-created', { id })
+  panel.on('close', () => lifecycleDiagnostic('window-close', { id }))
+  panel.on('closed', () => lifecycleDiagnostic('window-closed', { id }))
+  panel.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => {
+    lifecycleDiagnostic('navigation-started', { id, inPlace, mainFrame })
+  })
+  panel.webContents.on('did-finish-load', () => lifecycleDiagnostic('navigation-finished', { id }))
+  panel.webContents.on('did-fail-load', (_event, code, description, _url, mainFrame) => {
+    lifecycleDiagnostic('navigation-failed', { id, code, description, mainFrame })
+  })
+  panel.webContents.on('render-process-gone', (_event, details) => {
+    lifecycleDiagnostic('renderer-gone', { id, reason: details.reason, exitCode: details.exitCode })
+  })
+})
+app.on('will-quit', () => lifecycleDiagnostic('will-quit'))
+app.on('quit', (_event, exitCode) => lifecycleDiagnostic('quit', { exitCode }))
 
 function windowContext(id: string): DesktopWindowContext {
   const workspace = windowLayout.workspaces.find((candidate) => candidate.id === id)
@@ -215,6 +267,7 @@ async function sendInfo(): Promise<void> {
 }
 
 async function shutdown(): Promise<void> {
+  lifecycleDiagnostic('shutdown-requested')
   if (quitting) return
   quitting = true
   await windowQueue.run(async () => {})
@@ -230,6 +283,7 @@ async function shutdown(): Promise<void> {
     tray?.destroy()
     await lifecycleLease?.release()
     lifecycleLease = undefined
+    lifecycleDiagnostic('shutdown-exit')
     app.exit(0)
   } catch (error) {
     quitting = false
@@ -592,25 +646,31 @@ ipcMain.handle('desktop:wsl-copy-models', (event) => serializeLifecycle(async ()
   return result.canceled || !path ? undefined : wslHost.startCopy(senderWindowId(event), path)
 }))
 ipcMain.handle('desktop:file-capabilities', async (event, backendUrl: unknown) => {
+  let folder: (() => Promise<void>) | undefined
+  try { folder = await managedFolderChoice(event, backendUrl) }
+  catch { /* Other native capabilities still require project execution provenance. */ }
   let context: Awaited<ReturnType<typeof managedFiles>>
   try { context = await managedFiles(event, backendUrl) }
-  catch { return { nativeFolderChoice: false, reveal: false, resolvePath: false } }
+  catch {
+    if (folder) await folder()
+    return { nativeFolderChoice: !!folder, reveal: false, resolvePath: false, importFile: false, importProgress: false }
+  }
   const { url, project, revalidate, distribution } = context
-  const resolvePath = await dropResolutionSupported(url)
+  const { resolvePath, importFile, importProgress } = await nativeFileCapabilities(url)
   let exact = false
   try { await assetLocations(url, { digest: `blake3:${'0'.repeat(64)}`, scope: 'local', project }, project, distribution); exact = true }
   catch { /* Folder choice does not depend on exact-file lookup support. */ }
   await revalidate()
-  return { nativeFolderChoice: true, reveal: exact, resolvePath }
+  return { nativeFolderChoice: true, reveal: exact, resolvePath, importFile, importProgress }
 })
 ipcMain.handle('desktop:choose-directory', async (event, backendUrl: unknown) => {
-  const context = await managedFiles(event, backendUrl)
+  const revalidate = await managedFolderChoice(event, backendUrl).catch(async () => (await managedFiles(event, backendUrl)).revalidate)
   const parent = BrowserWindow.fromWebContents(event.sender)
   if (!parent) throw new Error('The requesting window is no longer available')
-  const result = await chooseDirectory(app.isPackaged, () => dialog.showOpenDialog(parent, { title: 'Choose an existing asset folder', properties: ['openDirectory'] }))
-  await context.revalidate()
+  const result = await chooseDirectory(app.isPackaged, () => dialog.showOpenDialog(parent, { title: 'Choose a folder', properties: ['openDirectory'] }))
+  await revalidate()
   const path = result.filePaths[0]
-  return result.canceled || !path ? undefined : context.distribution ? wslLinuxPath(context.distribution, path) : path
+  return result.canceled || !path ? undefined : path
 })
 ipcMain.handle('desktop:reveal-model-location', async (event, backendUrl: unknown, location: unknown) => {
   const context = await managedFiles(event, backendUrl)
@@ -619,6 +679,51 @@ ipcMain.handle('desktop:reveal-model-location', async (event, backendUrl: unknow
 ipcMain.handle('desktop:resolve-dropped-file', async (event, backendUrl: unknown, path: unknown) => {
   const context = await managedFiles(event, backendUrl)
   return resolveDroppedPath(context.url, path, context.project, context.revalidate, context.execution, context.distribution)
+})
+const fileImports = new Map<string, { controller: AbortController; frame: Electron.WebFrameMain }>()
+ipcMain.handle('desktop:import-file', async (event, backendUrl: unknown, path: unknown, destination: unknown, id: unknown) => {
+  if (id === undefined) {
+    const context = await managedFiles(event, backendUrl)
+    return importNativeFile(context.url, path, destination, context.project, context.revalidate, context.distribution)
+  }
+  if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(id)) throw new Error('Invalid file import id')
+  const sender = event.sender
+  const frame = event.senderFrame
+  if (!frame || sender.mainFrame !== frame) throw new Error('File import requires the main document')
+  const key = `${sender.id}:${id}`
+  if (fileImports.has(key)) throw new Error('File import id is already in use')
+  const controller = new AbortController()
+  const cancel = () => controller.abort()
+  const navigating = (_event: Electron.Event, _url: string, inPlace: boolean, mainFrame: boolean) => {
+    if (mainFrame && !inPlace) cancel()
+  }
+  // Register before authority discovery so an immediate Stop cannot be lost.
+  fileImports.set(key, { controller, frame })
+  sender.once('destroyed', cancel)
+  sender.on('did-start-navigation', navigating)
+  try {
+    const context = await managedFiles(event, backendUrl)
+    return await importNativeFile(context.url, path, destination, context.project, context.revalidate, context.distribution, {
+      signal: controller.signal,
+      onProgress: (progress) => {
+        if (sender.isDestroyed() || sender.mainFrame !== frame) cancel()
+        controller.signal.throwIfAborted()
+        sender.send('desktop:import-file-progress', id, progress)
+      },
+    })
+  } finally {
+    controller.abort()
+    fileImports.delete(key)
+    sender.removeListener('destroyed', cancel)
+    sender.removeListener('did-start-navigation', navigating)
+  }
+})
+ipcMain.handle('desktop:cancel-file-import', (event, id: unknown) => {
+  if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(id)) throw new Error('Invalid file import id')
+  const transfer = fileImports.get(`${event.sender.id}:${id}`)
+  if (!transfer) return
+  if (event.senderFrame !== transfer.frame || event.sender.mainFrame !== transfer.frame) throw new Error('File import belongs to another document')
+  transfer.controller.abort()
 })
 ipcMain.handle('desktop:reveal-file', async (event, backendUrl: unknown, asset: unknown, location: unknown) => {
   const context = await managedFiles(event, backendUrl)
@@ -657,6 +762,7 @@ ipcMain.handle('desktop:export-support-report', (event) => serializeLifecycle(as
 
 autoUpdater.on('error', () => { void shellLog.append('Desktop updater reported an error; startup update status contains the result.') })
 app.on('before-quit', (event) => {
+  lifecycleDiagnostic('before-quit')
   if (quitting) return
   event.preventDefault()
   setImmediate(() => { void serializeLifecycle(shutdown) })
@@ -665,6 +771,7 @@ if (process.defaultApp) {
   if (process.argv.length >= 2 && process.argv[1]) app.setAsDefaultProtocolClient('dinkster', process.execPath, [resolve(process.argv[1])])
 } else app.setAsDefaultProtocolClient('dinkster')
 const primaryInstance = app.requestSingleInstanceLock({ services })
+lifecycleDiagnostic('instance-lock', { primaryInstance, services })
 if (!primaryInstance) app.quit()
 app.on('second-instance', (_event, argv, _directory, additionalData) => {
   const incoming = (additionalData as { services?: unknown } | undefined)?.services
@@ -677,6 +784,7 @@ app.on('second-instance', (_event, argv, _directory, additionalData) => {
 app.on('open-url', (event, url) => { event.preventDefault(); const link = parseDeepLink(url); if (link) void routeDeepLink(link) })
 app.on('activate', () => { const primary = windows.get('primary'); if (primary) { primary.show(); primary.focus() } })
 if (primaryInstance) app.whenReady().then(async () => {
+  lifecycleDiagnostic('startup-ready')
   lifecycleLease = await acquireLifecycleLease(dataDirectory)
   await shellLog.append(JSON.stringify({ event: 'desktop-startup', version: app.getVersion(), pid: process.pid }))
   const shellUpdate = process.platform === 'darwin' ? undefined : await shellUpdater.start()
@@ -684,7 +792,9 @@ if (primaryInstance) app.whenReady().then(async () => {
   nativeTheme.on('updated', () => { for (const managed of windows.values()) managed.setBackgroundColor(windowBackground()) })
   credentialStore = await CredentialStore.open(join(dataDirectory, 'credentials.json'), desktopCredentialCipher())
   applyCredentialHeaders()
+  lifecycleDiagnostic('windows-loading')
   await createWindows()
+  lifecycleDiagnostic('windows-loaded')
   tray = new Tray(trayIcon())
   tray.setToolTip(desktopTitle(services))
   const navigation: Electron.MenuItemConstructorOptions[] = [
@@ -702,5 +812,13 @@ if (primaryInstance) app.whenReady().then(async () => {
     { label: desktopTitle(services), submenu: navigation }, { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' },
   ]))
   tray.on('double-click', () => { const primary = windows.get('primary'); if (primary) { primary.show(); primary.focus() } })
-}).catch((error: unknown) => { logFailure(error); app.quit() })
-app.on('window-all-closed', () => { if (!keepRunning) void serializeLifecycle(shutdown) })
+}).catch((error: unknown) => {
+  lifecycleDiagnostic('startup-failed')
+  logFailure(error)
+  app.quit()
+})
+
+app.on('window-all-closed', () => {
+  lifecycleDiagnostic('window-all-closed')
+  if (!keepRunning) void serializeLifecycle(shutdown)
+})

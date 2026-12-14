@@ -61,11 +61,19 @@ const require = createRequire(join(repository, 'packages/desktop/package.json'))
 const results = []
 let app
 let page
+let electronProcess
+let desktopPid
+let homePid
+let stdout = ''
+let stderr = ''
+const processEvents = []
 const errors = []
 const nativeMouse = join(root, 'native-window-mouse.exe')
+const nativeFocusSession = `desktop-native-focus-${process.pid}`
+let nativeFocusTrace = false
 try {
   if (process.platform === 'win32') {
-    execFileSync(
+    const preparation = execFileSync(
       'powershell.exe',
       [
         '-NoProfile',
@@ -78,6 +86,26 @@ try {
         ),
         '-OutputPath',
         nativeMouse,
+      ],
+      { windowsHide: true, timeout: 30_000 },
+    )
+    results.push({
+      name: 'native-input-preparation',
+      output: preparation.toString(),
+    })
+    nativeFocusTrace = true
+    execFileSync(
+      'logman.exe',
+      [
+        'start',
+        nativeFocusSession,
+        '-ets',
+        '-p',
+        'Microsoft-Windows-Win32k',
+        '0x22000',
+        '5',
+        '-o',
+        join(root, 'native-focus.etl'),
       ],
       { windowsHide: true, timeout: 30_000 },
     )
@@ -94,6 +122,34 @@ try {
   await writeFile(
     startupEntry,
     `import { app, BrowserWindow, ipcMain } from 'electron'
+import { appendFileSync } from 'node:fs'
+import { HomeProcess } from ${JSON.stringify(pathToFileURL(join(repository, 'packages/desktop/dist/home-process.js')).href)}
+import { EnvironmentClient } from ${JSON.stringify(pathToFileURL(join(repository, 'packages/desktop/dist/environment.js')).href)}
+const trace = (event, details = {}) => appendFileSync(${JSON.stringify(join(root, 'shutdown.log'))}, JSON.stringify({ time: Date.now(), event, ...details }) + '\\n')
+app.on('browser-window-created', (_event, window) => {
+  for (const event of ['focus', 'blur', 'move', 'closed'])
+    window.on(event, () => trace('window-' + event, { id: window.id }))
+})
+for (const [prototype, method, name] of [[HomeProcess.prototype, 'stop', 'home-stop'], [EnvironmentClient.prototype, 'dispose', 'environment-dispose']]) {
+  const original = prototype[method]
+  prototype[method] = async function (...args) {
+    const child = name === 'home-stop' ? this.started?.child : undefined
+    trace(name + '-started', { pid: child?.pid, exitCode: child?.exitCode, signal: child?.signalCode })
+    for (const event of ['exit', 'close']) child?.once(event, (code, signal) => trace('home-process-' + event, { pid: child.pid, code, signal }))
+    try { const value = await original.apply(this, args); trace(name + '-finished'); return value }
+    catch (error) { trace(name + '-failed', { message: String(error) }); throw error }
+  }
+}
+const destroy = BrowserWindow.prototype.destroy
+BrowserWindow.prototype.destroy = function (...args) {
+  trace('window-destroy-started', { id: this.id })
+  const value = destroy.apply(this, args)
+  trace('window-destroy-finished')
+  return value
+}
+const exit = app.exit
+app.exit = function (...args) { trace('app-exit', { code: args[0] }); return exit.apply(this, args) }
+process.on('exit', code => trace('process-exit', { code }))
 app.setAppPath(${JSON.stringify(join(repository, 'packages/desktop'))})
 const load = BrowserWindow.prototype.loadURL
 BrowserWindow.prototype.loadURL = async function (url, ...args) {
@@ -124,6 +180,22 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
     env,
     timeout: 180_000,
   })
+  electronProcess = app.process()
+  electronProcess.stdout.on('data', (data) => {
+    stdout = (stdout + data).slice(-262144)
+  })
+  electronProcess.stderr.on('data', (data) => {
+    stderr = (stderr + data).slice(-262144)
+  })
+  for (const event of ['exit', 'close']) {
+    electronProcess.on(event, (code, signal) =>
+      processEvents.push({ time: Date.now(), event, code, signal }),
+    )
+  }
+  app.on('close', () =>
+    processEvents.push({ time: Date.now(), event: 'playwright-close' }),
+  )
+  desktopPid = await app.evaluate(() => process.pid)
   page = await app.firstWindow({ timeout: 180_000 })
   page.on('pageerror', (error) => errors.push(error.message))
   await expect
@@ -181,6 +253,7 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
   const status = await fetch(`${homeUrl}/supervisor/status`).then((response) =>
     response.json(),
   )
+  homePid = status.supervisor?.pid
   assert.equal(status.role, 'home')
   assert.equal(status.frontend, join(repository, 'packages/app/dist'))
   results.push({
@@ -386,6 +459,23 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
   })
   const x = Math.round(before.content.x + drag.x)
   const y = Math.round(before.content.y + drag.y)
+  if (process.platform === 'win32')
+    await page.evaluate(() => {
+      globalThis.nativeInputEvents = []
+      for (const type of ['focus', 'blur', 'dragstart', 'dragend'])
+        window.addEventListener(
+          type,
+          (event) => {
+            globalThis.nativeInputEvents.push({
+              time: Date.now(),
+              type,
+              target: event.target?.tagName,
+              focused: document.hasFocus(),
+            })
+          },
+          true,
+        )
+    })
   async function pointer(action, x, y, endX = x, endY = y) {
     await expect.poll(async () => (await state()).focused).toBe(true)
     const window = await state()
@@ -444,6 +534,19 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
           })
         })
         helper.on('close', (code, signal) => {
+          results.push({
+            name: 'native-input',
+            action,
+            window,
+            x,
+            y,
+            endX,
+            endY,
+            code,
+            signal,
+            output,
+            errors,
+          })
           if (code === 0 && started) resolve()
           else
             reject(
@@ -453,12 +556,61 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
             )
         })
       })
+        .catch(async (error) => {
+          await capture('native-input-failure').catch(() => {})
+          throw error
+        })
+        .finally(async () => {
+          results.push({
+            name: 'native-input-page-events',
+            events: await page
+              .evaluate(() => globalThis.nativeInputEvents.splice(0))
+              .catch(() => []),
+          })
+        })
     } else
       execFileSync('cliclick', [
         `dd:${x},${y}`,
         `dm:${endX},${endY}`,
         `du:${endX},${endY}`,
       ])
+  }
+  const controlButton = bar.locator('button').first()
+  results.push({
+    name: 'toolbar-control-target',
+    control: await controlButton.evaluate((element) => ({
+      html: element.outerHTML,
+      region: getComputedStyle(element).webkitAppRegion,
+      disabled: element.disabled,
+      ariaDisabled: element.getAttribute('aria-disabled'),
+    })),
+  })
+  const control = await controlButton.evaluate((element) => {
+    const rect = element.getBoundingClientRect()
+    const y = Math.round(rect.top + rect.height / 2)
+    // Test the button, not its image's native drag-and-drop gesture.
+    for (let x = Math.ceil(rect.left + 2); x < rect.right - 2; x += 2)
+      if (document.elementFromPoint(x, y) === element) return { x, y }
+    throw new Error('The toolbar control has no exposed button surface')
+  })
+  const controlX = Math.round(before.content.x + control.x)
+  const controlY = Math.round(before.content.y + control.y)
+  await pointer('Drag', controlX, controlY, controlX + 90, controlY + 80)
+  assert.deepEqual(
+    (await state()).bounds,
+    before.bounds,
+    'A toolbar control must not drag the window',
+  )
+  results.push({ name: 'native-control-no-drag', window: await state() })
+  await page.keyboard.press('Escape')
+  if (process.platform === 'win32') {
+    const focusedBeforeIdle = await state()
+    await setTimeout(1000)
+    results.push({
+      name: 'native-focus-without-input',
+      before: focusedBeforeIdle,
+      after: await state(),
+    })
   }
   await pointer('Drag', x, y, x + 90, y + 80)
   await expect
@@ -483,17 +635,6 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
     )
   }
   results.push({ name: 'native-toolbar-drag', before, after })
-  const control = await bar.locator('button').first().boundingBox()
-  assert(control, 'The toolbar must have an interactive control')
-  const controlX = Math.round(after.content.x + control.x + control.width / 2)
-  const controlY = Math.round(after.content.y + control.y + control.height / 2)
-  await pointer('Drag', controlX, controlY, controlX + 90, controlY + 80)
-  assert.deepEqual(
-    (await state()).bounds,
-    after.bounds,
-    'A toolbar control must not drag the window',
-  )
-  await page.keyboard.press('Escape')
   await setWindow('maximize')
   await expect.poll(async () => (await state()).maximized).toBe(true)
   await check('maximized')
@@ -551,13 +692,13 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
     await page.evaluate(() =>
       window.dinksterDesktop.fileCapabilities(location.origin),
     ),
-    { nativeFolderChoice: false, reveal: false, resolvePath: false },
-  )
-  await assert.rejects(
-    page.evaluate(() =>
-      window.dinksterDesktop.chooseDirectory(location.origin),
-    ),
-    /authoritative execution-host and filesystem provenance/,
+    {
+      nativeFolderChoice: true,
+      reveal: false,
+      resolvePath: false,
+      importFile: false,
+      importProgress: false,
+    },
   )
   await assert.rejects(
     page.evaluate(() =>
@@ -596,7 +737,9 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
     status.supervisor.pid,
   )
   results.push({ name: 'tray-keeps-owned-process', window: await state() })
+  desktopPid = (await state()).pid
   assert.deepEqual(errors, [])
+  processEvents.push({ time: Date.now(), event: 'quit-requested' })
   await Promise.all([
     app.waitForEvent('close'),
     app
@@ -629,6 +772,36 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
     `Verified process-owned Desktop window, native drag and tray lifecycle on ${process.platform}`,
   )
 } finally {
+  const alive = (pid) => {
+    if (pid === undefined) return undefined
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch (error) {
+      return error.code === 'ESRCH' ? false : String(error)
+    }
+  }
+  await writeFile(join(root, 'electron-stdout.log'), stdout)
+  await writeFile(join(root, 'electron-stderr.log'), stderr)
+  await writeFile(
+    join(root, 'process-exit.json'),
+    JSON.stringify(
+      {
+        time: Date.now(),
+        desktopPid,
+        desktopAlive: alive(desktopPid),
+        homePid,
+        homeAlive: alive(homePid),
+        pageClosed: page?.isClosed(),
+        launcherPid: electronProcess?.pid,
+        launcherExitCode: electronProcess?.exitCode,
+        launcherSignal: electronProcess?.signalCode,
+        events: processEvents,
+      },
+      null,
+      2,
+    ),
+  )
   for (const [name, path] of [
     ['desktop.log', join(env.DINKSTER_DESKTOP_DATA, 'logs', 'desktop.log')],
     ['home.log', join(env.DINKSTER_DESKTOP_DATA, 'home.log')],
@@ -645,5 +818,34 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
     join(root, 'window-chrome.json'),
     JSON.stringify({ results, errors }, null, 2),
   )
+  if (nativeFocusTrace) {
+    try {
+      execFileSync('logman.exe', ['stop', nativeFocusSession, '-ets'], {
+        windowsHide: true,
+        timeout: 30_000,
+      })
+      execFileSync(
+        'tracerpt.exe',
+        [
+          join(root, 'native-focus.etl'),
+          '-of',
+          'XML',
+          '-o',
+          join(root, 'native-focus.log'),
+          '-y',
+        ],
+        { windowsHide: true, timeout: 30_000 },
+      )
+      await writeFile(
+        join(root, 'native-focus-processes.log'),
+        execFileSync('tasklist.exe', ['/FO', 'CSV', '/NH'], {
+          windowsHide: true,
+          timeout: 30_000,
+        }),
+      )
+    } catch (error) {
+      await writeFile(join(root, 'native-focus-collection.log'), String(error))
+    }
+  }
   await app?.close()
 }

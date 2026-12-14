@@ -99,6 +99,7 @@ const receipt = {
   engines: [],
 }
 let app
+let launchNumber = 0
 const runtimeRoots = new Map()
 
 function progress(stage, channel, selection) {
@@ -128,6 +129,8 @@ async function retainRuntimeLogs(directory, destination) {
 }
 
 async function launch(selection) {
+  const number = ++launchNumber
+  progress(`launch ${number} requested`, selection)
   app = await electron.launch({
     executablePath,
     args: [...baseArgs, ...(selection === 'qa' ? ['--services=qa'] : [])],
@@ -137,6 +140,7 @@ async function launch(selection) {
     },
     timeout: 60_000,
   })
+  progress(`launch ${number} connected; pid ${app.process().pid}`, selection)
   app
     .process()
     .stderr?.on('data', (bytes) =>
@@ -147,7 +151,7 @@ async function launch(selection) {
     .once('exit', (code, signal) =>
       appendFileSync(
         join(root, 'desktop-stderr.log'),
-        `\nDesktop ${selection} exited: ${code}, signal: ${signal}\n`,
+        `\nDesktop ${selection} launch ${number} exited: ${code}, signal: ${signal}\n`,
       ),
     )
   assert.equal(await app.evaluate(({ app }) => app.isPackaged), !sourceOnly)
@@ -168,6 +172,7 @@ async function launch(selection) {
   )
   assert.equal(status.role, 'home')
   assert.equal(status.state, 'stopped')
+  progress(`launch ${number} shared Home reached`, selection)
   return page
 }
 
@@ -899,12 +904,19 @@ try {
   try {
     await app?.close()
   } finally {
-    for (const [channel, directory] of runtimeRoots) {
-      await retainRuntimeLogs(directory, join(root, 'runtime-logs', channel))
+    try {
+      for (const [channel, directory] of runtimeRoots) {
+        await retainRuntimeLogs(directory, join(root, 'runtime-logs', channel))
+      }
+    } finally {
+      await retainRuntimeLogs(
+        join(env.DINKSTER_DESKTOP_DATA, 'logs'),
+        join(root, 'runtime-logs', 'desktop'),
+      )
+      await copyFile(
+        join(env.DINKSTER_DESKTOP_DATA, 'home.log'),
+        join(root, 'home.log'),
+      ).catch(() => undefined)
     }
-    await copyFile(
-      join(env.DINKSTER_DESKTOP_DATA, 'home.log'),
-      join(root, 'home.log'),
-    ).catch(() => undefined)
   }
 }

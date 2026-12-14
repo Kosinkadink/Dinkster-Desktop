@@ -536,6 +536,26 @@ with fetched_git_source(sys.argv[1]) as (checkout, provenance):
       { timeout: 120_000 },
     )
     .toBe(true)
+  const catalogResponse = await page.request.get(
+    new URL('/api/nodes?wire=1', page.url()).href,
+  )
+  assert.equal(catalogResponse.status(), 200)
+  const catalog = await catalogResponse.json()
+  await writeFile(join(root, 'nodes.json'), JSON.stringify(catalog, null, 2))
+  receipt.requiredGenerationNodes = [
+    'dinkster.models.checkpoint_loader_simple',
+    'dinkster.conditioning.clip_text_encode',
+    'dinkster.latent.empty_latent_image',
+    'dinkster.sampling.k_sampler',
+    'dinkster.latent.vae_decode',
+    'dinkster.image.save_image',
+  ]
+  for (const type of receipt.requiredGenerationNodes) {
+    assert(
+      Object.hasOwn(catalog.nodes, type),
+      `Missing generation node: ${type}`,
+    )
+  }
   await expect(page.getByText(/loading schemas/i)).toHaveCount(0, {
     timeout: 120_000,
   })
@@ -558,6 +578,8 @@ with fetched_git_source(sys.argv[1]) as (checkout, provenance):
     nativeFolderChoice: false,
     reveal: false,
     resolvePath: false,
+    importFile: false,
+    importProgress: false,
   }
   receipt.nativeFiles.invalidProjects = []
   await app.evaluate(({ dialog }) => {
@@ -588,12 +610,19 @@ with fetched_git_source(sys.argv[1]) as (checkout, provenance):
           return { capabilities, error: error.message }
         }
       }, backendUrl)
-      assert.deepEqual(result.capabilities, denied)
-      assert.equal(result.accepted, undefined)
-      assert.equal(typeof result.error, 'string')
+      const setupChoice = query === '' && invalidUrl.origin === homeUrl
+      assert.deepEqual(result.capabilities, {
+        ...denied,
+        nativeFolderChoice: setupChoice,
+      })
+      assert.equal(result.accepted, setupChoice ? true : undefined)
+      if (!setupChoice) assert.equal(typeof result.error, 'string')
       receipt.nativeFiles.invalidProjects.push({ query, ...result })
     }
-    assert.equal(await app.evaluate(() => globalThis.invalidFolderRequests), 0)
+    assert.equal(
+      await app.evaluate(() => globalThis.invalidFolderRequests),
+      projectUrl.origin === homeUrl ? 1 : 0,
+    )
   } finally {
     await app.evaluate(({ dialog }) => {
       dialog.showOpenDialog = globalThis.originalFolderDialog

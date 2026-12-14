@@ -199,15 +199,103 @@ async function sharedHome() {
   homes.push(status)
   return page
 }
+const ownedProcesses = new Map()
+const processExits = []
+function trackToolsProcesses(requireHome = false) {
+  if (process.platform !== 'win32') return []
+  const processes = JSON.parse(
+    execFileSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-Command',
+        `$ErrorActionPreference = 'Stop'
+ConvertTo-Json -InputObject @(Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,ExecutablePath,CommandLine,@{Name='Created';Expression={$_.CreationDate.ToUniversalTime().ToString('o')}}) -Compress`,
+      ],
+      { env, encoding: 'utf8', timeout: 10_000 },
+    ).trim(),
+  )
+  const identity = (entry) => `${entry.ProcessId}:${entry.Created}`
+  const tools = `${join(env.DINKSTER_DESKTOP_DATA, 'home-tools').toLowerCase()}\\`
+  const home = homes.at(-1)
+  const isHome = (entry) =>
+    entry.ProcessId === home?.supervisor.pid &&
+    entry.CommandLine?.includes(home.instance)
+  if (requireHome && home)
+    assert(
+      processes.some(isHome),
+      `Cannot track the live Home process ${home.supervisor.pid} (${home.instance}) before shutdown`,
+    )
+  // The harness exclusively created this data root. Path ownership also finds
+  // detached tools whose parent has already exited; PID alone is not identity.
+  for (const entry of processes) {
+    if (entry.ExecutablePath?.toLowerCase().startsWith(tools) || isHome(entry))
+      ownedProcesses.set(identity(entry), entry)
+  }
+  // Remember descendants before requesting shutdown, even if they execute
+  // outside home-tools. Do not attach a child to a reused parent PID.
+  let added
+  do {
+    added = false
+    for (const entry of processes) {
+      if (ownedProcesses.has(identity(entry))) continue
+      if (
+        processes.some(
+          (parent) =>
+            parent.ProcessId === entry.ParentProcessId &&
+            ownedProcesses.has(identity(parent)) &&
+            parent.Created <= entry.Created,
+        )
+      ) {
+        ownedProcesses.set(identity(entry), entry)
+        added = true
+      }
+    }
+  } while (added)
+  return processes.filter((entry) => ownedProcesses.has(identity(entry)))
+}
+async function toolsExited(phase) {
+  if (process.platform !== 'win32') return
+  const started = Date.now()
+  const proof = { phase, remaining: [], elapsedMs: 0 }
+  processExits.push(proof)
+  try {
+    for (;;) {
+      proof.remaining = trackToolsProcesses()
+      proof.elapsedMs = Date.now() - started
+      if (!proof.remaining.length) break
+      assert(
+        proof.elapsedMs < 30_000,
+        `Owned Home/tools processes did not exit after ${phase}: ${JSON.stringify(proof.remaining)}`,
+      )
+      await new Promise((done) => setTimeout(done, 100))
+    }
+  } catch (error) {
+    proof.error = String(error)
+    throw error
+  } finally {
+    await writeFile(
+      join(root, 'process-exits.json'),
+      JSON.stringify(
+        { tracked: [...ownedProcesses.values()], waits: processExits },
+        null,
+        2,
+      ),
+    )
+  }
+}
 async function quit() {
+  trackToolsProcesses(true)
   const closed = app.waitForEvent('close', { timeout: 30_000 })
   await app.evaluate(({ app }) => app.quit()).catch(() => undefined)
   await closed
   app = undefined
   await expect.poll(homeStopped, { timeout: 30_000 }).toBe(true)
+  await toolsExited('Desktop quit')
 }
 async function closeSuccessor(owner) {
   assert.deepEqual(JSON.parse(await readFile(lock, 'utf8')), owner)
+  trackToolsProcesses(true)
   // Use the native window-close path, not SIGTERM, so detached Home stops too.
   if (process.platform === 'win32') {
     execFileSync(
@@ -261,6 +349,7 @@ if (-not $process.CloseMainWindow()) { throw 'Successor has no closeable native 
     await new Promise((done) => setTimeout(done, 100))
   }
   await expect.poll(homeStopped, { timeout: 30_000 }).toBe(true)
+  await toolsExited('successor native close')
   await assert.rejects(readFile(lock), { code: 'ENOENT' })
 }
 try {

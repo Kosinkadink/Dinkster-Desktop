@@ -7,7 +7,7 @@ import { createServer } from 'node:http'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { _electron as electron, expect } from '@playwright/test'
-import { acquireEnvironmentTools } from '../../desktop/src/environment-tools.ts'
+import { acquireEnvironmentTools } from '../../desktop/dist/environment-tools.js'
 import toolsPin from '../../desktop/src/environment-tools-release.json' with { type: 'json' }
 import { forwardMirror } from './forward-mirror.mjs'
 

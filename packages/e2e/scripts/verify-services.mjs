@@ -640,24 +640,22 @@ try {
       progress('Desktop closed; reading baseline', channel)
       const baseline = await configuration(project.root)
       progress('baseline read', channel)
-      const { channelTools } = await import(
-        '../../desktop/dist/environment-channel.js'
-      )
       const { acquireEnvironmentTools } = await import(
         '../../desktop/dist/environment-tools.js'
       )
-      const toolsInput = await channelTools(
-        { ...request, operation: 'catalog' },
-        JSON.parse(
-          await readFile(
-            join(repository, 'packages/desktop/package.json'),
-            'utf8',
+      const pin = JSON.parse(
+        await readFile(
+          join(
+            repository,
+            'packages/desktop/src/environment-tools-release.json',
           ),
-        ).version,
+          'utf8',
+        ),
       )
-      assert(toolsInput)
       const tools = await acquireEnvironmentTools({
-        ...toolsInput,
+        manifest: `https://releases.dinkster.org/tools/${pin.label}/tools-manifest.json`,
+        sha256: pin.manifest.sha256,
+        release: `https://releases.dinkster.org/tools/${pin.label}`,
         cacheRoot: join(root, 'foreign-tools'),
       })
       const result = await promisify(execFile)(

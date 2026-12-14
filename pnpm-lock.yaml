@@ -19,9 +19,6 @@ importers:
 
   packages/desktop:
     dependencies:
-      '@decimalturn/toml-patch':
-        specifier: 3.0.4
-        version: 3.0.4
       electron-updater:
         specifier: ^6.6.2
         version: 6.8.9(supports-color@7.2.0)
@@ -73,13 +70,6 @@ importers:
         version: 5.9.3
 
 packages:
-  '@decimalturn/toml-patch@3.0.4':
-    resolution:
-      {
-        integrity: sha512-MsW36Xg524oCsmvWwdzO55Hrj1KX8rvJq4r/4aizJAi5ySKDo37EQjzdjk3Uqtg1YlL0w6SUz88XBxMNjkeFUQ==,
-      }
-    engines: { node: '>=16' }
-
   '@electron/asar@3.4.1':
     resolution:
       {
@@ -3043,8 +3033,6 @@ packages:
     engines: { node: '>=10' }
 
 snapshots:
-  '@decimalturn/toml-patch@3.0.4': {}
-
   '@electron/asar@3.4.1':
     dependencies:
       commander: 5.1.0

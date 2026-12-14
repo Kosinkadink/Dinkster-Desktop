@@ -1,10 +1,9 @@
 import { isAbsolute, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { rm, writeFile } from 'node:fs/promises'
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, safeStorage, screen, session, shell, Tray } from 'electron'
 import updater from 'electron-updater'
 import { applicationIcon, showAbout, trayIcon, windowBackground } from './branding.js'
-import { defaultDataDirectory, desktopStorageBytes, redactDiagnosticText, systemCheck } from './desktop-manager.js'
+import { defaultDataDirectory, desktopStorageBytes, redactDiagnosticText } from './desktop-manager.js'
 import { acquireLifecycleLease, type LifecycleLease } from './lifecycle-lease.js'
 import { LifecycleQueue } from './lifecycle-queue.js'
 import { HomeProcess, type HomeStatus } from './home-process.js'
@@ -14,10 +13,8 @@ import { saveFile } from './save-file.js'
 import { CredentialStore, credentialOrigin, hasAuthorizationHeader, type CredentialCipher } from './credential-store.js'
 import { deepLinkFromArgv, parseDeepLink } from './deep-link.js'
 import { RotatingLog } from './rotating-log.js'
-import { RemoteWorkerFileGrants, RemoteWorkerLifecycle } from './remote-workers.js'
 import { desktopTitle, parseDesktopServices } from './services.js'
 import { ShellUpdater } from './shell-updater.js'
-import { EnvironmentClient } from './environment.js'
 import { WslHost } from './wsl.js'
 import toolsRelease from './environment-tools-release.json' with { type: 'json' }
 import { denyRendererPermissions, secureWebPreferences } from './security.js'
@@ -53,9 +50,6 @@ const wslHost = new WslHost(dataDirectory, tools)
 if (app.isPackaged && process.platform === 'win32') {
   process.env['DINKSTER_MXC_EXECUTABLE'] = join(process.resourcesPath, 'sandbox', 'wxc-exec.exe')
 }
-const environmentClient = new EnvironmentClient(undefined, undefined, undefined, {
-  ...tools, cacheRoot: join(app.getPath('userData'), 'environment-tools'),
-}, app.isPackaged ? app.getVersion() : undefined, wslHost)
 const chrome = readWindowChrome(join(appDirectory, 'site'))
 const windows = new Map<string, BrowserWindow>()
 const documents = new Map<string, { origin: string }>()
@@ -63,7 +57,6 @@ const frontendOrigins = new Set([new URL(home.url).origin])
 const redockingWindows = new Set<string>()
 const pendingDeepLinks = new Map<string, DesktopDeepLink[]>()
 const preReadyLinks: DesktopDeepLink[] = []
-const remoteWorkerFileGrants = new RemoteWorkerFileGrants()
 const lifecycleQueue = new LifecycleQueue()
 const windowQueue = new LifecycleQueue()
 const layoutPersistenceQueue = new LifecycleQueue()
@@ -73,11 +66,6 @@ const shellUpdater = new ShellUpdater({
   updateFeed: process.env['DINKSTER_UPDATE_FEED_URL'], packaged: app.isPackaged,
   diagnostic: (message) => { void shellLog.append(message) },
 })
-const remoteWorkerLifecycle = new RemoteWorkerLifecycle(
-  dataDirectory, remoteWorkerFileGrants, serializeLifecycle,
-  () => { throw new Error('Remote engines are not yet connected to project engines') },
-  async () => { throw new Error('Remote engines are not yet connected to project engines') },
-)
 let windowLayout: WindowLayout = defaultWindowLayout()
 let layoutWriteTimer: ReturnType<typeof setTimeout> | undefined
 let lifecycleLease: LifecycleLease | undefined
@@ -274,7 +262,6 @@ async function shutdown(): Promise<void> {
   try {
     await wslHost.close()
     await home.stop()
-    await environmentClient.dispose()
     if (layoutWriteTimer !== undefined) clearTimeout(layoutWriteTimer)
     await persistWindowLayout()
     for (const managed of windows.values()) managed.destroy()
@@ -384,7 +371,6 @@ async function createManagedWindow(id: string): Promise<BrowserWindow> {
       else setImmediate(() => { void serializeLifecycle(shutdown) })
       return
     }
-    remoteWorkerFileGrants.revokeWindow(id)
     if (redockingWindows.delete(id)) return
     windows.delete(id)
     documents.delete(id)
@@ -596,21 +582,6 @@ ipcMain.handle('desktop:retire-connection-profile', async (event, profileId: unk
   await credentialStore.retire(profileId)
   applyCredentialHeaders()
 })
-ipcMain.handle('desktop:remote-workers', (event) => { trustedIpc(event); return remoteWorkerLifecycle.list() })
-ipcMain.handle('desktop:save-remote-worker', (event, worker: unknown) => { trustedIpc(event); return remoteWorkerLifecycle.save(senderWindowId(event), worker) })
-ipcMain.handle('desktop:remove-remote-worker', (event, name: unknown) => { trustedIpc(event); return remoteWorkerLifecycle.remove(name) })
-ipcMain.handle('desktop:choose-remote-worker-file', async (event, kind: unknown) => {
-  trustedIpc(event)
-  if (kind !== 'token' && kind !== 'tls-ca') throw new Error('invalid remote-worker file kind')
-  const windowId = senderWindowId(event)
-  const result = await dialog.showOpenDialog(windows.get(windowId)!, {
-    title: kind === 'token' ? 'Choose the worker token file' : 'Choose the worker TLS certificate or CA file', properties: ['openFile'],
-    ...(kind === 'tls-ca' ? { filters: [{ name: 'TLS certificates', extensions: ['pem', 'crt', 'cer'] }, { name: 'All files', extensions: ['*'] }] } : {}),
-  })
-  trustedIpc(event)
-  const path = result.canceled ? undefined : result.filePaths[0]
-  return path === undefined ? undefined : remoteWorkerFileGrants.issue(windowId, kind, path)
-})
 ipcMain.handle('desktop:check-for-updates', async (event) => { trustedIpc(event); await sendInfo(); return shellUpdater.manualStatus() })
 ipcMain.handle('desktop:install-update', (event) => { trustedIpc(event); return shellUpdater.manualStatus() })
 ipcMain.handle('desktop:wsl-status', (event) => { trustedIpc(event); return wslHost.status() })
@@ -740,26 +711,6 @@ ipcMain.handle('desktop:save-file', async (event, bytes: unknown, suggestedName:
   }
   return saveFile(bytes, suggestedName, parent, revalidate)
 })
-ipcMain.handle('desktop:system-check', (event) => { trustedIpc(event); return systemCheck(dataDirectory, environmentClient) })
-ipcMain.handle('desktop:clear-cache', (event) => serializeLifecycle(async () => {
-  trustedIpc(event)
-  await rm(join(dataDirectory, 'cache', 'uv'), { recursive: true, force: true })
-  await sendInfo()
-}))
-ipcMain.handle('desktop:export-support-report', (event) => serializeLifecycle(async () => {
-  trustedIpc(event)
-  const result = await dialog.showSaveDialog(windows.get(senderWindowId(event))!, {
-    title: 'Export Dinkster support report', defaultPath: `dinkster-support-${new Date().toISOString().slice(0, 10)}.json`,
-    filters: [{ name: 'JSON report', extensions: ['json'] }],
-  })
-  if (result.canceled || !result.filePath) return undefined
-  const report = `${JSON.stringify({ createdAt: new Date().toISOString(), platform: process.platform, architecture: process.arch,
-    desktop: await desktopInfo(), system: await systemCheck(dataDirectory, environmentClient), logs: { desktop: await shellLog.readTail() },
-  }, null, 2)}\n`
-  await writeFile(result.filePath, redactDiagnosticText(report))
-  return result.filePath
-}))
-
 autoUpdater.on('error', () => { void shellLog.append('Desktop updater reported an error; startup update status contains the result.') })
 app.on('before-quit', (event) => {
   lifecycleDiagnostic('before-quit')

@@ -7,7 +7,6 @@ import { pipeline } from 'node:stream/promises'
 import { promisify } from 'node:util'
 import { acquireEnvironmentTools, type EnvironmentToolsInput } from './environment-tools.js'
 import { download, verifyFile } from './io.js'
-import type { DesktopServices } from './services.js'
 
 const execute = promisify(execFile)
 const home = '/home/dinkster'
@@ -318,15 +317,6 @@ printf '%s\\n' '[automount]' 'enabled=false' '[interop]' 'enabled=false' 'append
     const target = posix.dirname(posix.dirname(python))
     await this.command('dinkster', '/bin/sh', '-ec', 'chmod -R u+rwX "$1"; chmod u+x "$1"/bin/*', 'dinkster-tools', target)
     return python
-  }
-
-  async run(args: readonly string[], input = this.bundledTools, services: DesktopServices = 'production'): Promise<string> {
-    const python = await this.tools(input)
-    // Resolve bundled subprocess tools before the private distro's system utilities.
-    return this.command('dinkster', '/usr/bin/env',
-      `PATH=${posix.dirname(python)}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`,
-      `DINKSTER_SERVICES=${services}`,
-      python, '-I', '-m', 'dinkster_supervisor.environment', ...args)
   }
 
   async copyModels(source: string, signal?: AbortSignal, progress: (value: WslProgress) => void = () => {}): Promise<string> {

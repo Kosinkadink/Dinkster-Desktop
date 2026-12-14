@@ -12,7 +12,6 @@ on:
       - 'packages/desktop/scripts/**'
       - 'packages/desktop/electron-builder*.mjs'
       - 'packages/desktop/package.json'
-      - 'packages/e2e/scripts/verify-environment-client.mjs'
       - 'packages/e2e/scripts/verify-desktop-install.mjs'
       - 'packages/e2e/scripts/verify-services.mjs'
       - 'packages/e2e/scripts/verify-wsl-project.mjs'
@@ -81,7 +80,7 @@ jobs:
                 installers=true ;;
             esac
             case "$path" in
-              packages/desktop/src/release.ts|packages/desktop/src/backend-release.json|packages/desktop/src/home-process.ts|packages/desktop/src/main.ts|packages/desktop/src/preload.ts|packages/e2e/scripts/verify-desktop-install.mjs|packages/e2e/scripts/verify-environment-client.mjs)
+              packages/desktop/src/home-process.ts|packages/desktop/src/main.ts|packages/desktop/src/preload.ts|packages/e2e/scripts/verify-desktop-install.mjs)
                 smoke=true ;;
             esac
             case "$path" in
@@ -137,10 +136,6 @@ jobs:
       - run: pnpm --filter @dinkster/desktop prepare:tools
       - run: pnpm --filter @dinkster/desktop exec electron-builder --linux --dir --config electron-builder.smoke.mjs --publish never
       - run: node packages/desktop/scripts/verify-installed-tools.mjs packages/desktop/release/linux-unpacked/resources
-      - run: mkdir -p test-results/desktop-smoke && xvfb-run --auto-servernum node packages/e2e/scripts/verify-environment-client.mjs
-        env:
-          DINKSTER_ELECTRON_EXECUTABLE: packages/desktop/release/linux-unpacked/dinkster-desktop-smoke
-          DINKSTER_DESKTOP_VERIFY_ROOT: test-results/desktop-smoke/native-ipc
       - run: mkdir -p test-results/desktop-smoke && xvfb-run --auto-servernum node packages/e2e/scripts/verify-desktop-install.mjs
         env:
           DINKSTER_DESKTOP_EXECUTABLE: packages/desktop/release/linux-unpacked/dinkster-desktop-smoke

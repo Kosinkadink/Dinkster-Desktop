@@ -10,7 +10,7 @@ process, not a second Desktop manager. See [Desktop boundaries](docs/desktop.md)
 The desktop shell and its external inputs are pinned independently:
 
 - `scripts/frontend-release.json` pins the permanent `dinkster-frontend` PyPI wheel by version, URL, size and SHA256. `pnpm prepare:frontend` verifies that wheel and copies its application and native branding into the package inputs. The engine selects the same published frontend release; Desktop does not build frontend source.
-- `packages/desktop/src/backend-release.json` records backend identity in shell release metadata. Shell packaging does not download or embed that source archive or native wheels. Project snapshots are acquired by the environment tools, not by the shell's package builder; Desktop has no separate single-engine launcher.
+- `packages/desktop/src/environment-tools-release.json` pins the native tools that start Home. Shell packaging does not embed backend source or engine wheels. Home acquires project snapshots; Desktop has no separate environment CLI client or single-engine launcher.
 
 A local build uses the same verified release as CI, without a frontend checkout:
 
@@ -86,7 +86,7 @@ notarization. [Apple signing and notarization](https://github.com/Kosinkadink/co
 are separate from tools and engine setup, doctor, start, update and restore.
 Local project commands use the native environment tools, not host Python or uv.
 
-## Environment client development
+## Home shell development
 
 Startup loads the shared Home page at `http://127.0.0.1:3638`, starting verified
 native tools if the process is not already running. Desktop does not import

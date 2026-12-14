@@ -7,7 +7,8 @@ import { createServer } from 'node:http'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { _electron as electron, expect } from '@playwright/test'
-import { verifyChannel } from '../../desktop/src/channel-signatures.ts'
+import { acquireEnvironmentTools } from '../../desktop/src/environment-tools.ts'
+import toolsPin from '../../desktop/src/environment-tools-release.json' with { type: 'json' }
 import { forwardMirror } from './forward-mirror.mjs'
 
 assert.equal(
@@ -45,7 +46,24 @@ const channelText = await fetch(`${publicRoot}/channels/stable.json`).then(
     return response.text()
   },
 )
-const channel = verifyChannel(channelText, 'stable')
+const bootstrap = await acquireEnvironmentTools({
+  manifest: `${publicRoot}/tools/${toolsPin.label}/tools-manifest.json`,
+  sha256: toolsPin.manifest.sha256,
+  release: `${publicRoot}/tools/${toolsPin.label}`,
+  cacheRoot: join(root, 'bootstrap-tools'),
+})
+// Authentication belongs to the real tools, including in release acceptance.
+const channel = JSON.parse(
+  execFileSync(
+    bootstrap.python,
+    [
+      '-I',
+      '-c',
+      'import json,sys; from dinkster_supervisor.environment_channel_signatures import verify_channel; print(json.dumps(verify_channel(sys.stdin.buffer.read(), "stable")))',
+    ],
+    { input: channelText, encoding: 'utf8', timeout: 30_000 },
+  ),
+)
 assert(channel.tools, 'Stable must select current environment tools')
 const location = channel.engine.locations.find(
   (location) => location.type === 'mirror',

@@ -124,6 +124,21 @@ try {
   })
   assert.equal((await shutdown.json()).status, 'stopped')
   await stopped(stale)
+  // Releasing the listener precedes process exit. This case replays a dead
+  // child's identity; the shell checks its tracked PID rather than OS TCP tables.
+  const exitDeadline = Date.now() + 15_000
+  let exited = false
+  while (Date.now() < exitDeadline) {
+    try {
+      process.kill(old.supervisor.pid, 0)
+    } catch (error) {
+      if (error.code !== 'ESRCH') throw error
+      exited = true
+      break
+    }
+    await setTimeout(50)
+  }
+  assert(exited, 'The stopped Home child must exit')
   let replayShutdowns = 0
   const replay = createServer((request, response) => {
     if (request.url === '/supervisor/shutdown') replayShutdowns++

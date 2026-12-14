@@ -8,9 +8,6 @@ import type {
   DesktopFileImportProgress,
   DesktopFileImportResult,
   DesktopInfo,
-  DesktopRemoteWorker,
-  DesktopRemoteWorkerFileChoice,
-  DesktopSystemCheck,
   DesktopWindowContext,
   DesktopWindowLayout,
 } from './types.js'
@@ -56,9 +53,6 @@ const bridge: DesktopBridge = {
     }
   },
   cancelFileImport: (id) => ipcRenderer.invoke('desktop:cancel-file-import', id) as Promise<void>,
-  systemCheck: () => ipcRenderer.invoke('desktop:system-check') as Promise<DesktopSystemCheck>,
-  clearCache: () => ipcRenderer.invoke('desktop:clear-cache') as Promise<void>,
-  exportSupportReport: () => ipcRenderer.invoke('desktop:export-support-report') as Promise<string | undefined>,
   windowContext: () => ipcRenderer.invoke('desktop:window-context') as Promise<DesktopWindowContext>,
   windowLayout: () => ipcRenderer.invoke('desktop:window-layout') as Promise<DesktopWindowLayout>,
   openWorkflowWindow: (workflowId, x, y) => ipcRenderer.invoke('desktop:open-workflow-window', workflowId, x, y) as Promise<void>,
@@ -69,10 +63,6 @@ const bridge: DesktopBridge = {
   setConnectionCredential: (profileId, url, secret) => ipcRenderer.invoke('desktop:set-connection-credential', profileId, url, secret) as Promise<void>,
   retireConnectionProfile: (profileId) => ipcRenderer.invoke('desktop:retire-connection-profile', profileId) as Promise<void>,
   connectionCredentials: () => ipcRenderer.invoke('desktop:connection-credentials') as Promise<DesktopConnectionCredentials>,
-  remoteWorkers: () => ipcRenderer.invoke('desktop:remote-workers') as Promise<readonly DesktopRemoteWorker[]>,
-  saveRemoteWorker: (worker) => ipcRenderer.invoke('desktop:save-remote-worker', worker) as Promise<void>,
-  removeRemoteWorker: (name) => ipcRenderer.invoke('desktop:remove-remote-worker', name) as Promise<void>,
-  chooseRemoteWorkerFile: (kind) => ipcRenderer.invoke('desktop:choose-remote-worker-file', kind) as Promise<DesktopRemoteWorkerFileChoice | undefined>,
   takeDeepLinks: () => ipcRenderer.invoke('desktop:take-deep-links') as Promise<readonly DesktopDeepLink[]>,
   onInfo: (listener) => {
     const receive = (_event: Electron.IpcRendererEvent, info: DesktopInfo) => listener(info)

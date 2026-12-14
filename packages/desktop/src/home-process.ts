@@ -1,50 +1,18 @@
-import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { open, mkdir, readFile, readdir, readlink } from 'node:fs/promises'
+import { open, mkdir } from 'node:fs/promises'
 import { Agent, request } from 'node:http'
 import { Socket } from 'node:net'
 import { delimiter, dirname, isAbsolute, join, toNamespacedPath } from 'node:path'
 import { setTimeout } from 'node:timers/promises'
-import { promisify } from 'node:util'
 import { acquireEnvironmentTools, type EnvironmentToolsInput } from './environment-tools.js'
 import { LifecycleQueue } from './lifecycle-queue.js'
 
-const execute = promisify(execFile)
-
-async function requireOwnedConnection(child: ChildProcess, socket: Socket): Promise<void> {
+function requireOwnedConnection(child: ChildProcess, socket: Socket): void {
   const alive = (): boolean => !!child.pid && child.exitCode === null && child.signalCode === null && !child.killed && !socket.destroyed
   if (!alive() || socket.localAddress !== '127.0.0.1' || socket.remoteAddress !== '127.0.0.1'
     || !socket.localPort || !socket.remotePort) throw new Error('The owned Dinkster connection is no longer live')
-  const pid = child.pid!
-  const port = socket.remotePort
-  const clientPort = socket.localPort
-  let owned = false
-  if (process.platform === 'linux') {
-    const directory = `/proc/${pid}/fd`
-    const sockets = new Set(await Promise.all((await readdir(directory)).map(async (fd) => {
-      try { return (await readlink(`${directory}/${fd}`)).match(/^socket:\[(\d+)\]$/)?.[1] }
-      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error }
-    })))
-    const rows = (await readFile('/proc/net/tcp', 'utf8')).trim().split('\n').slice(1)
-      .map((line) => line.trim().split(/\s+/)).filter((row) => sockets.has(row[9]))
-    const address = (value: number): string => `0100007F:${value.toString(16).toUpperCase().padStart(4, '0')}`
-    owned = rows.some((row) => row[1] === address(port) && row[3] === '0A')
-      && rows.some((row) => row[1] === address(port) && row[2] === address(clientPort) && row[3] === '01')
-  } else if (process.platform === 'win32') {
-    const netstat = join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'netstat.exe')
-    const { stdout } = await execute(netstat, ['-ano', '-p', 'tcp'], { windowsHide: true, timeout: 10_000 })
-    const rows = stdout.trim().split('\n').map((line) => line.trim().split(/\s+/))
-      .filter((row) => row[0] === 'TCP' && row[1] === `127.0.0.1:${port}` && row[4] === String(pid))
-    owned = rows.some((row) => row[3] === 'LISTENING')
-      && rows.some((row) => row[2] === `127.0.0.1:${clientPort}` && row[3] === 'ESTABLISHED')
-  } else if (process.platform === 'darwin') {
-    const states = await Promise.all(['LISTEN', 'ESTABLISHED'].map(async (state) => {
-      const { stdout } = await execute('/usr/sbin/lsof', ['-nP', '-a', '-p', String(pid), '-iTCP', `-sTCP:${state}`, '-Fn'], { timeout: 10_000 })
-      return stdout.trim().split('\n')
-    }))
-    owned = states[0]!.includes(`n127.0.0.1:${port}`) && states[1]!.includes(`n127.0.0.1:${port}->127.0.0.1:${clientPort}`)
-  }
-  if (!owned || !alive()) throw new Error('The Dinkster child does not own the live listener and connection')
+  process.kill(child.pid!, 0)
 }
 
 export interface HomeStatus {
@@ -133,7 +101,7 @@ export class HomeProcess {
       throw new Error('The selected port does not answer as the Dinkster process')
     }
     if (owner) {
-      await requireOwnedConnection(owner.child, response.socket)
+      requireOwnedConnection(owner.child, response.socket)
       if (this.started !== owner || value.supervisor!.pid !== owner.pid || value.instance !== owner.instance) {
         throw new Error('The owned Dinkster process identity changed')
       }

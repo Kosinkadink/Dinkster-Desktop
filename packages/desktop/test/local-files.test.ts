@@ -10,7 +10,7 @@ import { assetLocations, fileCapabilities, grantedFile, importNativeFile, requir
 
 const electron = vi.hoisted(() => ({
   contextBridge: { exposeInMainWorld: vi.fn() },
-  ipcRenderer: { invoke: vi.fn() },
+  ipcRenderer: { invoke: vi.fn(), on: vi.fn() },
   webUtils: {},
 }))
 vi.mock('electron', () => electron)

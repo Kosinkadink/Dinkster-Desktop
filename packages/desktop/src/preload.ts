@@ -12,6 +12,21 @@ import type {
   DesktopWindowLayout,
 } from './types.js'
 
+let prepareClose: ((save: boolean) => Promise<boolean>) | undefined
+ipcRenderer.on('desktop:prepare-close', async (event, save: boolean) => {
+  const port = event.ports[0]!
+  const check = prepareClose
+  try {
+    // Home has no mounted editor. A navigation during verification invalidates the result.
+    const ready = check ? await check(save) : !new URLSearchParams(location.search).has('dinksterProject')
+    port.postMessage(ready && check === prepareClose)
+  } catch {
+    port.postMessage(false)
+  } finally {
+    port.close()
+  }
+})
+
 const bridge: DesktopBridge = {
   wslStatus: () => ipcRenderer.invoke('desktop:wsl-status'),
   prepareWsl: () => ipcRenderer.invoke('desktop:wsl-prepare'),
@@ -57,6 +72,10 @@ const bridge: DesktopBridge = {
   windowLayout: () => ipcRenderer.invoke('desktop:window-layout') as Promise<DesktopWindowLayout>,
   workflowDestination: (x, y) => ipcRenderer.invoke('desktop:workflow-destination', x, y) as Promise<string | undefined>,
   focusWorkspace: (id) => ipcRenderer.invoke('desktop:focus-workspace', id) as Promise<boolean>,
+  onWorkspaceClose: (listener) => {
+    prepareClose = listener
+    return () => { if (prepareClose === listener) prepareClose = undefined }
+  },
   openPanelWindow: (panelId, returnPlacement) => ipcRenderer.invoke('desktop:open-panel-window', panelId, returnPlacement) as Promise<void>,
   redockWindow: () => ipcRenderer.invoke('desktop:redock-window') as Promise<void>,
   switchProject: (projectId) => ipcRenderer.invoke('desktop:switch-project', projectId) as Promise<void>,

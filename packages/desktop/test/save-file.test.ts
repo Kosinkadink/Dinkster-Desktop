@@ -8,7 +8,7 @@ import type { DesktopBridge } from '../src/types.js'
 const electron = vi.hoisted(() => ({
   dialog: { showSaveDialog: vi.fn() },
   contextBridge: { exposeInMainWorld: vi.fn() },
-  ipcRenderer: { invoke: vi.fn() },
+  ipcRenderer: { invoke: vi.fn(), on: vi.fn() },
   webUtils: {},
 }))
 vi.mock('electron', () => electron)

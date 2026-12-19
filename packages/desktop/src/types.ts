@@ -116,6 +116,7 @@ export interface DesktopBridge {
   windowLayout(): Promise<DesktopWindowLayout>
   workflowDestination(x?: number, y?: number): Promise<string | undefined>
   focusWorkspace(id: string): Promise<boolean>
+  onWorkspaceClose(listener: (save: boolean) => Promise<boolean>): () => void
   openPanelWindow(panelId: string, returnPlacement: DesktopPanelPlacement): Promise<void>
   redockWindow(): Promise<void>
   switchProject(projectId: string): Promise<void>

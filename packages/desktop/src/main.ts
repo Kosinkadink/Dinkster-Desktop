@@ -1,6 +1,6 @@
 import { isAbsolute, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, safeStorage, screen, session, shell, Tray } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, MessageChannelMain, nativeTheme, safeStorage, screen, session, shell, Tray } from 'electron'
 import updater from 'electron-updater'
 import { applicationIcon, showAbout, trayIcon, windowBackground } from './branding.js'
 import { defaultDataDirectory, desktopStorageBytes, redactDiagnosticText } from './desktop-manager.js'
@@ -57,6 +57,7 @@ const stacking: string[] = []
 const documents = new Map<string, { origin: string }>()
 const frontendOrigins = new Set([new URL(home.url).origin])
 const redockingWindows = new Set<string>()
+const closingWorkspaces = new Set<string>()
 const pendingDeepLinks = new Map<string, DesktopDeepLink[]>()
 const preReadyLinks: DesktopDeepLink[] = []
 const lifecycleQueue = new LifecycleQueue()
@@ -294,6 +295,66 @@ function displayWorkAreas(): readonly { x: number; y: number; width: number; hei
   return screen.getAllDisplays().map((display) => ({ ...display.workArea, ...(display.id === primaryId ? { primary: true } : {}) }))
 }
 
+function verifyDrafts(managed: BrowserWindow, save: boolean): Promise<boolean> {
+  const { port1, port2 } = new MessageChannelMain()
+  return new Promise<boolean>((resolve) => {
+    const finish = (ready: boolean) => {
+      clearTimeout(timeout)
+      resolve(ready)
+      port1.removeAllListeners()
+      port1.close()
+    }
+    const timeout = setTimeout(() => finish(false), 15000)
+    port1.once('message', event => finish(event.data === true))
+    port1.once('close', () => finish(false))
+    port1.start()
+    managed.webContents.postMessage('desktop:prepare-close', save, [port2])
+  })
+}
+
+async function closeWorkspace(id: string, managed: BrowserWindow, close: () => void): Promise<void> {
+  const document = documents.get(id)
+  let save = false
+  while (!quitting && !managed.isDestroyed() && document && documents.get(id) === document) {
+    if (windows.size === 1) { managed.close(); return }
+    managed.setEnabled(false)
+    try {
+      const ready = await verifyDrafts(managed, save)
+      if (quitting || managed.isDestroyed() || documents.get(id) !== document) return
+      if (ready) {
+        await windowQueue.run(async () => {
+          if (quitting || managed.isDestroyed() || documents.get(id) !== document) return
+          if (windows.size === 1) { managed.close(); return }
+          // Chromium batches the workspace owner and pane layout separately from IndexedDB.
+          managed.webContents.session.flushStorageData()
+          await layoutPersistenceQueue.run(() => writeWindowLayout(dataDirectory, removeWindow(windowLayout, id)))
+          if (quitting || managed.isDestroyed() || documents.get(id) !== document) {
+            await persistWindowLayout()
+            return
+          }
+          await new Promise<void>(resolve => {
+            managed.once('closed', () => resolve())
+            close()
+          })
+        })
+        return
+      }
+    } catch (error) {
+      logFailure(error)
+    } finally {
+      if (!managed.isDestroyed()) managed.setEnabled(true)
+    }
+    if (managed.isDestroyed() || quitting) return
+    const { response } = await dialog.showMessageBox(managed, {
+      type: 'warning', message: 'Dinkster could not confirm that your drafts are safe.',
+      detail: 'Retry recovery or save the changed workflows in this window to the library before closing.',
+      buttons: ['Retry', 'Save', 'Cancel'], defaultId: 0, cancelId: 2,
+    })
+    if (response === 2) return
+    save = response === 1
+  }
+}
+
 function placementFor(id: string): WorkspaceWindow | ChildWindow {
   const found = windowLayout.workspaces.find((candidate) => candidate.id === id) ?? windowLayout.children.find((candidate) => candidate.id === id)
   if (!found) throw new Error('window placement is not registered')
@@ -378,6 +439,7 @@ async function createManagedWindow(id: string): Promise<BrowserWindow> {
   managed.on('maximize', () => { windowLayout = updateWindowPlacement(windowLayout, id, { maximized: true }); scheduleWindowLayoutWrite() })
   managed.on('unmaximize', () => { windowLayout = updateWindowPlacement(windowLayout, id, { maximized: false, bounds: managed.getBounds() }); scheduleWindowLayoutWrite() })
   managed.once('closed', () => wslHost.cancelOwner(id))
+  let approved = false
   managed.on('close', (event) => {
     if (quitting || redockingWindows.has(id)) return
     if (windows.size === 1) {
@@ -386,6 +448,12 @@ async function createManagedWindow(id: string): Promise<BrowserWindow> {
       else setImmediate(() => { void serializeLifecycle(shutdown) })
       return
     }
+    if (approved || windowContext(id).kind !== 'primary') return
+    event.preventDefault()
+    if (closingWorkspaces.has(id)) return
+    closingWorkspaces.add(id)
+    void closeWorkspace(id, managed, () => { approved = true; managed.close() }).catch(logFailure)
+      .finally(() => closingWorkspaces.delete(id))
   })
   managed.once('closed', () => {
     const index = stacking.indexOf(id)
@@ -528,7 +596,7 @@ ipcMain.handle('desktop:focus-workspace', (event, id: unknown) => {
   if (typeof id !== 'string' || windowProject(source) !== windowProject(id) ||
     documents.get(source)?.origin !== documents.get(id)?.origin) return false
   const target = windows.get(id)
-  if (!target || target.isDestroyed() || target.webContents.isCrashed()) return false
+  if (!target || closingWorkspaces.has(id) || target.isDestroyed() || target.webContents.isCrashed()) return false
   target.show()
   target.focus()
   return true

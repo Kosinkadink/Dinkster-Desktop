@@ -25,7 +25,7 @@ jobs:
           ref: ${{ github.ref }}
       - uses: actions/setup-node@v4
         with:
-          node-version: 26.12.0
+          node-version: 26.15.1
       - name: Validate the existing version tag
         id: validate
         env:
@@ -59,7 +59,7 @@ jobs:
           dest: ${{ runner.tool_cache }}/setup-pnpm
       - uses: actions/setup-node@v4
         with:
-          node-version: 26.12.0
+          node-version: 26.15.1
           cache: pnpm
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -204,7 +204,7 @@ jobs:
           ref: ${{ needs.validate.outputs.source }}
       - uses: actions/setup-node@v4
         with:
-          node-version: 26.12.0
+          node-version: 26.15.1
       - uses: actions/download-artifact@v4
         with:
           name: desktop-release-assets

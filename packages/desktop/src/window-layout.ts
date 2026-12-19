@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { writeFileAtomic } from './atomic-file.js'
 
@@ -21,6 +22,8 @@ export interface WindowPlacement {
 /** A stable workspace id survives closing the first window. */
 export interface WorkspaceWindow extends WindowPlacement {
   readonly id: string
+  /** Project-local tab and pane owner when a different native window hosts it. */
+  readonly viewId?: string
   /** Project this window is bound to; absent = the Projects page. */
   readonly projectId?: string
 }
@@ -48,6 +51,7 @@ export type ChildWindow = WorkflowWindow | PanelWindow
 export interface WindowLayout {
   readonly version: typeof WINDOW_LAYOUT_VERSION
   readonly workspaces: readonly WorkspaceWindow[]
+  readonly suspended?: readonly WorkspaceWindow[]
   readonly children: readonly ChildWindow[]
 }
 
@@ -112,15 +116,25 @@ export function decodeWindowLayout(value: unknown): WindowLayout | undefined {
   if (!Array.isArray(workspacesRaw)) return undefined
 
   const ids = new Set<string>()
+  const views = new Set<string>()
   const workspaces: WorkspaceWindow[] = []
-  for (const value of workspacesRaw) {
+  const suspended: WorkspaceWindow[] = []
+  const decodeWorkspace = (value: unknown, inactive: boolean): void => {
     const workspace = record(value)
-    if (!workspace || !nonEmptyString(workspace['id']) || ids.has(workspace['id'])) continue
+    if (!workspace || !nonEmptyString(workspace['id']) || (!inactive && ids.has(workspace['id']))) return
     const placement = decodePlacement(workspace)
-    if (!placement) continue
-    ids.add(workspace['id'])
-    workspaces.push({ id: workspace['id'], ...placement, ...decodeProject(workspace['projectId']) })
+    const project = decodeProject(workspace['projectId'])
+    if (!placement || (inactive && !project.projectId)) return
+    const viewId = nonEmptyString(workspace['viewId']) ? workspace['viewId'] : undefined
+    const key = JSON.stringify([project.projectId, viewId ?? workspace['id']])
+    if (views.has(key)) return
+    views.add(key)
+    if (!inactive) ids.add(workspace['id'])
+    const list = inactive ? suspended : workspaces
+    list.push({ id: workspace['id'], ...(viewId ? { viewId } : {}), ...placement, ...project })
   }
+  for (const value of workspacesRaw) decodeWorkspace(value, false)
+  if (Array.isArray(root['suspended'])) for (const value of root['suspended']) decodeWorkspace(value, true)
 
   // A workspace can detach a panel independently of its peers.
   const assignments = new Set<string>()
@@ -152,7 +166,7 @@ export function decodeWindowLayout(value: unknown): WindowLayout | undefined {
     }
   }
   if (!workspaces.length && !decoded.length) return undefined
-  return { version: WINDOW_LAYOUT_VERSION, workspaces, children: decoded }
+  return { version: WINDOW_LAYOUT_VERSION, workspaces, children: decoded, ...(suspended.length ? { suspended } : {}) }
 }
 
 function validateBounds(bounds: WindowBounds): WindowBounds {
@@ -187,12 +201,26 @@ export function removeWindow(layout: WindowLayout, id: string): WindowLayout {
   }
 }
 
-export function setWorkspaceProject(layout: WindowLayout, id: string, projectId: string | undefined): WindowLayout {
+/** Only replacing a mounted editor suspends it. Closing a window never enters this list. */
+export function setWorkspaceProject(layout: WindowLayout, id: string, projectId: string): WindowLayout {
+  const current = layout.workspaces.find(window => window.id === id)
+  if (!current || current.projectId === projectId) return layout
+  const suspended = [...(layout.suspended ?? [])]
+  if (current.projectId) suspended.push(current)
+  const active = layout.workspaces.some(window => window.projectId === projectId)
+  const candidates = suspended.filter(window => window.projectId === projectId)
+  const reuse = candidates.find(window => window.id === id) ?? (active ? undefined : candidates[0])
+  const peers = active ? [] : candidates.filter(window => window !== reuse)
+  const viewId = reuse ? reuse.viewId ?? reuse.id : current.projectId ? `workspace-${randomUUID()}` : id
+  const remaining = suspended.filter(window => active ? window !== reuse : window.projectId !== projectId)
+  const { suspended: _previous, ...base } = layout
   return {
-    ...layout,
-    workspaces: layout.workspaces.map((workspace) => workspace.id === id
-      ? { id: workspace.id, bounds: workspace.bounds, maximized: workspace.maximized, ...(projectId ? { projectId } : {}) }
-      : workspace),
+    ...base,
+    ...(remaining.length ? { suspended: remaining } : {}),
+    workspaces: [
+      ...layout.workspaces.map(window => window === current ? { ...current, projectId, viewId } : window),
+      ...peers.map(peer => ({ ...peer, id: `workspace-${randomUUID()}`, viewId: peer.viewId ?? peer.id })),
+    ],
   }
 }
 
@@ -269,6 +297,7 @@ export async function readWindowLayout(dataDirectory: string, fallback = default
 export async function writeWindowLayout(dataDirectory: string, layout: WindowLayout): Promise<void> {
   const validated = decodeWindowLayout(layout)
   if (!validated || validated.children.length !== layout.children.length ||
+    validated.suspended?.length !== layout.suspended?.length ||
     validated.workspaces.length !== layout.workspaces.length) {
     throw new Error('cannot persist an invalid window layout')
   }

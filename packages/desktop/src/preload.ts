@@ -68,7 +68,7 @@ const bridge: DesktopBridge = {
     }
   },
   cancelFileImport: (id) => ipcRenderer.invoke('desktop:cancel-file-import', id) as Promise<void>,
-  windowContext: () => ipcRenderer.invoke('desktop:window-context') as Promise<DesktopWindowContext>,
+  windowContext: (projectId) => ipcRenderer.invoke('desktop:window-context', projectId) as Promise<DesktopWindowContext>,
   windowLayout: () => ipcRenderer.invoke('desktop:window-layout') as Promise<DesktopWindowLayout>,
   workflowDestination: (x, y) => ipcRenderer.invoke('desktop:workflow-destination', x, y) as Promise<string | undefined>,
   focusWorkspace: (id) => ipcRenderer.invoke('desktop:focus-workspace', id) as Promise<boolean>,

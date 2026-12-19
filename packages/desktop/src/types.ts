@@ -112,7 +112,7 @@ export interface DesktopBridge {
   resolveDroppedFile(backendUrl: string, file: File): Promise<DesktopDroppedFileResult>
   importFile(backendUrl: string, file: File, destination: DesktopFileImport, transfer?: { id: string; onProgress(progress: DesktopFileImportProgress): void }): Promise<DesktopFileImportResult>
   cancelFileImport(id: string): Promise<void>
-  windowContext(): Promise<DesktopWindowContext>
+  windowContext(projectId?: string): Promise<DesktopWindowContext>
   windowLayout(): Promise<DesktopWindowLayout>
   workflowDestination(x?: number, y?: number): Promise<string | undefined>
   focusWorkspace(id: string): Promise<boolean>

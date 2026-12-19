@@ -203,7 +203,7 @@ app.on('quit', (_event, exitCode) => lifecycleDiagnostic('quit', { exitCode }))
 
 function windowContext(id: string): DesktopWindowContext {
   const workspace = windowLayout.workspaces.find((candidate) => candidate.id === id)
-  if (workspace) return { id: workspace.id, kind: 'primary' }
+  if (workspace) return { id: workspace.viewId ?? workspace.id, kind: 'primary' }
   const child = windowLayout.children.find((candidate) => candidate.id === id)
   if (!child) throw new Error('window is not registered')
   return child.kind === 'workflow' ? { id: child.id, kind: 'workflow', workflowId: child.workflowId }
@@ -220,7 +220,7 @@ function publicWindowLayout(id: string): DesktopWindowLayout {
   return { windows: [
     ...windowLayout.workspaces.filter((workspace) => workspace.projectId === projectId).map((workspace) => workspace.id),
     ...windowLayout.children.filter((child) => child.projectId === projectId &&
-      (child.kind !== 'panel' || child.id === id || (child.workspaceId ?? 'primary') === id)).map((child) => child.id),
+      (child.kind !== 'panel' || child.id === id || (child.workspaceId ?? 'primary') === windowContext(id).id)).map((child) => child.id),
   ].map(windowContext) }
 }
 
@@ -371,7 +371,7 @@ function queryFor(id: string): string {
   return params.toString()
 }
 
-async function createManagedWindow(id: string): Promise<BrowserWindow> {
+async function createManagedWindow(id: string, initialProject?: string, background = false): Promise<BrowserWindow> {
   const placement = placementFor(id)
   const bounds = normalizeWindowBounds(placement.bounds, displayWorkAreas())
   windowLayout = updateWindowPlacement(windowLayout, id, { bounds })
@@ -396,14 +396,6 @@ async function createManagedWindow(id: string): Promise<BrowserWindow> {
     const origin = new URL(address).origin
     if (!frontendOrigins.has(origin)) return
     documents.set(id, { origin })
-    if (windowLayout.workspaces.some((workspace) => workspace.id === id)) {
-      const project = new URL(address).searchParams.get('dinksterProject') ?? undefined
-      if (project === undefined || validProjectId(project)) {
-        windowLayout = setWorkspaceProject(windowLayout, id, project)
-        scheduleWindowLayoutWrite()
-        sendWindowLayout()
-      }
-    }
   }
   managed.webContents.on('did-start-navigation', (_event, _url, _inPlace, mainFrame) => {
     if (mainFrame) documents.delete(id)
@@ -427,7 +419,8 @@ async function createManagedWindow(id: string): Promise<BrowserWindow> {
   })
   managed.once('ready-to-show', () => {
     if (placement.maximized) managed.maximize()
-    managed.show()
+    if (background) managed.showInactive()
+    else managed.show()
   })
   const recordPlacement = (): void => {
     if (managed.isDestroyed() || managed.isMaximized()) return
@@ -468,9 +461,22 @@ async function createManagedWindow(id: string): Promise<BrowserWindow> {
   })
   const url = new URL(home.url)
   url.search = queryFor(id)
+  if (initialProject) url.searchParams.set('dinksterProject', initialProject)
   try { await managed.loadURL(url.toString()) }
   catch (error) { windows.delete(id); documents.delete(id); managed.destroy(); throw error }
   return managed
+}
+
+async function restoreWorkspace(workspace: WorkspaceWindow, background: boolean): Promise<void> {
+  try { await createManagedWindow(workspace.id, undefined, background) }
+  catch (error) {
+    windowLayout = removeWindow(windowLayout, workspace.id)
+    if (workspace.projectId) {
+      windowLayout = { ...windowLayout, suspended: [...(windowLayout.suspended ?? []), workspace] }
+    }
+    await persistWindowLayout()
+    logFailure(error)
+  }
 }
 
 async function createWindows(): Promise<void> {
@@ -483,16 +489,14 @@ async function createWindows(): Promise<void> {
       y: primary.y + Math.max(0, Math.floor((primary.height - 900) / 2)),
       width: Math.min(1440, primary.width), height: Math.min(900, primary.height),
     }))
-    let restoreFailed = false
     for (const workspace of windowLayout.workspaces) {
       if (windows.size === 0) { await createManagedWindow(workspace.id); continue }
-      try { await createManagedWindow(workspace.id) }
-      catch (error) { windowLayout = removeWindow(windowLayout, workspace.id); restoreFailed = true; logFailure(error) }
+      await restoreWorkspace(workspace, false)
     }
     const restored = await restoreChildWindows(windowLayout, (child) => createManagedWindow(child.id).then(() => undefined))
     windowLayout = restored.layout
-    for (const failure of restored.failures) { restoreFailed = true; logFailure(failure.error) }
-    if (restoreFailed) await persistWindowLayout()
+    for (const failure of restored.failures) logFailure(failure.error)
+    if (restored.failures.length) await persistWindowLayout()
     windowsReady = true
     sendWindowLayout()
   })
@@ -518,13 +522,15 @@ async function openChildWindow(child: ChildWindow): Promise<void> {
 }
 
 async function openWorkspaceWindow(projectId: string | undefined, base: { x: number; y: number; width: number; height: number }): Promise<WorkspaceWindow> {
+  const resume = projectId && windowLayout.suspended?.some(window => window.projectId === projectId) &&
+    !windowLayout.workspaces.some(window => window.projectId === projectId)
   const workspace: WorkspaceWindow = {
     id: `workspace-${randomUUID()}`,
     bounds: normalizeWindowBounds({ x: base.x + 48, y: base.y + 48, width: base.width, height: base.height }, displayWorkAreas()),
-    maximized: false, ...(projectId ? { projectId } : {}),
+    maximized: false, ...(projectId && !resume ? { projectId } : {}),
   }
   windowLayout = addWorkspaceWindow(windowLayout, workspace)
-  try { await persistWindowLayout(); await createManagedWindow(workspace.id) }
+  try { await persistWindowLayout(); await createManagedWindow(workspace.id, projectId) }
   catch (error) { windowLayout = removeWindow(windowLayout, workspace.id); await persistWindowLayout().catch(() => {}); throw error }
   sendWindowLayout()
   return workspace
@@ -566,7 +572,24 @@ function routeDeepLink(link: DesktopDeepLink): Promise<void> {
 
 ipcMain.handle('desktop:locale', (event) => { trustedIpc(event); return app.getLocale() })
 ipcMain.handle('desktop:info', (event) => { trustedIpc(event); return desktopInfo() })
-ipcMain.handle('desktop:window-context', (event) => { trustedIpc(event); return windowContext(senderWindowId(event)) })
+// Home can cover a still-mounted editor. Bind on editor mount, not on URL changes.
+ipcMain.handle('desktop:window-context', (event, projectId: unknown) => {
+  trustedIpc(event)
+  const id = senderWindowId(event)
+  if (projectId === undefined || windowProject(id) === projectId || windowContext(id).kind !== 'primary') return windowContext(id)
+  if (!validProjectId(projectId)) throw new Error('invalid project id')
+  return windowQueue.run(async () => {
+    trustedIpc(event)
+    const previous = windowLayout
+    windowLayout = setWorkspaceProject(previous, id, projectId)
+    const peers = windowLayout.workspaces.slice(previous.workspaces.length)
+    try { await persistWindowLayout() }
+    catch (error) { windowLayout = previous; throw error }
+    for (const peer of peers) await restoreWorkspace(peer, true)
+    sendWindowLayout()
+    return windowContext(id)
+  })
+})
 ipcMain.handle('desktop:window-layout', (event) => { trustedIpc(event); return publicWindowLayout(senderWindowId(event)) })
 ipcMain.handle('desktop:workflow-destination', (event, clientX: unknown, clientY: unknown) => windowQueue.run(async () => {
   trustedIpc(event)
@@ -586,17 +609,17 @@ ipcMain.handle('desktop:workflow-destination', (event, clientX: unknown, clientY
     if (x < bounds.x || y < bounds.y || x >= bounds.x + bounds.width || y >= bounds.y + bounds.height) continue
     if (id === senderId || windowProject(id) !== project || windowContext(id).kind !== 'primary' ||
       documents.get(id)?.origin !== documents.get(senderId)?.origin) return
-    return id
+    return windowContext(id).id
   }
   return (await openWorkspaceWindow(project, { ...current, x: Math.round(x) - 48, y: Math.round(y) - 48 })).id
 }))
 ipcMain.handle('desktop:focus-workspace', (event, id: unknown) => {
   trustedIpc(event)
   const source = senderWindowId(event)
-  if (typeof id !== 'string' || windowProject(source) !== windowProject(id) ||
-    documents.get(source)?.origin !== documents.get(id)?.origin) return false
-  const target = windows.get(id)
-  if (!target || closingWorkspaces.has(id) || target.isDestroyed() || target.webContents.isCrashed()) return false
+  const owner = windowLayout.workspaces.find(window => window.projectId === windowProject(source) && (window.viewId ?? window.id) === id)
+  if (!owner || documents.get(source)?.origin !== documents.get(owner.id)?.origin) return false
+  const target = windows.get(owner.id)
+  if (!target || closingWorkspaces.has(owner.id) || target.isDestroyed() || target.webContents.isCrashed()) return false
   target.show()
   target.focus()
   return true
@@ -606,11 +629,12 @@ ipcMain.handle('desktop:open-panel-window', (event, panelId: unknown, returnPlac
   if (!validAssignmentId(panelId) || (returnPlacement !== 'dock' && returnPlacement !== 'rail' && returnPlacement !== 'bottom')) throw new Error('invalid panel window request')
   const senderId = senderWindowId(event)
   const project = windowProject(senderId)
+  const workspaceId = windowContext(senderId).id
   const existing = windowLayout.children.find((child) => child.kind === 'panel' && child.panelId === panelId &&
-    child.projectId === project && (child.workspaceId ?? 'primary') === senderId)
+    child.projectId === project && (child.workspaceId ?? 'primary') === workspaceId)
   if (existing) { windows.get(existing.id)?.show(); windows.get(existing.id)?.focus(); return }
   const current = windows.get(senderId)!.getBounds()
-  await openChildWindow({ id: `panel-${randomUUID()}`, kind: 'panel', panelId, workspaceId: senderId, returnPlacement: returnPlacement as DesktopPanelPlacement,
+  await openChildWindow({ id: `panel-${randomUUID()}`, kind: 'panel', panelId, workspaceId, returnPlacement: returnPlacement as DesktopPanelPlacement,
     bounds: normalizeWindowBounds({ x: current.x + 64, y: current.y + 64, width: Math.min(900, current.width), height: Math.min(700, current.height) }, displayWorkAreas()),
     maximized: false, ...(project ? { projectId: project } : {}) })
 }))
@@ -634,17 +658,13 @@ ipcMain.handle('desktop:switch-project', (event, projectId: unknown) => windowQu
   if (!validProjectId(projectId)) throw new Error('invalid project id')
   const next = projectId
   if (windowProject(id) === next) return
-  const previousProject = windowProject(id)
-  windowLayout = setWorkspaceProject(windowLayout, id, next)
   try {
-    await persistWindowLayout()
     const url = new URL(home.url)
     url.search = queryFor(id)
+    url.searchParams.set('dinksterProject', next)
     await windows.get(id)?.loadURL(url.toString())
   } catch (error) {
     if (windowLayout.workspaces.some((workspace) => workspace.id === id)) {
-      windowLayout = setWorkspaceProject(windowLayout, id, previousProject)
-      await persistWindowLayout().catch(() => {})
       const url = new URL(home.url)
       url.search = queryFor(id)
       await windows.get(id)?.loadURL(url.toString()).catch(() => {})
@@ -856,7 +876,10 @@ if (primaryInstance) app.whenReady().then(async () => {
   tray.setToolTip(desktopTitle(services))
   const navigation: Electron.MenuItemConstructorOptions[] = [
     { id: 'desktop-projects', label: 'Projects', click: () => {
-      const primary = windowLayout.workspaces.find((workspace) => !workspace.projectId)
+      const primary = windowLayout.workspaces.find(workspace => {
+        const url = windows.get(workspace.id)?.webContents.getURL()
+        return url && !new URL(url).searchParams.has('dinksterProject')
+      })
       const projects = primary && windows.get(primary.id)
       if (projects) { projects.show(); projects.focus() }
       else void windowQueue.run(() => openWorkspaceWindow(undefined, firstWindow()?.getBounds() ?? { x: 80, y: 80, width: 1280, height: 800 })).catch(logFailure)

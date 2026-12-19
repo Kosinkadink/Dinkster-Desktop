@@ -18,11 +18,7 @@ export interface WindowPlacement {
   readonly maximized: boolean
 }
 
-/**
- * A top-level workspace window. The window with id 'primary' always exists
- * and owns the application lifecycle (closing it quits); additional
- * workspace windows may be opened on any project and close independently.
- */
+/** A stable workspace id survives closing the first window. */
 export interface WorkspaceWindow extends WindowPlacement {
   readonly id: string
   /** Project this window is bound to; absent = the Projects page. */
@@ -41,6 +37,7 @@ export interface PanelWindow extends WindowPlacement {
   readonly id: string
   readonly kind: 'panel'
   readonly panelId: string
+  readonly workspaceId?: string
   readonly returnPlacement: 'dock' | 'rail' | 'bottom'
   /** Project whose tab authority this panel belongs to. */
   readonly projectId?: string
@@ -50,7 +47,6 @@ export type ChildWindow = WorkflowWindow | PanelWindow
 
 export interface WindowLayout {
   readonly version: typeof WINDOW_LAYOUT_VERSION
-  /** Top-level workspace windows; the entry with id 'primary' always exists. */
   readonly workspaces: readonly WorkspaceWindow[]
   readonly children: readonly ChildWindow[]
 }
@@ -125,10 +121,8 @@ export function decodeWindowLayout(value: unknown): WindowLayout | undefined {
     ids.add(workspace['id'])
     workspaces.push({ id: workspace['id'], ...placement, ...decodeProject(workspace['projectId']) })
   }
-  if (!ids.has('primary')) return undefined
 
-  // Workflow/panel assignments are unique within a project: the same
-  // document may be torn out once per project, not once globally.
+  // A workspace can detach a panel independently of its peers.
   const assignments = new Set<string>()
   const decoded: ChildWindow[] = []
   for (const value of root['children']) {
@@ -138,22 +132,26 @@ export function decodeWindowLayout(value: unknown): WindowLayout | undefined {
     if (!placement) continue
     const project = decodeProject(child['projectId'])
     const scope = project.projectId ?? ''
+    const workspaceId = nonEmptyString(child['workspaceId']) ? child['workspaceId'] : undefined
+    const panelKey = JSON.stringify([scope, workspaceId ?? 'primary', child['panelId']])
     if (child['kind'] === 'workflow' && nonEmptyString(child['workflowId']) &&
       !assignments.has(`${scope}\nworkflow\n${child['workflowId']}`)) {
       ids.add(child['id'])
       assignments.add(`${scope}\nworkflow\n${child['workflowId']}`)
       decoded.push({ id: child['id'], kind: 'workflow', workflowId: child['workflowId'], ...placement, ...project })
     } else if (child['kind'] === 'panel' && nonEmptyString(child['panelId']) &&
-      !assignments.has(`${scope}\npanel\n${child['panelId']}`) &&
+      !assignments.has(panelKey) &&
       (child['returnPlacement'] === 'dock' || child['returnPlacement'] === 'rail' || child['returnPlacement'] === 'bottom')) {
       ids.add(child['id'])
-      assignments.add(`${scope}\npanel\n${child['panelId']}`)
+      assignments.add(panelKey)
       decoded.push({
         id: child['id'], kind: 'panel', panelId: child['panelId'],
+        ...(workspaceId ? { workspaceId } : {}),
         returnPlacement: child['returnPlacement'], ...placement, ...project,
       })
     }
   }
+  if (!workspaces.length && !decoded.length) return undefined
   return { version: WINDOW_LAYOUT_VERSION, workspaces, children: decoded }
 }
 
@@ -179,11 +177,12 @@ export function addWorkspaceWindow(layout: WindowLayout, workspace: WorkspaceWin
   return decoded
 }
 
-/** Removes a window of either kind; the primary workspace is never removed. */
+/** Keep the last placement for the next launch. */
 export function removeWindow(layout: WindowLayout, id: string): WindowLayout {
+  if (layout.workspaces.length + layout.children.length === 1) return layout
   return {
     ...layout,
-    workspaces: id === 'primary' ? layout.workspaces : layout.workspaces.filter((workspace) => workspace.id !== id),
+    workspaces: layout.workspaces.filter((workspace) => workspace.id !== id),
     children: layout.children.filter((child) => child.id !== id),
   }
 }

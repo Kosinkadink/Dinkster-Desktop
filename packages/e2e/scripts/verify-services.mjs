@@ -371,11 +371,9 @@ try {
       { code: 'ENOENT' },
     )
     const opened = app.waitForEvent('window')
-    await home.evaluate(() =>
-      window.dinksterDesktop.openWorkflowWindow('services-check'),
-    )
+    await home.evaluate(() => window.dinksterDesktop.workflowDestination())
     const workflow = await opened
-    await expect(workflow).toHaveURL(/dinksterWorkflow=services-check/)
+    await expect(workflow).toHaveURL(/dinksterWindow=workspace-/)
     await mark(workflow, selection, 'workflow')
     const aboutOpened = app.waitForEvent('window')
     await app.evaluate(async ({ app }, selection) => {

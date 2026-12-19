@@ -362,14 +362,22 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
       ),
     )
     .toBe(1)
-  await projectPage.evaluate(() =>
-    window.dinksterDesktop.openWorkflowWindow('default-project-workflow'),
+  const destination = await projectPage.evaluate(() =>
+    window.dinksterDesktop.workflowDestination(),
   )
   await expect.poll(() => app.windows().length).toBe(3)
-  await app
+  const peer = app
     .windows()
     .find((candidate) => candidate !== page && candidate !== projectPage)
-    .close()
+  await expect(peer).toHaveURL(/dinksterProject=default/)
+  assert.deepEqual(
+    await peer.evaluate(() => window.dinksterDesktop.windowContext()),
+    {
+      id: destination,
+      kind: 'primary',
+    },
+  )
+  await peer.close()
   await projectPage.close()
   await expect.poll(() => app.windows().length).toBe(1)
   results.push({ name: 'project-and-workflow-window-routing' })

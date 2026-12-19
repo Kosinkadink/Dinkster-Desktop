@@ -41,9 +41,9 @@ describe('window layout model', () => {
     })
   })
 
-  it('requires the primary workspace and validates workspace project ids', () => {
+  it('rejects empty sessions and validates workspace project ids', () => {
     const base = defaultWindowLayout()
-    expect(decodeWindowLayout({ ...base, workspaces: [{ id: 'workspace-a', ...placement }] })).toBeUndefined()
+    expect(decodeWindowLayout({ ...base, workspaces: [] })).toBeUndefined()
     const decoded = decodeWindowLayout({ ...base, workspaces: [
       { id: 'primary', ...placement, projectId: 'default' },
       { id: 'workspace-a', ...placement, projectId: 'p-alpha' },
@@ -68,7 +68,7 @@ describe('window layout model', () => {
     expect(decoded?.children.map((child) => child.id)).toEqual(['one', 'two'])
   })
 
-  it('adds, rebinds, and removes workspace windows but never removes the primary', () => {
+  it('restores the remaining workspace by id after closing the first and then the last', () => {
     let layout = addWorkspaceWindow(defaultWindowLayout(), { id: 'workspace-a', projectId: 'p-alpha', ...placement })
     expect(() => addWorkspaceWindow(layout, { id: 'workspace-a', ...placement })).toThrow(/unique/)
     layout = setWorkspaceProject(layout, 'workspace-a', 'p-beta')
@@ -76,7 +76,9 @@ describe('window layout model', () => {
     layout = setWorkspaceProject(layout, 'workspace-a', undefined)
     expect(layout.workspaces[1]?.projectId).toBeUndefined()
     expect(removeWindow(layout, 'workspace-a').workspaces.map((workspace) => workspace.id)).toEqual(['primary'])
-    expect(removeWindow(layout, 'primary').workspaces.map((workspace) => workspace.id)).toEqual(['primary', 'workspace-a'])
+    const remaining = removeWindow(layout, 'primary')
+    expect(remaining.workspaces.map((workspace) => workspace.id)).toEqual(['workspace-a'])
+    expect(decodeWindowLayout(removeWindow(remaining, 'workspace-a'))).toEqual(remaining)
   })
 
   it('retains the first valid id and assignment and discards invalid children', () => {
@@ -87,8 +89,11 @@ describe('window layout model', () => {
       { id: 'one', kind: 'panel', panelId: 'preview', returnPlacement: 'dock', ...placement },
       { id: 'small', kind: 'panel', panelId: 'queue', returnPlacement: 'rail', bounds: { x: 0, y: 0, width: 10, height: 10 }, maximized: false },
       { id: 'three', kind: 'panel', panelId: 'preview', returnPlacement: 'bottom', ...placement },
+      { id: 'four', kind: 'panel', panelId: 'preview', workspaceId: 'peer', returnPlacement: 'dock', ...placement },
+      { id: 'five', kind: 'panel', panelId: 'preview', workspaceId: 'peer', returnPlacement: 'dock', ...placement },
     ] })
-    expect(decoded?.children.map((child) => child.id)).toEqual(['one', 'three'])
+    expect(decoded?.children.map((child) => child.id)).toEqual(['one', 'three', 'four'])
+    expect(decoded?.children[2]).toMatchObject({ workspaceId: 'peer' })
   })
 
   it('adds, updates, and removes unique assignments', () => {

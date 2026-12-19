@@ -52,6 +52,8 @@ if (app.isPackaged && process.platform === 'win32') {
 }
 const chrome = readWindowChrome(join(appDirectory, 'site'))
 const windows = new Map<string, BrowserWindow>()
+const firstWindow = () => windows.values().next().value
+const stacking: string[] = []
 const documents = new Map<string, { origin: string }>()
 const frontendOrigins = new Set([new URL(home.url).origin])
 const redockingWindows = new Set<string>()
@@ -212,10 +214,12 @@ function windowProject(id: string): string | undefined {
     ?? windowLayout.children.find((child) => child.id === id)?.projectId
 }
 
-function publicWindowLayout(projectId: string | undefined): DesktopWindowLayout {
+function publicWindowLayout(id: string): DesktopWindowLayout {
+  const projectId = windowProject(id)
   return { windows: [
     ...windowLayout.workspaces.filter((workspace) => workspace.projectId === projectId).map((workspace) => workspace.id),
-    ...windowLayout.children.filter((child) => child.projectId === projectId).map((child) => child.id),
+    ...windowLayout.children.filter((child) => child.projectId === projectId &&
+      (child.kind !== 'panel' || child.id === id || (child.workspaceId ?? 'primary') === id)).map((child) => child.id),
   ].map(windowContext) }
 }
 
@@ -226,7 +230,7 @@ function broadcastToWindows(channel: string, value: (id: string) => unknown): vo
 }
 
 function sendWindowLayout(): void {
-  broadcastToWindows('desktop:window-layout-changed', (id) => publicWindowLayout(windowProject(id)))
+  broadcastToWindows('desktop:window-layout-changed', publicWindowLayout)
 }
 
 function persistWindowLayout(): Promise<void> {
@@ -264,7 +268,12 @@ async function shutdown(): Promise<void> {
     await home.stop()
     if (layoutWriteTimer !== undefined) clearTimeout(layoutWriteTimer)
     await persistWindowLayout()
-    for (const managed of windows.values()) managed.destroy()
+    // Let the editor stage pending edits in beforeunload before ending the session.
+    await Promise.all([...windows.values()].map((managed) => new Promise<void>((resolve) => {
+      if (managed.isDestroyed()) return resolve()
+      managed.once('closed', () => resolve())
+      managed.close()
+    })))
     windows.clear()
     documents.clear()
     tray?.destroy()
@@ -313,6 +322,12 @@ async function createManagedWindow(id: string): Promise<BrowserWindow> {
   installWindowChrome(managed, chrome, undefined, services)
   managed.on('page-title-updated', (event) => event.preventDefault())
   windows.set(id, managed)
+  stacking.push(id)
+  managed.on('focus', () => {
+    const index = stacking.indexOf(id)
+    if (index >= 0) stacking.splice(index, 1)
+    stacking.unshift(id)
+  })
   documents.set(id, { origin: new URL(home.url).origin })
   denyRendererPermissions(managed.webContents.session)
   managed.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -364,14 +379,18 @@ async function createManagedWindow(id: string): Promise<BrowserWindow> {
   managed.on('unmaximize', () => { windowLayout = updateWindowPlacement(windowLayout, id, { maximized: false, bounds: managed.getBounds() }); scheduleWindowLayoutWrite() })
   managed.once('closed', () => wslHost.cancelOwner(id))
   managed.on('close', (event) => {
-    if (quitting) return
-    if (id === 'primary') {
+    if (quitting || redockingWindows.has(id)) return
+    if (windows.size === 1) {
       event.preventDefault()
       if (keepRunning) managed.hide()
       else setImmediate(() => { void serializeLifecycle(shutdown) })
       return
     }
-    if (redockingWindows.delete(id)) return
+  })
+  managed.once('closed', () => {
+    const index = stacking.indexOf(id)
+    if (index >= 0) stacking.splice(index, 1)
+    if (quitting || !windows.has(id)) return
     windows.delete(id)
     documents.delete(id)
     pendingDeepLinks.delete(id)
@@ -396,10 +415,9 @@ async function createWindows(): Promise<void> {
       y: primary.y + Math.max(0, Math.floor((primary.height - 900) / 2)),
       width: Math.min(1440, primary.width), height: Math.min(900, primary.height),
     }))
-    await createManagedWindow('primary')
     let restoreFailed = false
     for (const workspace of windowLayout.workspaces) {
-      if (workspace.id === 'primary') continue
+      if (windows.size === 0) { await createManagedWindow(workspace.id); continue }
       try { await createManagedWindow(workspace.id) }
       catch (error) { windowLayout = removeWindow(windowLayout, workspace.id); restoreFailed = true; logFailure(error) }
     }
@@ -469,7 +487,7 @@ function routeDeepLink(link: DesktopDeepLink): Promise<void> {
   return windowQueue.run(async () => {
     const project = link.projectId
     let target = windowLayout.workspaces.find((workspace) => workspace.projectId === project && windows.has(workspace.id))
-    if (!target) target = await openWorkspaceWindow(project, windows.get('primary')?.getBounds() ?? { x: 80, y: 80, width: 1280, height: 800 })
+    if (!target) target = await openWorkspaceWindow(project, firstWindow()?.getBounds() ?? { x: 80, y: 80, width: 1280, height: 800 })
     const queue = pendingDeepLinks.get(target.id) ?? []
     queue.push(link)
     pendingDeepLinks.set(target.id, queue)
@@ -481,30 +499,50 @@ function routeDeepLink(link: DesktopDeepLink): Promise<void> {
 ipcMain.handle('desktop:locale', (event) => { trustedIpc(event); return app.getLocale() })
 ipcMain.handle('desktop:info', (event) => { trustedIpc(event); return desktopInfo() })
 ipcMain.handle('desktop:window-context', (event) => { trustedIpc(event); return windowContext(senderWindowId(event)) })
-ipcMain.handle('desktop:window-layout', (event) => { trustedIpc(event); return publicWindowLayout(windowProject(senderWindowId(event))) })
-ipcMain.handle('desktop:open-workflow-window', (event, workflowId: unknown, x: unknown, y: unknown) => windowQueue.run(async () => {
+ipcMain.handle('desktop:window-layout', (event) => { trustedIpc(event); return publicWindowLayout(senderWindowId(event)) })
+ipcMain.handle('desktop:workflow-destination', (event, clientX: unknown, clientY: unknown) => windowQueue.run(async () => {
   trustedIpc(event)
-  if (!validAssignmentId(workflowId)) throw new Error('invalid workflow id')
   const senderId = senderWindowId(event)
   const project = windowProject(senderId)
-  const existing = windowLayout.children.find((child) => child.kind === 'workflow' && child.workflowId === workflowId && child.projectId === project)
-  if (existing) { windows.get(existing.id)?.show(); windows.get(existing.id)?.focus(); return }
   const current = windows.get(senderId)!.getBounds()
-  const left = typeof x === 'number' && Number.isFinite(x) ? Math.round(x) : current.x + 48
-  const top = typeof y === 'number' && Number.isFinite(y) ? Math.round(y) : current.y + 48
-  await openChildWindow({ id: `workflow-${randomUUID()}`, kind: 'workflow', workflowId,
-    bounds: normalizeWindowBounds({ x: left, y: top, width: current.width, height: current.height }, displayWorkAreas()),
-    maximized: false, ...(project ? { projectId: project } : {}) })
+  if (clientX === undefined && clientY === undefined) return (await openWorkspaceWindow(project, current)).id
+  if (typeof clientX !== 'number' || typeof clientY !== 'number' || !Number.isFinite(clientX) || !Number.isFinite(clientY)) return
+  const origin = windows.get(senderId)!.getContentBounds()
+  const zoom = event.sender.getZoomFactor()
+  const x = origin.x + clientX * zoom
+  const y = origin.y + clientY * zoom
+  for (const id of stacking) {
+    const target = windows.get(id)
+    if (!target?.isVisible() || target.isMinimized()) continue
+    const bounds = target.getBounds()
+    if (x < bounds.x || y < bounds.y || x >= bounds.x + bounds.width || y >= bounds.y + bounds.height) continue
+    if (id === senderId || windowProject(id) !== project || windowContext(id).kind !== 'primary' ||
+      documents.get(id)?.origin !== documents.get(senderId)?.origin) return
+    return id
+  }
+  return (await openWorkspaceWindow(project, { ...current, x: Math.round(x) - 48, y: Math.round(y) - 48 })).id
 }))
+ipcMain.handle('desktop:focus-workspace', (event, id: unknown) => {
+  trustedIpc(event)
+  const source = senderWindowId(event)
+  if (typeof id !== 'string' || windowProject(source) !== windowProject(id) ||
+    documents.get(source)?.origin !== documents.get(id)?.origin) return false
+  const target = windows.get(id)
+  if (!target || target.isDestroyed() || target.webContents.isCrashed()) return false
+  target.show()
+  target.focus()
+  return true
+})
 ipcMain.handle('desktop:open-panel-window', (event, panelId: unknown, returnPlacement: unknown) => windowQueue.run(async () => {
   trustedIpc(event)
   if (!validAssignmentId(panelId) || (returnPlacement !== 'dock' && returnPlacement !== 'rail' && returnPlacement !== 'bottom')) throw new Error('invalid panel window request')
   const senderId = senderWindowId(event)
   const project = windowProject(senderId)
-  const existing = windowLayout.children.find((child) => child.kind === 'panel' && child.panelId === panelId && child.projectId === project)
+  const existing = windowLayout.children.find((child) => child.kind === 'panel' && child.panelId === panelId &&
+    child.projectId === project && (child.workspaceId ?? 'primary') === senderId)
   if (existing) { windows.get(existing.id)?.show(); windows.get(existing.id)?.focus(); return }
   const current = windows.get(senderId)!.getBounds()
-  await openChildWindow({ id: `panel-${randomUUID()}`, kind: 'panel', panelId, returnPlacement: returnPlacement as DesktopPanelPlacement,
+  await openChildWindow({ id: `panel-${randomUUID()}`, kind: 'panel', panelId, workspaceId: senderId, returnPlacement: returnPlacement as DesktopPanelPlacement,
     bounds: normalizeWindowBounds({ x: current.x + 64, y: current.y + 64, width: Math.min(900, current.width), height: Math.min(700, current.height) }, displayWorkAreas()),
     maximized: false, ...(project ? { projectId: project } : {}) })
 }))
@@ -729,11 +767,11 @@ app.on('second-instance', (_event, argv, _directory, additionalData) => {
   if (incoming !== services) { dialog.showErrorBox('Hosted services do not match', `The running Desktop uses ${services} services. Close it before launching with different services.`); return }
   const link = deepLinkFromArgv(argv)
   if (link) { void routeDeepLink(link); return }
-  const primary = windows.get('primary')
+  const primary = firstWindow()
   if (primary) { primary.show(); primary.focus() }
 })
 app.on('open-url', (event, url) => { event.preventDefault(); const link = parseDeepLink(url); if (link) void routeDeepLink(link) })
-app.on('activate', () => { const primary = windows.get('primary'); if (primary) { primary.show(); primary.focus() } })
+app.on('activate', () => { const primary = firstWindow(); if (primary) { primary.show(); primary.focus() } })
 if (primaryInstance) app.whenReady().then(async () => {
   lifecycleDiagnostic('startup-ready')
   lifecycleLease = await acquireLifecycleLease(dataDirectory)
@@ -750,8 +788,10 @@ if (primaryInstance) app.whenReady().then(async () => {
   tray.setToolTip(desktopTitle(services))
   const navigation: Electron.MenuItemConstructorOptions[] = [
     { id: 'desktop-projects', label: 'Projects', click: () => {
-      const primary = windows.get('primary')
-      if (primary) { void primary.loadURL(home.url).catch(logFailure); primary.show(); primary.focus() }
+      const primary = windowLayout.workspaces.find((workspace) => !workspace.projectId)
+      const projects = primary && windows.get(primary.id)
+      if (projects) { projects.show(); projects.focus() }
+      else void windowQueue.run(() => openWorkspaceWindow(undefined, firstWindow()?.getBounds() ?? { x: 80, y: 80, width: 1280, height: 800 })).catch(logFailure)
     } },
     { label: 'Keep running when the window closes', type: 'checkbox', checked: keepRunning, click: (item) => { keepRunning = item.checked } },
     { label: 'About Dinkster Desktop', click: () => { void showAbout(services) } },
@@ -762,7 +802,7 @@ if (primaryInstance) app.whenReady().then(async () => {
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: desktopTitle(services), submenu: navigation }, { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' },
   ]))
-  tray.on('double-click', () => { const primary = windows.get('primary'); if (primary) { primary.show(); primary.focus() } })
+  tray.on('double-click', () => { const primary = firstWindow(); if (primary) { primary.show(); primary.focus() } })
 }).catch((error: unknown) => {
   lifecycleDiagnostic('startup-failed')
   logFailure(error)

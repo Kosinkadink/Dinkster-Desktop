@@ -67,24 +67,28 @@ export async function assetLocations(backendUrl: string, input: unknown, project
   const body = await response.json() as {
     vault?: unknown
     locations?: { storage?: unknown; path?: unknown; mount?: unknown; virtualPath?: unknown }[]
-    activeMounts?: { id?: unknown; path?: unknown }[]
   }
+  // Exact lookup omits the mount table; authorize roots against the live grants.
+  url.searchParams.delete('digest')
+  const grants = await fetch(url, { redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(10_000) })
+  if (!grants.ok) throw new Error(`Local asset verification failed (HTTP ${grants.status})`)
+  const { activeMounts } = await grants.json() as { activeMounts?: { id?: unknown; path?: unknown }[] }
   if (distribution) {
     if (typeof body.vault === 'string') body.vault = wslWindowsPath(distribution, body.vault)
     if (Array.isArray(body.locations)) for (const location of body.locations) {
       if (typeof location?.path === 'string') location.path = wslWindowsPath(distribution, location.path)
     }
-    if (Array.isArray(body.activeMounts)) for (const mount of body.activeMounts) {
+    if (Array.isArray(activeMounts)) for (const mount of activeMounts) {
       if (typeof mount?.path === 'string') mount.path = wslWindowsPath(distribution, mount.path)
     }
   }
-  if (typeof body.vault !== 'string' || !isAbsolute(body.vault) || !Array.isArray(body.locations) || !Array.isArray(body.activeMounts)) {
+  if (typeof body.vault !== 'string' || !isAbsolute(body.vault) || !Array.isArray(body.locations) || !Array.isArray(activeMounts)) {
     throw new Error('This backend cannot authorize exact local asset reveal')
   }
   const locations = body.locations.map((location) => {
     const root = location?.storage === 'vault' ? body.vault
       : location?.storage === 'mount' && typeof location.mount === 'string'
-        ? body.activeMounts!.find((mount) => mount?.id === location.mount)?.path : undefined
+        ? activeMounts.find((mount) => mount?.id === location.mount)?.path : undefined
     if (typeof root !== 'string' || !isAbsolute(root) || typeof location?.path !== 'string' || !isAbsolute(location.path)) {
       throw new Error('The backend did not return an active local asset grant')
     }

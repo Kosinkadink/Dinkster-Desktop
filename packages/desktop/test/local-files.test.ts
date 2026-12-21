@@ -121,10 +121,18 @@ describe('local file authority', () => {
       vault, locations: [{ storage: 'mount', mount: 'imports', virtualPath: 'mounts/imports/named upload.png', path: file }],
       activeMounts: [{ id: 'imports', path: active }], mounts: [{ id: 'imports', path: pending }],
     }
-    let request: URL | undefined
     const server = createServer((incoming, response) => {
-      request = new URL(incoming.url!, 'http://localhost')
-      response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body))
+      const request = new URL(incoming.url!, 'http://localhost')
+      if (request.pathname !== '/api/mounts/locations' || request.searchParams.get('scope') !== asset.scope
+        || request.searchParams.get('project') !== asset.project
+        || (request.searchParams.has('digest') && request.searchParams.get('digest') !== asset.digest)) {
+        response.writeHead(403).end()
+        return
+      }
+      const { activeMounts, mounts, ...exact } = body as Record<string, unknown>
+      response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(
+        request.searchParams.has('digest') ? exact : { activeMounts, mounts },
+      ))
     })
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
     const address = server.address()
@@ -132,8 +140,6 @@ describe('local file authority', () => {
     const url = `http://127.0.0.1:${address.port}`
     try {
       expect(await assetLocations(url, asset, 'work')).toEqual([{ path: file, root: active }])
-      expect(request!.pathname).toBe('/api/mounts/locations')
-      expect(Object.fromEntries(request!.searchParams)).toEqual(asset)
       for (const invalid of [file, { ...asset, path: file }, { ...asset, project: 'other' }, { ...asset, scope: 'remote' }, { ...asset, digest: 'blake3:abc' }]) {
         await expect(assetLocations(url, invalid, 'work')).rejects.toThrow('identity')
       }

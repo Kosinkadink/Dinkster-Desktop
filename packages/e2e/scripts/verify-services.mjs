@@ -128,7 +128,7 @@ async function retainRuntimeLogs(directory, destination) {
   }
 }
 
-async function launch(selection) {
+async function launch(selection, installedRoot) {
   const number = ++launchNumber
   progress(`launch ${number} requested`, selection)
   app = await electron.launch({
@@ -167,11 +167,21 @@ async function launch(selection) {
     'data-desktop-chrome',
     '',
   )
-  const status = await fetch(`${homeUrl}/supervisor/status`).then((response) =>
-    response.json(),
-  )
-  assert.equal(status.role, 'home')
-  assert.equal(status.state, 'stopped')
+  let status
+  // A restored editor document can reopen its installation during startup.
+  await expect
+    .poll(
+      async () => {
+        status = await page.request
+          .get(`${homeUrl}/supervisor/status`)
+          .then((response) => response.json())
+        assert.equal(status.role, 'home')
+        return status.state
+      },
+      { timeout: 120_000 },
+    )
+    .toMatch(installedRoot ? /^(stopped|ready)$/ : /^stopped$/)
+  if (status.state === 'ready') assert.equal(status.open.root, installedRoot)
   progress(`launch ${number} shared Home reached`, selection)
   return page
 }
@@ -684,7 +694,7 @@ try {
       receipt.installations.push({ channel, engine: installed.engine })
       for (const selection of ['production', 'qa', 'production']) {
         progress('launching Desktop', channel, selection)
-        const engine = await launch(selection)
+        const engine = await launch(selection, project.root)
         progress('opening engine', channel, selection)
         const opened = await engine.request.post(
           `${homeUrl}/supervisor/engine`,

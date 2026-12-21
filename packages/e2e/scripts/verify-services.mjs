@@ -680,7 +680,7 @@ try {
             '--engine-release',
             candidate.engineRelease,
             '--base-id',
-            selected.channel.bases[variant].id,
+            selected.channel.base[variant].id,
             '--mirror',
             'https://releases.dinkster.org',
             '--yes',
@@ -841,6 +841,26 @@ try {
         root: project.root,
         engine: installed.engine,
       })
+      const installation = receipt.installations.at(-1)
+      const number = (
+        await readFile(join(project.root, 'current'), 'utf8')
+      ).trim()
+      const generation = join(project.root, 'builds', number)
+      installation.generation = JSON.parse(
+        await readFile(join(generation, 'build.json'), 'utf8'),
+      )
+      installation.sourceLock = JSON.parse(
+        await readFile(join(generation, 'dinkster.lock'), 'utf8'),
+      )
+      installation.packLocks = {}
+      for (const { pack } of installation.sourceLock.packs) {
+        installation.packLocks[pack] = JSON.parse(
+          await readFile(
+            join(generation, 'packs', pack, 'pack-lock.json'),
+            'utf8',
+          ),
+        )
+      }
       for (const selection of ['production', 'qa', 'production']) {
         progress('launching Desktop', channel, selection)
         const engine = await launch(selection, project.root)

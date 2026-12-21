@@ -365,7 +365,7 @@ try {
     // Home revalidates the complete plan before returning a job.
     timeout: 120_000,
   })
-  assert.equal(started.status(), 202)
+  assert.equal(started.status(), 202, await started.text())
   const job = await started.json()
   await expect
     .poll(

@@ -754,6 +754,22 @@ with fetched_git_source(sys.argv[1]) as (checkout, provenance):
   await app.evaluate(({ shell }) => {
     globalThis.originalRevealExternal = shell.openExternal
     globalThis.originalRevealSelected = shell.showItemInFolder
+    globalThis.originalRevealFetch = globalThis.fetch
+    globalThis.revealLocationResponses = []
+    globalThis.fetch = async (...args) => {
+      const response = await globalThis.originalRevealFetch(...args)
+      if (new URL(String(args[0])).pathname === '/api/mounts/locations') {
+        globalThis.revealLocationResponses.push({
+          url: String(args[0]),
+          status: response.status,
+          body: await response
+            .clone()
+            .text()
+            .catch((error) => `Capture failed: ${error}`),
+        })
+      }
+      return response
+    }
     globalThis.revealFolders = []
     globalThis.revealFiles = []
     shell.openExternal = async (url) => {
@@ -786,14 +802,23 @@ with fetched_git_source(sys.argv[1]) as (checkout, provenance):
     )
     receipt.nativeFiles.reveal = { result, ...effects }
   } finally {
-    await app.evaluate(({ shell }) => {
+    const locations = await app.evaluate(({ shell }) => {
+      const responses = globalThis.revealLocationResponses
       shell.openExternal = globalThis.originalRevealExternal
       shell.showItemInFolder = globalThis.originalRevealSelected
+      globalThis.fetch = globalThis.originalRevealFetch
       delete globalThis.originalRevealExternal
       delete globalThis.originalRevealSelected
+      delete globalThis.originalRevealFetch
+      delete globalThis.revealLocationResponses
       delete globalThis.revealFolders
       delete globalThis.revealFiles
+      return responses
     })
+    await writeFile(
+      join(root, 'reveal-locations.json'),
+      JSON.stringify(locations, null, 2),
+    )
   }
   const originalExecution = await page.request
     .get(`${homeUrl}/supervisor/status?project=default`)

@@ -160,6 +160,18 @@ async function launch(selection, installedRoot) {
     selection,
   )
   const page = await app.firstWindow({ timeout: 180_000 })
+  page.on('pageerror', (error) =>
+    appendFileSync(
+      join(root, 'renderer-errors.log'),
+      `Launch ${number}: ${error.stack ?? error}\n`,
+    ),
+  )
+  page.on('requestfailed', (request) =>
+    appendFileSync(
+      join(root, 'renderer-errors.log'),
+      `Launch ${number}: ${request.url()} ${request.failure()?.errorText}\n`,
+    ),
+  )
   await expect(page).toHaveURL(
     new RegExp(`^${homeUrl.replaceAll('.', '\\.')}[/?]`),
   )
@@ -948,6 +960,39 @@ try {
   await writeFile(join(root, 'services.json'), JSON.stringify(receipt, null, 2))
   console.log(JSON.stringify(receipt))
 } catch (error) {
+  receipt.failureWindows = []
+  for (const [index, page] of (app?.windows() ?? []).entries()) {
+    const snapshot = { launch: launchNumber, index, url: page.url() }
+    const file = join(root, `failure-window-${index}`)
+    try {
+      await page.screenshot({ path: `${file}.png`, timeout: 10_000 })
+      snapshot.dom = await page.content()
+      snapshot.qaBadges = await page
+        .getByText('QA services', { exact: true })
+        .evaluateAll((badges) =>
+          badges.map((badge) => {
+            const ancestors = []
+            for (let node = badge; node; node = node.parentElement) {
+              const style = getComputedStyle(node)
+              const rect = node.getBoundingClientRect()
+              ancestors.push({
+                tag: node.tagName,
+                className: node.className,
+                display: style.display,
+                visibility: style.visibility,
+                width: rect.width,
+                height: rect.height,
+              })
+            }
+            return ancestors
+          }),
+        )
+    } catch (captureError) {
+      snapshot.captureError = String(captureError)
+    }
+    await writeFile(`${file}.json`, JSON.stringify(snapshot, null, 2))
+    receipt.failureWindows.push(snapshot)
+  }
   await writeFile(
     join(root, 'services.json'),
     JSON.stringify({ ...receipt, failure: String(error) }, null, 2),

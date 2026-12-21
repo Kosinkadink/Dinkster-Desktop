@@ -316,9 +316,10 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
       values.push(getComputedStyle(parent).webkitAppRegion)
     return values
   })
-  assert.equal(
+  assert.notEqual(
     regions.find((region) => region === 'drag' || region === 'no-drag'),
-    'no-drag',
+    'drag',
+    'The menu must be clickable, whether outside drag regions or inside no-drag',
   )
   const before = await state()
   if (process.platform === 'darwin') {

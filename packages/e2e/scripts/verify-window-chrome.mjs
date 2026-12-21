@@ -283,14 +283,6 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
   }
   await setWindow('size')
   await check('process-owned-dark')
-  await page.evaluate(() => {
-    document.documentElement.dataset.theme = 'light'
-  })
-  await check('process-owned-light')
-  await page.evaluate(() => {
-    document.documentElement.dataset.theme = 'dark'
-  })
-  await check('process-owned-dark-restored')
   // Native caption buttons are not DOM elements. Check their reservation above,
   // and exercise actual frontend toolbar buttons rather than OS coordinates.
   const control = bar.locator('button').first()

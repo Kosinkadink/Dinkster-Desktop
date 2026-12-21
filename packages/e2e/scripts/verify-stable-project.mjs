@@ -743,13 +743,14 @@ with fetched_git_source(sys.argv[1]) as (checkout, provenance):
       headers: { 'content-type': 'application/octet-stream' },
     },
   )
-  assert.equal(imported.status(), 201, await imported.text())
-  assert.equal(
-    (await imported.json()).asset.digest,
-    resolved.value.asset.digest,
-  )
-  const revealPath = join(dropFolder, 'reveal.txt')
+  assert.equal(imported.status(), 200, await imported.text())
+  const existingAsset = (await imported.json()).asset
+  assert.equal(existingAsset.digest, resolved.value.asset.digest)
+  assert.equal(existingAsset.name, 'capture.txt')
+  assert.equal(existingAsset.virtualPath, 'mounts/native-drop/capture.txt')
+  const revealPath = dropPath
   assert.equal(await readFile(revealPath, 'utf8'), dropContent)
+  assert.equal((await readdir(dropFolder)).includes('reveal.txt'), false)
   await app.evaluate(({ shell }) => {
     globalThis.originalRevealExternal = shell.openExternal
     globalThis.originalRevealSelected = shell.showItemInFolder
@@ -768,7 +769,7 @@ with fetched_git_source(sys.argv[1]) as (checkout, provenance):
         window.dinksterDesktop.revealFile(
           url,
           { digest, scope: 'local', project: 'default' },
-          { storage: 'mount', virtualPath: 'mounts/native-drop/reveal.txt' },
+          { storage: 'mount', virtualPath: 'mounts/native-drop/capture.txt' },
         ),
       { url: backendUrl, digest: resolved.value.asset.digest },
     )

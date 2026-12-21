@@ -595,9 +595,10 @@ try {
     assert.equal(receipt.wsl.result, 'pass')
   }
   if (!sourceOnly && !wsl) {
+    let installedRoot
     for (const channel of ['stable', 'nightly']) {
       progress('setup started', channel)
-      const home = await launch('production')
+      const home = await launch('production', installedRoot)
       const project = {
         channel,
         root: join(root, channel),
@@ -621,6 +622,45 @@ try {
       )
       assert.equal(planResponse.status(), 200)
       const { plan } = await planResponse.json()
+      if (
+        process.platform === 'win32' &&
+        plan.refusal?.code === 'hardware-unavailable'
+      ) {
+        const probe = {
+          channel,
+          observation: 'Read-only inventory reproduction after planner refusal',
+        }
+        try {
+          Object.assign(
+            probe,
+            await promisify(execFile)(
+              process.env.SystemRoot
+                ? join(
+                    process.env.SystemRoot,
+                    'System32/WindowsPowerShell/v1.0/powershell.exe',
+                  )
+                : 'powershell.exe',
+              [
+                '-NoProfile',
+                '-NonInteractive',
+                '-Command',
+                'Get-CimInstance Win32_VideoController | Select-Object PNPDeviceID,Name | ConvertTo-Json -Compress',
+              ],
+              { env, timeout: 5000, maxBuffer: 4 * 1024 * 1024 },
+            ),
+          )
+        } catch (error) {
+          Object.assign(probe, {
+            error: error.message,
+            code: error.code,
+            signal: error.signal,
+            killed: error.killed,
+            stdout: error.stdout,
+            stderr: error.stderr,
+          })
+        }
+        receipt.hardwareProbe = probe
+      }
       assert.equal(plan.refusal, null)
       const started = await home.request.post(`${homeUrl}/supervisor/setup`, {
         data: { planId: plan.id },
@@ -691,6 +731,7 @@ try {
       assert.equal(installed.status, 'clean')
       assert.equal(typeof installed.engine?.version, 'string')
       assert.match(installed.engine.release, /^sha256:[a-f0-9]{64}$/)
+      installedRoot = project.root
       receipt.installations.push({ channel, engine: installed.engine })
       for (const selection of ['production', 'qa', 'production']) {
         progress('launching Desktop', channel, selection)

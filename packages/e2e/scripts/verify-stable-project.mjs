@@ -390,6 +390,8 @@ try {
   receipt.plan = plan
   const started = await page.request.post(`${homeUrl}/supervisor/setup`, {
     data: { planId: plan.id },
+    // Home revalidates the complete plan before returning a job.
+    timeout: 120_000,
   })
   assert.equal(started.status(), 202)
   const job = await started.json()
@@ -527,10 +529,12 @@ with fetched_git_source(sys.argv[1]) as (checkout, provenance):
     )
     .toBe('ready')
   assert.equal(typeof receipt.ready.installationFrontend, 'string')
+  const editorUrl = new URL(receipt.ready.installationFrontend)
+  editorUrl.searchParams.set('dinksterProject', 'default')
   await page.evaluate((url) => {
     location.href = url
-  }, receipt.ready.installationFrontend)
-  await expect(page).toHaveURL(new URL(receipt.ready.installationFrontend).href)
+  }, editorUrl.href)
+  await expect(page).toHaveURL(editorUrl.href)
   await expect(page.getByTestId('graph-canvas')).toBeVisible({
     timeout: 180_000,
   })

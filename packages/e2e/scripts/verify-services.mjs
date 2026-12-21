@@ -614,6 +614,8 @@ try {
       assert.equal(plan.refusal, null)
       const started = await home.request.post(`${homeUrl}/supervisor/setup`, {
         data: { planId: plan.id },
+        // Home revalidates the complete plan before returning a job.
+        timeout: 120_000,
       })
       assert.equal(started.status(), 202)
       const job = await started.json()
@@ -708,10 +710,12 @@ try {
           )
           .toBe('ready')
         assert.equal(typeof installationFrontend, 'string')
+        const editorUrl = new URL(installationFrontend)
+        editorUrl.searchParams.set('dinksterProject', 'default')
         await engine.evaluate((url) => {
           location.href = url
-        }, installationFrontend)
-        await expect(engine).toHaveURL(new URL(installationFrontend).href)
+        }, editorUrl.href)
+        await expect(engine).toHaveURL(editorUrl.href)
         progress('engine opened; checking canvas', channel, selection)
         await expect(engine.getByTestId('graph-canvas')).toBeVisible({
           timeout: 120_000,

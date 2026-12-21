@@ -2,6 +2,19 @@ name: Desktop launch services acceptance
 
 on:
   workflow_call:
+    inputs:
+      acceptance_candidate:
+        type: string
+        default: ''
+      channel_switch:
+        type: boolean
+        default: false
+      native_only:
+        type: boolean
+        default: false
+      acceptance_label:
+        type: string
+        default: services
 
 permissions:
   contents: read
@@ -9,23 +22,17 @@ permissions:
 jobs:
   services:
     if: ${{ !github.event.pull_request.draft }}
-    name: Packaged launch services - ${{ matrix.os }} - ${{ matrix.host }}
+    name: Packaged ${{ inputs.acceptance_label == 'services' && 'launch services' || inputs.acceptance_label }} - ${{ matrix.os }} - ${{ matrix.host }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            host: native
-          - os: macos-latest
-            host: native
-          - os: windows-latest
-            host: native
-          - os: windows-2025
-            host: wsl2
+        include: ${{ fromJSON(inputs.native_only && '[{"os":"ubuntu-latest","host":"native"},{"os":"macos-latest","host":"native"},{"os":"windows-latest","host":"native"}]' || '[{"os":"ubuntu-latest","host":"native"},{"os":"macos-latest","host":"native"},{"os":"windows-latest","host":"native"},{"os":"windows-2025","host":"wsl2"}]') }}
     env:
       DINKSTER_SERVICES_HOST: ${{ matrix.host }}
+      DINKSTER_ACCEPTANCE_CANDIDATE: ${{ matrix.host == 'native' && inputs.acceptance_candidate || '' }}
+      DINKSTER_ACCEPTANCE_SWITCH: ${{ matrix.host == 'native' && inputs.channel_switch && '1' || '0' }}
       CUDA_VISIBLE_DEVICES: ''
       DINKSTER_ACCELERATOR: cpu
     steps:
@@ -104,7 +111,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: desktop-services-${{ matrix.os }}-${{ matrix.host }}
+          name: desktop-${{ inputs.acceptance_label }}-${{ matrix.os }}-${{ matrix.host }}
           path: |
             ${{ runner.temp }}/desktop-services-proof/*.png
             ${{ runner.temp }}/desktop-services-proof/*.json

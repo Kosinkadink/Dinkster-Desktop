@@ -16,10 +16,14 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { _electron as electron, chromium, expect } from '@playwright/test'
+import { readCandidate, readSignedRelease } from './acceptance-candidate.mjs'
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
 const sourceOnly = process.env.DINKSTER_SERVICES_SOURCE_ONLY === '1'
 const wsl = process.env.DINKSTER_SERVICES_HOST === 'wsl2'
+const candidate = readCandidate(process.env.DINKSTER_ACCEPTANCE_CANDIDATE)
+const channelSwitch = process.env.DINKSTER_ACCEPTANCE_SWITCH === '1'
+if (channelSwitch) assert.equal(candidate?.channel, 'nightly')
 if (wsl) assert.equal(process.platform, 'win32')
 if (!sourceOnly)
   assert.equal(
@@ -94,6 +98,10 @@ const receipt = {
   sourceOnly,
   platform: process.platform,
   host: wsl ? 'wsl2' : 'native',
+  candidate,
+  channels:
+    candidate && !channelSwitch ? [candidate.channel] : ['stable', 'nightly'],
+  channelSwitch: channelSwitch ? { result: 'not started' } : undefined,
   launches: [],
   installations: [],
   engines: [],
@@ -608,120 +616,200 @@ try {
   }
   if (!sourceOnly && !wsl) {
     let installedRoot
-    for (const channel of ['stable', 'nightly']) {
+    const { acquireEnvironmentTools } = await import(
+      '../../desktop/dist/environment-tools.js'
+    )
+    const pin = JSON.parse(
+      await readFile(
+        join(repository, 'packages/desktop/src/environment-tools-release.json'),
+        'utf8',
+      ),
+    )
+    const tools = await acquireEnvironmentTools({
+      manifest: `https://releases.dinkster.org/tools/${pin.label}/tools-manifest.json`,
+      sha256: pin.manifest.sha256,
+      release: `https://releases.dinkster.org/tools/${pin.label}`,
+      cacheRoot: join(root, 'foreign-tools'),
+    })
+    for (const channel of receipt.channels) {
+      if (channelSwitch)
+        receipt.channelSwitch = {
+          from: 'stable',
+          to: candidate.channel,
+          result:
+            channel === 'stable' ? 'before transition' : 'transition started',
+        }
+      let selected
+      if (candidate && channel === candidate.channel) {
+        selected = await readSignedRelease(tools.python, channel, candidate)
+        receipt.candidateRelease = {
+          channel: selected.channel,
+          engine: selected.manifest,
+          tools: selected.toolsManifest,
+        }
+      }
       progress('setup started', channel)
-      const home = await launch('production', installedRoot)
+      const switching = channelSwitch && channel === candidate.channel
       const project = {
         channel,
-        root: join(root, channel),
+        root: switching ? installedRoot : join(root, channel),
       }
       runtimeRoots.set(channel, join(project.root, 'runtime'))
-      const request = {
-        root: project.root,
-        operation: 'setup',
-        channel,
-        mirrors: ['https://releases.dinkster.org'],
-        variant: { win32: 'win-cpu', linux: 'linux-cpu', darwin: 'mac-arm64' }[
-          process.platform
-        ],
-      }
-      const planResponse = await home.request.get(
-        `${homeUrl}/supervisor/setup`,
-        {
-          params: { root: project.root, channel, variant: request.variant },
-          timeout: 120_000,
-        },
-      )
-      assert.equal(planResponse.status(), 200)
-      const { plan } = await planResponse.json()
-      if (
-        process.platform === 'win32' &&
-        plan.refusal?.code === 'hardware-unavailable'
-      ) {
-        const probe = {
-          channel,
-          observation: 'Read-only inventory reproduction after planner refusal',
-        }
-        try {
-          Object.assign(
-            probe,
-            await promisify(execFile)(
-              process.env.SystemRoot
-                ? join(
-                    process.env.SystemRoot,
-                    'System32/WindowsPowerShell/v1.0/powershell.exe',
-                  )
-                : 'powershell.exe',
-              [
-                '-NoProfile',
-                '-NonInteractive',
-                '-Command',
-                'Get-CimInstance Win32_VideoController | Select-Object PNPDeviceID,Name | ConvertTo-Json -Compress',
-              ],
-              { env, timeout: 5000, maxBuffer: 4 * 1024 * 1024 },
-            ),
-          )
-        } catch (error) {
-          Object.assign(probe, {
-            error: error.message,
-            code: error.code,
-            signal: error.signal,
-            killed: error.killed,
+      if (switching) {
+        assert.equal(project.root, receipt.installations[0].root)
+        const previous = (
+          await readFile(join(project.root, 'current'), 'utf8')
+        ).trim()
+        const variant = {
+          win32: 'win-cpu',
+          linux: 'linux-cpu',
+          darwin: 'mac-arm64',
+        }[process.platform]
+        // Exercise the shipped channel update in the existing installation.
+        const updated = await promisify(execFile)(
+          tools.python,
+          [
+            '-I',
+            '-m',
+            'dinkster_supervisor.environment',
+            '--root',
+            project.root,
+            'update',
+            '--channel',
+            channel,
+            '--engine-release',
+            candidate.engineRelease,
+            '--base-id',
+            selected.channel.bases[variant].id,
+            '--mirror',
+            'https://releases.dinkster.org',
+            '--yes',
+            '--json',
+          ],
+          { env, timeout: 30 * 60_000, maxBuffer: 4 * 1024 * 1024 },
+        ).catch((error) => {
+          receipt.channelSwitch.updateFailure = {
             stdout: error.stdout,
             stderr: error.stderr,
-          })
-        }
-        receipt.hardwareProbe = probe
-      }
-      assert.equal(plan.refusal, null)
-      const started = await home.request.post(`${homeUrl}/supervisor/setup`, {
-        data: { planId: plan.id },
-        // Home revalidates the complete plan before returning a job.
-        timeout: 120_000,
-      })
-      assert.equal(started.status(), 202)
-      const job = await started.json()
-      await expect
-        .poll(
-          async () => {
-            const response = await home.request.get(
-              `${homeUrl}/supervisor/setup/${job.id}`,
-            )
-            assert.equal(response.status(), 200)
-            const current = await response.json()
-            assert.notEqual(
-              current.state,
-              'failed',
-              JSON.stringify(current.error),
-            )
-            return current.state
-          },
-          { timeout: 30 * 60_000 },
+          }
+          throw error
+        })
+        await writeFile(
+          join(root, 'channel-switch-output.log'),
+          updated.stdout + updated.stderr,
         )
-        .toBe('completed')
-      progress('setup applied; closing Desktop', channel)
-      await quit()
+        const result = JSON.parse(updated.stdout)
+        assert.equal(result.status, 'applied')
+        const current = (
+          await readFile(join(project.root, 'current'), 'utf8')
+        ).trim()
+        assert.notEqual(current, previous)
+        const settings = JSON.parse(
+          await readFile(join(project.root, 'environment.json'), 'utf8'),
+        )
+        assert.equal(settings.channel, candidate.channel)
+        receipt.channelSwitch = {
+          ...receipt.channelSwitch,
+          root: project.root,
+          previous,
+          current,
+        }
+      } else {
+        const home = await launch('production', installedRoot)
+        const request = {
+          root: project.root,
+          operation: 'setup',
+          channel,
+          mirrors: ['https://releases.dinkster.org'],
+          variant: {
+            win32: 'win-cpu',
+            linux: 'linux-cpu',
+            darwin: 'mac-arm64',
+          }[process.platform],
+        }
+        const planResponse = await home.request.get(
+          `${homeUrl}/supervisor/setup`,
+          {
+            params: { root: project.root, channel, variant: request.variant },
+            timeout: 120_000,
+          },
+        )
+        assert.equal(planResponse.status(), 200)
+        const { plan } = await planResponse.json()
+        if (
+          process.platform === 'win32' &&
+          plan.refusal?.code === 'hardware-unavailable'
+        ) {
+          const probe = {
+            channel,
+            observation:
+              'Read-only inventory reproduction after planner refusal',
+          }
+          try {
+            Object.assign(
+              probe,
+              await promisify(execFile)(
+                process.env.SystemRoot
+                  ? join(
+                      process.env.SystemRoot,
+                      'System32/WindowsPowerShell/v1.0/powershell.exe',
+                    )
+                  : 'powershell.exe',
+                [
+                  '-NoProfile',
+                  '-NonInteractive',
+                  '-Command',
+                  'Get-CimInstance Win32_VideoController | Select-Object PNPDeviceID,Name | ConvertTo-Json -Compress',
+                ],
+                { env, timeout: 5000, maxBuffer: 4 * 1024 * 1024 },
+              ),
+            )
+          } catch (error) {
+            Object.assign(probe, {
+              error: error.message,
+              code: error.code,
+              signal: error.signal,
+              killed: error.killed,
+              stdout: error.stdout,
+              stderr: error.stderr,
+            })
+          }
+          receipt.hardwareProbe = probe
+        }
+        assert.equal(plan.refusal, null)
+        if (candidate && channel === candidate.channel)
+          assert.equal(plan.engineRelease, candidate.engineRelease)
+        const started = await home.request.post(`${homeUrl}/supervisor/setup`, {
+          data: { planId: plan.id },
+          // Home revalidates the complete plan before returning a job.
+          timeout: 120_000,
+        })
+        assert.equal(started.status(), 202)
+        const job = await started.json()
+        await expect
+          .poll(
+            async () => {
+              const response = await home.request.get(
+                `${homeUrl}/supervisor/setup/${job.id}`,
+              )
+              assert.equal(response.status(), 200)
+              const current = await response.json()
+              assert.notEqual(
+                current.state,
+                'failed',
+                JSON.stringify(current.error),
+              )
+              return current.state
+            },
+            { timeout: 30 * 60_000 },
+          )
+          .toBe('completed')
+        progress('setup applied; closing Desktop', channel)
+        await quit()
+      }
       progress('Desktop closed; reading baseline', channel)
       const baseline = await configuration(project.root)
       progress('baseline read', channel)
-      const { acquireEnvironmentTools } = await import(
-        '../../desktop/dist/environment-tools.js'
-      )
-      const pin = JSON.parse(
-        await readFile(
-          join(
-            repository,
-            'packages/desktop/src/environment-tools-release.json',
-          ),
-          'utf8',
-        ),
-      )
-      const tools = await acquireEnvironmentTools({
-        manifest: `https://releases.dinkster.org/tools/${pin.label}/tools-manifest.json`,
-        sha256: pin.manifest.sha256,
-        release: `https://releases.dinkster.org/tools/${pin.label}`,
-        cacheRoot: join(root, 'foreign-tools'),
-      })
       const result = await promisify(execFile)(
         tools.python,
         [
@@ -743,8 +831,16 @@ try {
       assert.equal(installed.status, 'clean')
       assert.equal(typeof installed.engine?.version, 'string')
       assert.match(installed.engine.release, /^sha256:[a-f0-9]{64}$/)
+      if (candidate && channel === candidate.channel) {
+        assert.equal(installed.engine.release, candidate.engineRelease)
+        await readSignedRelease(tools.python, channel, candidate)
+      }
       installedRoot = project.root
-      receipt.installations.push({ channel, engine: installed.engine })
+      receipt.installations.push({
+        channel,
+        root: project.root,
+        engine: installed.engine,
+      })
       for (const selection of ['production', 'qa', 'production']) {
         progress('launching Desktop', channel, selection)
         const engine = await launch(selection, project.root)
@@ -813,9 +909,15 @@ try {
         ).toHaveCount(0, {
           timeout: 120_000,
         })
-        const badge = engine.getByText('QA services', { exact: true })
+        const badge = engine.getByText('QA services', { exact: true }).or(
+          engine.getByRole('note', {
+            name: 'QA services',
+            exact: true,
+            includeHidden: true,
+          }),
+        )
         if (channel === 'nightly' && selection === 'qa') {
-          await expect(badge).toBeVisible()
+          await expect(badge.filter({ visible: true })).toBeVisible()
         } else if (selection === 'production') {
           await expect(badge).toHaveCount(0)
           await expect(
@@ -828,7 +930,7 @@ try {
           selection,
           reported: selection,
           announcedPacks: Object.keys(composition.packs).length,
-          qaServicesBadge: await badge.isVisible(),
+          qaServicesBadge: await badge.filter({ visible: true }).isVisible(),
         })
         progress('engine verified; closing Desktop', channel, selection)
         await quit()
@@ -846,6 +948,8 @@ try {
         await configuration(env.DINKSTER_DESKTOP_DATA)
         progress('transition verified', channel, selection)
       }
+      if (channelSwitch && channel === candidate.channel)
+        receipt.channelSwitch.result = 'passed'
     }
   }
   if (process.platform === 'win32' && !sourceOnly) {
@@ -960,6 +1064,9 @@ try {
   await writeFile(join(root, 'services.json'), JSON.stringify(receipt, null, 2))
   console.log(JSON.stringify(receipt))
 } catch (error) {
+  if (receipt.channelSwitch?.result === 'before transition')
+    receipt.channelSwitch.result = 'blocked before transition'
+  else if (receipt.channelSwitch) receipt.channelSwitch.result = 'failed'
   receipt.failureWindows = []
   for (const [index, page] of (app?.windows() ?? []).entries()) {
     const snapshot = { launch: launchNumber, index, url: page.url() }

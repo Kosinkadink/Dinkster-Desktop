@@ -9,12 +9,19 @@ import { pathToFileURL } from 'node:url'
 import { _electron as electron, expect } from '@playwright/test'
 import { acquireEnvironmentTools } from '../../desktop/dist/environment-tools.js'
 import toolsPin from '../../desktop/src/environment-tools-release.json' with { type: 'json' }
+import { readCandidate, readSignedRelease } from './acceptance-candidate.mjs'
 import { forwardMirror } from './forward-mirror.mjs'
 
 assert.equal(
   process.env.RUNNER_ENVIRONMENT,
   'github-hosted',
   'Fresh install proof requires a disposable hosted runner',
+)
+const candidate = readCandidate(process.env.DINKSTER_ACCEPTANCE_CANDIDATE)
+const channelName = candidate?.channel || 'stable'
+assert(
+  ['stable', 'nightly'].includes(channelName),
+  'Unsupported acceptance channel',
 )
 assert(process.env.DINKSTER_DESKTOP_EXECUTABLE)
 assert(process.env.DINKSTER_DESKTOP_VERIFY_ROOT)
@@ -40,57 +47,14 @@ assert.equal(
   'Leave an existing Home on port 3638 alone',
 )
 const publicRoot = 'https://releases.dinkster.org'
-const channelText = await fetch(`${publicRoot}/channels/stable.json`).then(
-  (response) => {
-    assert(response.ok)
-    return response.text()
-  },
-)
 const bootstrap = await acquireEnvironmentTools({
   manifest: `${publicRoot}/tools/${toolsPin.label}/tools-manifest.json`,
   sha256: toolsPin.manifest.sha256,
   release: `${publicRoot}/tools/${toolsPin.label}`,
   cacheRoot: join(root, 'bootstrap-tools'),
 })
-// Authentication belongs to the real tools, including in release acceptance.
-const channel = JSON.parse(
-  execFileSync(
-    bootstrap.python,
-    [
-      '-I',
-      '-c',
-      'import json,sys; from dinkster_supervisor.environment_channel_signatures import verify_channel; print(json.dumps(verify_channel(sys.stdin.buffer.read(), "stable")))',
-    ],
-    { input: channelText, encoding: 'utf8', timeout: 30_000 },
-  ),
-)
-assert(channel.tools, 'Stable must select current environment tools')
-const location = channel.engine.locations.find(
-  (location) => location.type === 'mirror',
-).path
-const bytes = Buffer.from(
-  await fetch(`${publicRoot}/${location}`).then((response) => {
-    assert(response.ok)
-    return response.arrayBuffer()
-  }),
-)
-assert.equal(
-  `sha256:${createHash('sha256').update(bytes).digest('hex')}`,
-  channel.engine.release,
-)
-const manifest = JSON.parse(bytes)
-const toolsBytes = Buffer.from(
-  await fetch(channel.tools.manifest).then((response) => {
-    assert(response.ok)
-    return response.arrayBuffer()
-  }),
-)
-assert.equal(
-  createHash('sha256').update(toolsBytes).digest('hex'),
-  channel.tools.sha256,
-)
-const toolsManifest = JSON.parse(toolsBytes)
-assert.equal(toolsManifest.commit, manifest.commit)
+const { channelText, channel, manifest, toolsBytes, toolsManifest } =
+  await readSignedRelease(bootstrap.python, channelName, candidate)
 const toolsOs = { win32: 'windows', linux: 'linux', darwin: 'macos' }[
   process.platform
 ]
@@ -153,7 +117,7 @@ const mirrorRequests = []
 const mirrorFailures = []
 const mirror = createServer(async (request, response) => {
   mirrorRequests.push(request.url)
-  if (request.url === '/channels/stable.json') {
+  if (request.url === `/channels/${channelName}.json`) {
     response.setHeader('Content-Type', 'application/json')
     response.end(mirrorChannel)
   } else if (request.url === '/tools-manifest.json') response.end(toolsBytes)
@@ -170,7 +134,15 @@ await new Promise((done) => mirror.listen(0, '127.0.0.1', done))
 const mirrorUrl = `http://127.0.0.1:${mirror.address().port}`
 let app
 let page
-const receipt = { channel, manifest, mirrorUrl, mirrorRequests, mirrorFailures }
+const receipt = {
+  candidate,
+  channelName,
+  channel,
+  manifest,
+  mirrorUrl,
+  mirrorRequests,
+  mirrorFailures,
+}
 async function quit() {
   await Promise.all([
     app.waitForEvent('close'),
@@ -309,12 +281,12 @@ try {
       envelope.signatures[0].keyId,
       `sha256:${'f'.repeat(64)}`,
     ),
-    wrongChannel: await fetch(`${publicRoot}/channels/nightly.json`).then(
-      (response) => {
-        assert(response.ok)
-        return response.text()
-      },
-    ),
+    wrongChannel: await fetch(
+      `${publicRoot}/channels/${channelName === 'stable' ? 'nightly' : 'stable'}.json`,
+    ).then((response) => {
+      assert(response.ok)
+      return response.text()
+    }),
   }
   receipt.channelRefusals = {}
   for (const [name, text] of Object.entries({
@@ -335,7 +307,7 @@ try {
           installation,
           'setup',
           '--channel',
-          'stable',
+          channelName,
           '--mirror',
           mirrorUrl,
           '--variant',
@@ -376,7 +348,7 @@ try {
   const planned = await page.request.get(`${homeUrl}/supervisor/setup`, {
     params: {
       root: installation,
-      channel: 'stable',
+      channel: channelName,
       variant: { win32: 'win-cpu', linux: 'linux-cpu', darwin: 'mac-arm64' }[
         process.platform
       ],

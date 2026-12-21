@@ -16,6 +16,7 @@ on:
       - 'packages/e2e/scripts/verify-services.mjs'
       - 'packages/e2e/scripts/verify-wsl-project.mjs'
       - 'packages/e2e/scripts/verify-stable-project.mjs'
+      - 'packages/e2e/scripts/acceptance-candidate.mjs'
       - 'packages/e2e/scripts/forward-mirror.mjs'
       - 'packages/e2e/scripts/verify-shell-update.mjs'
       - 'packages/e2e/scripts/advance-update-installer.ps1'
@@ -24,7 +25,16 @@ on:
       - 'package.json'
       - 'pnpm-workspace.yaml'
   workflow_dispatch:
+    inputs:
+      acceptance_candidate:
+        description: Pinned candidate JSON (defaults to scripts/acceptance-candidate.json when present)
+        type: string
+        default: ''
   workflow_call:
+    inputs:
+      acceptance_candidate:
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -46,12 +56,26 @@ jobs:
       updater: ${{ steps.paths.outputs.updater }}
       windows: ${{ steps.paths.outputs.windows }}
       services: ${{ steps.paths.outputs.services }}
+      candidate: ${{ steps.candidate.outputs.json }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Select the pinned acceptance candidate
+        id: candidate
+        env:
+          ACCEPTANCE_CANDIDATE: ${{ inputs.acceptance_candidate }}
+        run: |
+          node --input-type=module <<'JS'
+          import { appendFileSync, existsSync, readFileSync } from 'node:fs'
+          import { readCandidate } from './packages/e2e/scripts/acceptance-candidate.mjs'
+          const path = 'scripts/acceptance-candidate.json'
+          const text = process.env.ACCEPTANCE_CANDIDATE || (existsSync(path) ? readFileSync(path, 'utf8') : '')
+          const candidate = readCandidate(text)
+          appendFileSync(process.env.GITHUB_OUTPUT, `json=${candidate ? JSON.stringify(candidate) : ''}\n`)
+          JS
       - name: Select checks from changed paths
         id: paths
         env:
@@ -84,7 +108,7 @@ jobs:
                 smoke=true ;;
             esac
             case "$path" in
-              packages/e2e/scripts/verify-stable-project.mjs|packages/e2e/scripts/forward-mirror.mjs)
+              packages/e2e/scripts/verify-stable-project.mjs|packages/e2e/scripts/acceptance-candidate.mjs|packages/e2e/scripts/forward-mirror.mjs|scripts/acceptance-candidate.json)
                 stable=true ;;
             esac
             case "$path" in
@@ -92,7 +116,7 @@ jobs:
                 updater=true ;;
             esac
             case "$path" in
-              .github/workflows/verify-services.yml|packages/desktop/src/*|packages/e2e/scripts/verify-services.mjs|packages/e2e/scripts/verify-wsl-project.mjs|scripts/frontend-release.json)
+              .github/workflows/verify-services.yml|packages/desktop/src/*|packages/e2e/scripts/verify-services.mjs|packages/e2e/scripts/acceptance-candidate.mjs|packages/e2e/scripts/verify-wsl-project.mjs|scripts/frontend-release.json|scripts/acceptance-candidate.json)
                 if [ "$EVENT" = pull_request ]; then services=true; fi ;;
             esac
           done < "$RUNNER_TEMP/desktop-changed-paths"
@@ -260,12 +284,32 @@ jobs:
     needs: [changes, windows-package]
     if: needs.changes.outputs.services == 'true'
     uses: ./.github/workflows/verify-services.yml
+    with:
+      acceptance_candidate: ${{ needs.changes.outputs.candidate }}
+      channel_switch: ${{ needs.changes.outputs.candidate != '' && fromJSON(needs.changes.outputs.candidate).channel == 'nightly' }}
 
   stable-project:
     needs: [changes, windows-package]
     if: needs.changes.outputs.stable == 'true'
     uses: ./.github/workflows/verify-stable-project.yml
     with:
+      shared_installer: true
+
+  candidate-services:
+    needs: [changes, windows-package]
+    if: needs.changes.outputs.candidate != '' && (needs.changes.outputs.services == 'true' || github.event_name != 'pull_request')
+    uses: ./.github/workflows/verify-services.yml
+    with:
+      acceptance_candidate: ${{ needs.changes.outputs.candidate }}
+      acceptance_label: candidate-services
+      native_only: true
+
+  candidate-project:
+    needs: [changes, windows-package]
+    if: needs.changes.outputs.candidate != '' && (needs.changes.outputs.stable == 'true' || github.event_name != 'pull_request')
+    uses: ./.github/workflows/verify-stable-project.yml
+    with:
+      acceptance_candidate: ${{ needs.changes.outputs.candidate }}
       shared_installer: true
 
   updater:

@@ -124,6 +124,12 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
   await expect
     .poll(() => app.evaluate(() => typeof globalThis.releaseStartup))
     .toBe('function')
+  const startupNavigation = app.context().waitForEvent('request', {
+    predicate: (request) =>
+      request.isNavigationRequest() &&
+      new URL(request.url()).searchParams.get('dinksterProject') === 'default',
+    timeout: 30_000,
+  })
   await page.evaluate(() => {
     globalThis.startupWindowRequest =
       window.dinksterDesktop.openProjectWindow('default')
@@ -147,7 +153,21 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
     'Startup must not duplicate a workspace',
   )
   const startupWorkspace = app.windows().find((candidate) => candidate !== page)
-  await expect(startupWorkspace).toHaveURL(/dinksterProject=default/)
+  const requestedProject = new URL((await startupNavigation).url())
+  assert.equal(
+    requestedProject.searchParams.get('dinksterWindowKind'),
+    'primary',
+  )
+  assert.notEqual(
+    requestedProject.searchParams.get('dinksterWindow'),
+    'primary',
+  )
+  // This fresh Home has no installation. The frontend returns to Projects when
+  // it cannot mount the editor; a project URL is only a transient state.
+  await expect(startupWorkspace.getByRole('alert')).toContainText(
+    'Could not open Default.',
+  )
+  await expect(startupWorkspace).not.toHaveURL(/dinksterProject=/)
   await app.evaluate(
     ({ BrowserWindow }, url) =>
       BrowserWindow.getAllWindows()
@@ -285,7 +305,10 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
   await check('process-owned-dark')
   // Native caption buttons are not DOM elements. Check their reservation above,
   // and exercise actual frontend toolbar buttons rather than OS coordinates.
-  const control = bar.locator('button').first()
+  const control = page.getByRole('button', {
+    name: 'Dinkster menu',
+    exact: true,
+  })
   await expect(control).toBeVisible()
   const regions = await control.evaluate((element) => {
     const values = []
@@ -342,29 +365,20 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
     if (action !== 'minimize') await check(action, action === 'fullscreen')
     else results.push({ name: action, window: await state() })
   }
-  await page.evaluate(() => window.dinksterDesktop.openProjectWindow('default'))
-  await expect.poll(() => app.windows().length).toBe(2)
-  const projectPage = app.windows().find((candidate) => candidate !== page)
-  await expect(projectPage).toHaveURL(/dinksterProject=default/)
-  await expect
-    .poll(() =>
-      projectPage.evaluate(
-        async () =>
-          (await window.dinksterDesktop.windowLayout()).windows.length,
-      ),
-    )
-    .toBe(1)
-  await projectPage.evaluate(() =>
-    window.dinksterDesktop.openWorkflowWindow('default-project-workflow'),
+  await page.evaluate(() =>
+    window.dinksterDesktop.openWorkflowWindow('chrome-workflow'),
   )
-  await expect.poll(() => app.windows().length).toBe(3)
-  await app
-    .windows()
-    .find((candidate) => candidate !== page && candidate !== projectPage)
-    .close()
-  await projectPage.close()
+  await expect.poll(() => app.windows().length).toBe(2)
+  const workflowPage = app.windows().find((candidate) => candidate !== page)
+  await expect(workflowPage).toHaveURL(/dinksterWorkflow=chrome-workflow/)
+  assert.equal(
+    (await workflowPage.evaluate(() => window.dinksterDesktop.windowContext()))
+      .kind,
+    'workflow',
+  )
+  await workflowPage.close()
   await expect.poll(() => app.windows().length).toBe(1)
-  results.push({ name: 'project-and-workflow-window-routing' })
+  results.push({ name: 'workflow-window-routing' })
   await app.evaluate(({ Menu, BrowserWindow }, id) => {
     const items = Menu.getApplicationMenu().items[0].submenu.items
     const keep = items.find(

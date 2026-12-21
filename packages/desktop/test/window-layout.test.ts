@@ -24,21 +24,13 @@ describe('window layout model', () => {
     const fallback = defaultWindowLayout({ x: 1, y: 2, width: 800, height: 600 })
     await writeFile(join(directory, 'window-layout.json'), '{broken')
     expect(await readWindowLayout(directory, fallback)).toEqual(fallback)
-    await writeFile(join(directory, 'window-layout.json'), JSON.stringify({ ...fallback, version: 3 }))
-    expect(await readWindowLayout(directory, fallback)).toEqual(fallback)
-  })
-
-  it('migrates a version 1 layout to the workspace list', () => {
-    const decoded = decodeWindowLayout({
-      version: 1,
-      primary: { id: 'primary', ...placement },
-      children: [{ id: 'one', kind: 'workflow', workflowId: 'tab-a', ...placement }],
-    })
-    expect(decoded).toEqual({
-      version: 2,
-      workspaces: [{ id: 'primary', ...placement }],
-      children: [{ id: 'one', kind: 'workflow', workflowId: 'tab-a', ...placement }],
-    })
+    for (const unsupported of [
+      { ...fallback, version: 3 },
+      { version: 1, primary: { id: 'primary', ...placement }, children: [] },
+    ]) {
+      await writeFile(join(directory, 'window-layout.json'), JSON.stringify(unsupported))
+      expect(await readWindowLayout(directory, fallback)).toEqual(fallback)
+    }
   })
 
   it('requires the primary workspace and validates workspace project ids', () => {

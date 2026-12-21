@@ -106,18 +106,12 @@ function decodeProject(value: unknown): { readonly projectId?: string } {
 
 export function decodeWindowLayout(value: unknown): WindowLayout | undefined {
   const root = record(value)
-  if (!root || !Array.isArray(root['children'])) return undefined
-  // Version 1 stored a single primary window; it migrates to a one-entry
-  // workspace list with its recorded project context.
-  let workspacesRaw: unknown
-  if (root['version'] === 1) workspacesRaw = [root['primary']]
-  else if (root['version'] === WINDOW_LAYOUT_VERSION) workspacesRaw = root['workspaces']
-  else return undefined
-  if (!Array.isArray(workspacesRaw)) return undefined
+  if (!root || root['version'] !== WINDOW_LAYOUT_VERSION ||
+    !Array.isArray(root['workspaces']) || !Array.isArray(root['children'])) return undefined
 
   const ids = new Set<string>()
   const workspaces: WorkspaceWindow[] = []
-  for (const value of workspacesRaw) {
+  for (const value of root['workspaces']) {
     const workspace = record(value)
     if (!workspace || !nonEmptyString(workspace['id']) || ids.has(workspace['id'])) continue
     const placement = decodePlacement(workspace)

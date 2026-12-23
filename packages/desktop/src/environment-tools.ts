@@ -85,8 +85,10 @@ export function validateToolsManifest(manifest: ToolsManifest, manifestSha256: s
     throw new Error('invalid independent tools manifest identity')
   }
   const names = new Set(manifest.artifacts.map((row) => row?.name))
-  if (names.size !== manifest.artifacts.length || requiredTargets.some((target) => !names.has(`dinkster-tools-${target}.zip`))
-    || manifest.artifacts.some((row) => !validArtifact(row) || !toolsTargets.some((target) => row.name === `dinkster-tools-${target}.zip`))) throw new Error('invalid independent tools manifest artifacts')
+  const targets = names.size === requiredTargets.length ? requiredTargets : toolsTargets
+  if (names.size !== manifest.artifacts.length || names.size !== targets.length
+    || targets.some((target) => !names.has(`dinkster-tools-${target}.zip`))
+    || manifest.artifacts.some((row) => !validArtifact(row))) throw new Error('invalid independent tools manifest artifacts')
   return manifest.artifacts
 }
 

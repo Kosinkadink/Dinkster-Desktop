@@ -6,7 +6,7 @@ import { crc32 } from 'node:zlib'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EnvironmentClient, parseDevelopmentSources, type EnvironmentOperation, type EnvironmentRequest } from '../src/environment.js'
 import { channelTools } from '../src/environment-channel.js'
-import { acquireEnvironmentTools } from '../src/environment-tools.js'
+import { acquireEnvironmentTools, validateToolsManifest } from '../src/environment-tools.js'
 
 const trustedChannelKeys = vi.hoisted(() => ({} as Record<string, string>))
 vi.mock('../src/channel-signatures.js', async (importOriginal) => {
@@ -38,7 +38,7 @@ function nativeToolsName(): string {
 }
 
 function toolsArtifacts(row: { name: string; size: number; sha256: string }): typeof row[] {
-  return ['linux-x86_64', 'windows-x86_64', 'macos-arm64'].map((platform) => ({ ...row, name: `dinkster-tools-${platform}.zip` }))
+  return ['linux-x86_64', 'windows-x86_64', 'macos-arm64', 'linux-arm64', 'windows-arm64'].map((platform) => ({ ...row, name: `dinkster-tools-${platform}.zip` }))
 }
 
 function independentManifest(artifacts: { name: string; size: number; sha256: string }[], overrides: Record<string, unknown> = {}): string {
@@ -711,6 +711,14 @@ describe('Desktop dinkster-env command client', () => {
     await expect(acquireEnvironmentTools(await input([{ ...row, sha256: 'b'.repeat(64) }]))).rejects.toThrow('checksum mismatch')
     await expect(acquireEnvironmentTools(await input([row, row]))).rejects.toThrow('manifest artifacts')
     expect(await readFile(tools.python, 'utf8')).toBe('fixture')
+  })
+
+  it('accepts core and extended tools sets but rejects partial ARM64 coverage', () => {
+    const all = toolsArtifacts({ name: '', size: 1, sha256: 'a'.repeat(64) })
+    const validate = (rows: typeof all) => validateToolsManifest(JSON.parse(independentManifest(rows)), 'b'.repeat(64), undefined)
+    expect(validate(all.slice(0, 3))).toEqual(all.slice(0, 3))
+    expect(validate(all)).toEqual(all)
+    for (const omitted of all) expect(() => validate(all.filter((row) => row !== omitted))).toThrow('manifest artifacts')
   })
 
   it('uses an independent channel tools manifest without an engine ZIP and refuses changed publication inputs', async () => {

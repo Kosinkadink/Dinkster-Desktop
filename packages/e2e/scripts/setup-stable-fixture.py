@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -84,6 +85,12 @@ def main():
     if len(sys.argv) == 5 and sys.argv[4] == "--prepare":
         print(json.dumps(prepare(directory, variant, pin, catalog)))
         return
+
+    # Match HomeProcess: resolve uv and CLI children from the selected tools.
+    tools = [str(Path(sys.executable).parent)]
+    if sys.platform == "win32":
+        tools.append(str(Path(sys.executable).parent / "Scripts"))
+    os.environ["PATH"] = os.pathsep.join([*tools, os.environ.get("PATH", "")])
 
     from dinkster_supervisor.environment_artifacts import acquire, discover
     from dinkster_supervisor.environment_generations import prepare_engine_interpreter

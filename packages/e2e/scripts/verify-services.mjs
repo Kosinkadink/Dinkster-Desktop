@@ -12,7 +12,7 @@ import {
 } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
-import { dirname, join, resolve } from 'node:path'
+import { delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { _electron as electron, chromium, expect } from '@playwright/test'
@@ -631,6 +631,19 @@ try {
       release: `https://releases.dinkster.org/tools/${pin.label}`,
       cacheRoot: join(root, 'foreign-tools'),
     })
+    // Match HomeProcess for CLI children, including the same-root update.
+    const hostPath = Object.entries(env).find(
+      ([name]) => name.toLowerCase() === 'path',
+    )?.[1]
+    for (const name of Object.keys(env))
+      if (name.toLowerCase() === 'path') delete env[name]
+    env.PATH = [
+      dirname(tools.python),
+      ...(process.platform === 'win32'
+        ? [join(dirname(tools.python), 'Scripts')]
+        : []),
+      ...(hostPath ? [hostPath] : []),
+    ].join(delimiter)
     for (const channel of receipt.channels) {
       if (channelSwitch)
         receipt.channelSwitch = {

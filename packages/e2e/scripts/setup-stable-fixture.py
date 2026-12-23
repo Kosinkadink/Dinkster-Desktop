@@ -153,7 +153,10 @@ def main():
                 raise
             import traceback
             traceback.print_exc()
-    print(json.dumps({**prepared, "catalogSha256": pin["catalogSha256"], "generation": record}))
+    # Keep the full file inventory in evidence, not the bounded CLI response.
+    (directory / "generation.json").write_text(json.dumps(record), encoding="utf-8")
+    summary = {key: record[key] for key in ("generation", "engine", "base", "variant")}
+    print(json.dumps({**prepared, "catalogSha256": pin["catalogSha256"], "generation": summary}))
 
 
 if __name__ == "__main__":

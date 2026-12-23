@@ -358,8 +358,10 @@ try {
       observation:
         'Prior automatic setup selected incompatible MiniMax0.0.38/Models0.0.27; separate from this fixture-based reveal run',
     }
+    // Home owns this library through Desktop's pinned tools. An older channel's
+    // helper cannot reopen a library already initialized by the current Home.
     const prepared = await promisify(execFile)(
-      tools.python,
+      bootstrap.python,
       [
         '-I',
         '-B',

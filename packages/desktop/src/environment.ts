@@ -728,7 +728,7 @@ function resultFrom(text: string, request: EnvironmentRequest, confirmed: boolea
         || !Number.isSafeInteger(candidate['downloadBytes']) || Number(candidate['downloadBytes']) < 0) return false
       const platform = manifest['platform'] as Record<string, unknown> | undefined
       if (!platform || !(
-        (['windows', 'linux'].includes(String(platform['os'])) && platform['arch'] === 'x86_64')
+        (['windows', 'linux'].includes(String(platform['os'])) && (platform['arch'] === 'x86_64' || platform['arch'] === 'arm64'))
         || (platform['os'] === 'macos' && platform['arch'] === 'arm64')
       )) return false
       const nvidia = manifest['nvidia'] as Record<string, unknown> | null | undefined

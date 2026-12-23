@@ -1,5 +1,5 @@
 import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { machine, tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import extract from 'extract-zip'
 import { download, verifyFile } from './io.js'
@@ -47,6 +47,16 @@ async function acquire(locations: string[], target: string, maximumBytes: number
   throw new AggregateError(failures, `Environment tools acquisition failed: ${failures.map((failure) => failure.message).join('; ')}`)
 }
 
+const requiredTargets = ['linux-x86_64', 'windows-x86_64', 'macos-arm64']
+const toolsTargets = [...requiredTargets, 'linux-arm64', 'windows-arm64']
+
+export function nativeArchitecture(): 'arm64' | 'x86_64' {
+  if (process.platform === 'win32' && [machine(), process.env['PROCESSOR_ARCHITEW6432']].some((value) => value?.toLowerCase() === 'arm64')) return 'arm64'
+  if (process.arch === 'arm64') return 'arm64'
+  if (process.arch === 'x64') return 'x86_64'
+  throw new Error('unsupported tools architecture')
+}
+
 type ToolsArtifact = { name: string; size: number; sha256: string }
 type ToolsManifest = {
   format?: string
@@ -74,9 +84,9 @@ export function validateToolsManifest(manifest: ToolsManifest, manifestSha256: s
     || (inputLabel !== undefined && inputLabel !== `${manifest.label}-${manifestSha256.slice(0, 8)}`)) {
     throw new Error('invalid independent tools manifest identity')
   }
-  const expected = ['dinkster-tools-linux-x86_64.zip', 'dinkster-tools-windows-x86_64.zip', 'dinkster-tools-macos-arm64.zip']
-  if (manifest.artifacts.length !== expected.length || expected.some((name) => manifest.artifacts?.filter((row) => row.name === name).length !== 1)
-    || manifest.artifacts.some((row) => !validArtifact(row))) throw new Error('invalid independent tools manifest artifacts')
+  const names = new Set(manifest.artifacts.map((row) => row?.name))
+  if (names.size !== manifest.artifacts.length || requiredTargets.some((target) => !names.has(`dinkster-tools-${target}.zip`))
+    || manifest.artifacts.some((row) => !validArtifact(row) || !toolsTargets.some((target) => row.name === `dinkster-tools-${target}.zip`))) throw new Error('invalid independent tools manifest artifacts')
   return manifest.artifacts
 }
 
@@ -106,7 +116,7 @@ async function acquireTools(input: EnvironmentToolsInput): Promise<{ python: str
     const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as ToolsManifest
     const platform = input.platform ?? process.platform
     const os = { win32: 'windows', linux: 'linux', darwin: 'macos' }[platform as 'win32' | 'linux' | 'darwin']
-    const arch = { x64: 'x86_64', arm64: 'arm64' }[process.arch as 'x64' | 'arm64']
+    const arch = nativeArchitecture()
     if (!os || !arch) throw new Error('unsupported tools platform')
     const artifacts = validateToolsManifest(manifest, input.sha256, input.label)
     const name = `dinkster-tools-${os}-${arch}.zip`
@@ -199,7 +209,7 @@ async function acquireTools(input: EnvironmentToolsInput): Promise<{ python: str
         const previous = join(input.cacheRoot, entry.name)
         if (previous === cached) continue
         await rm(join(previous, 'payload'), { recursive: true, force: true })
-        for (const artifact of ['linux-x86_64', 'windows-x86_64', 'macos-arm64']) {
+        for (const artifact of toolsTargets) {
           await rm(join(previous, `dinkster-tools-${artifact}.zip`), { force: true })
         }
       }

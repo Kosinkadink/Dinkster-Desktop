@@ -17,6 +17,8 @@
     "sign:mxc": "node scripts/sign-mxc.mjs",
     "package:win:prepare": "pnpm build:all && pnpm prepare:tools && pnpm prepare:mxc && node scripts/clean-output.mjs release",
     "package:win": "pnpm package:win:prepare && electron-builder --win nsis --publish never",
+    "package:win:arm64": "node -e \"if (process.arch !== 'arm64') process.exit(1)\" && pnpm package:win:prepare && electron-builder --win nsis --arm64 --publish never --config electron-builder.arm64.mjs",
+    "package:linux:arm64": "node -e \"if (process.arch !== 'arm64') process.exit(1)\" && pnpm build:all && pnpm prepare:tools && node scripts/clean-output.mjs release && electron-builder --linux AppImage --arm64 --publish never --config electron-builder.arm64.mjs",
     "package:linux": "pnpm build:all && pnpm prepare:tools && node scripts/clean-output.mjs release && electron-builder --linux AppImage --publish never",
     "package:win:signed": "pnpm package:win:prepare && pnpm sign:mxc && electron-builder --win nsis --publish never --config electron-builder.signed.mjs",
     "package:mac": "pnpm build:all && pnpm prepare:tools && node scripts/clean-output.mjs release && electron-builder --mac --publish never",

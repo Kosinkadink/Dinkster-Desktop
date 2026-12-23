@@ -14,7 +14,7 @@ export interface HardwareDetection {
 /** Hardware fields from the base producer's dinkster.base/1 manifest. */
 export interface VariantHardware {
   readonly variant: string
-  readonly platform: { readonly os: 'windows' | 'linux'; readonly arch: 'x86_64' }
+  readonly platform: { readonly os: 'windows' | 'linux'; readonly arch: 'x86_64' | 'arm64' }
     | { readonly os: 'macos'; readonly arch: 'arm64' }
   readonly nvidia: {
     readonly minimumDriver: string

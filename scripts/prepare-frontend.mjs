@@ -11,11 +11,12 @@ const require = createRequire(
 const extract = require('extract-zip')
 const destination = resolve('packages/app/dist')
 const brandDestination = resolve('packages/desktop/resources/branding')
-const staged = process.argv[2] === '--staged-pin'
-const pin = staged
+const explicit = process.argv[2] === '--dev-pin'
+const pin = explicit
   ? JSON.parse(await readFile(process.argv[3], 'utf8'))
   : published
 const url = new URL(pin.url)
+const staged = explicit || url.hostname === 'releases.dinkster.org'
 const filename = `dinkster_frontend-${pin.version}-py3-none-any.whl`
 if (
   pin.repository !== 'Kosinkadink/Dinkster-Frontend' ||
@@ -24,7 +25,7 @@ if (
     ? !/^\d+\.\d+\.\d+\.dev\d+$/.test(pin.version) ||
       !/^[a-f0-9]{64}$/.test(pin.sha256) ||
       pin.url !==
-        `https://releases.dinkster.org/staging/dev/v1/objects/${pin.sha256}/${filename}`
+        `https://releases.dinkster.org/dev/v1/objects/${pin.sha256}/${filename}`
     : url.hostname !== 'files.pythonhosted.org') ||
   url.username ||
   url.password ||

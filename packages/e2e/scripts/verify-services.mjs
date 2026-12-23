@@ -634,6 +634,7 @@ try {
     for (const channel of receipt.channels) {
       if (channelSwitch)
         receipt.channelSwitch = {
+          ...receipt.channelSwitch,
           from: 'stable',
           to: candidate.channel,
           result:
@@ -714,6 +715,30 @@ try {
           previous,
           current,
         }
+      } else if (channelSwitch && channel === 'stable') {
+        // Keep the approved starting set separate from automatic Stable setup.
+        const directory = join(root, 'stable-starting-fixture')
+        const prepared = await promisify(execFile)(
+          tools.python,
+          [
+            '-I',
+            '-B',
+            join(repository, 'packages/e2e/scripts/setup-stable-fixture.py'),
+            project.root,
+            directory,
+            { win32: 'win-cpu', linux: 'linux-cpu', darwin: 'mac-arm64' }[
+              process.platform
+            ],
+          ],
+          { env, timeout: 50 * 60_000, maxBuffer: 4 * 1024 * 1024 },
+        ).catch((error) => {
+          receipt.channelSwitch.fixtureFailure = {
+            stdout: error.stdout,
+            stderr: error.stderr,
+          }
+          throw error
+        })
+        receipt.channelSwitch.startingFixture = JSON.parse(prepared.stdout)
       } else {
         const home = await launch('production', installedRoot)
         const request = {

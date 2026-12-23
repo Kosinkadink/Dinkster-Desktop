@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { execFileSync, spawn } from 'node:child_process'
+import { execFile, execFileSync, spawn } from 'node:child_process'
 import { appendFileSync } from 'node:fs'
 import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join, resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { promisify } from 'node:util'
 import { _electron as electron, expect } from '@playwright/test'
 import { acquireEnvironmentTools } from '../../desktop/dist/environment-tools.js'
 import toolsPin from '../../desktop/src/environment-tools-release.json' with { type: 'json' }
@@ -345,46 +346,78 @@ try {
     })
     await assert.rejects(stat(installation), { code: 'ENOENT' })
   }
-  const planned = await page.request.get(`${homeUrl}/supervisor/setup`, {
-    params: {
-      root: installation,
-      channel: channelName,
-      variant: { win32: 'win-cpu', linux: 'linux-cpu', darwin: 'mac-arm64' }[
-        process.platform
+  if (!candidate) {
+    receipt.preparation = 'approved full36 Stable fixture'
+    receipt.automaticStableSetup = {
+      result: 'FAIL',
+      rerun: false,
+      evidence:
+        'https://github.com/Kosinkadink/Dinkster-Desktop/actions/runs/50881292826',
+      attribution:
+        'https://github.com/Kosinkadink/comfy-vibe-station/issues/1791',
+      observation:
+        'Prior automatic setup selected incompatible MiniMax0.0.38/Models0.0.27; separate from this fixture-based reveal run',
+    }
+    const prepared = await promisify(execFile)(
+      tools.python,
+      [
+        '-I',
+        '-B',
+        fileURLToPath(new URL('./setup-stable-fixture.py', import.meta.url)),
+        installation,
+        join(root, 'stable-starting-fixture'),
+        { win32: 'win-cpu', linux: 'linux-cpu', darwin: 'mac-arm64' }[
+          process.platform
+        ],
       ],
-    },
-    timeout: 120_000,
-  })
-  assert.equal(planned.status(), 200)
-  const { plan } = await planned.json()
-  assert.equal(plan.refusal, null, JSON.stringify(plan.refusal))
-  assert.equal(plan.engineRelease, channel.engine.release)
-  receipt.plan = plan
-  const started = await page.request.post(`${homeUrl}/supervisor/setup`, {
-    data: { planId: plan.id },
-    // Home revalidates the complete plan before returning a job.
-    timeout: 120_000,
-  })
-  assert.equal(started.status(), 202, await started.text())
-  const job = await started.json()
-  await expect
-    .poll(
-      async () => {
-        const response = await page.request.get(
-          `${homeUrl}/supervisor/setup/${job.id}`,
-        )
-        assert.equal(response.status(), 200)
-        receipt.setup = await response.json()
-        assert.notEqual(
-          receipt.setup.state,
-          'failed',
-          JSON.stringify(receipt.setup.error),
-        )
-        return receipt.setup.state
+      { env, timeout: 50 * 60_000, maxBuffer: 4 * 1024 * 1024 },
+    ).catch((error) => {
+      receipt.fixtureFailure = { stdout: error.stdout, stderr: error.stderr }
+      throw error
+    })
+    receipt.startingFixture = JSON.parse(prepared.stdout)
+  } else {
+    const planned = await page.request.get(`${homeUrl}/supervisor/setup`, {
+      params: {
+        root: installation,
+        channel: channelName,
+        variant: { win32: 'win-cpu', linux: 'linux-cpu', darwin: 'mac-arm64' }[
+          process.platform
+        ],
       },
-      { timeout: 30 * 60_000 },
-    )
-    .toBe('completed')
+      timeout: 120_000,
+    })
+    assert.equal(planned.status(), 200)
+    const { plan } = await planned.json()
+    assert.equal(plan.refusal, null, JSON.stringify(plan.refusal))
+    assert.equal(plan.engineRelease, channel.engine.release)
+    receipt.plan = plan
+    const started = await page.request.post(`${homeUrl}/supervisor/setup`, {
+      data: { planId: plan.id },
+      // Home revalidates the complete plan before returning a job.
+      timeout: 120_000,
+    })
+    assert.equal(started.status(), 202, await started.text())
+    const job = await started.json()
+    await expect
+      .poll(
+        async () => {
+          const response = await page.request.get(
+            `${homeUrl}/supervisor/setup/${job.id}`,
+          )
+          assert.equal(response.status(), 200)
+          receipt.setup = await response.json()
+          assert.notEqual(
+            receipt.setup.state,
+            'failed',
+            JSON.stringify(receipt.setup.error),
+          )
+          return receipt.setup.state
+        },
+        { timeout: 30 * 60_000 },
+      )
+      .toBe('completed')
+  }
   const number = (await readFile(join(installation, 'current'), 'utf8')).trim()
   assert.match(number, /^[1-9][0-9]*$/)
   const generation = join(installation, 'builds', number)
@@ -908,6 +941,40 @@ with fetched_git_source(sys.argv[1]) as (checkout, provenance):
         })
         .toBe(true)
       if (change === 'restart' || change === 'stop') {
+        let previousExecution
+        let previousChild
+        if (change === 'restart') {
+          const status = await page.request.get(
+            `${homeUrl}/supervisor/status`,
+            { params: { project: 'default' } },
+          )
+          assert.equal(status.status(), 200)
+          previousExecution = (await status.json()).execution
+          assert.equal(previousExecution?.project?.id, 'default')
+          assert.equal(typeof previousExecution?.engine?.instance, 'string')
+          assert.match(
+            previousExecution.filesystem.binding,
+            /^blake3:[a-f0-9]{64}$/,
+          )
+          assert(previousExecution.installation)
+          const child = await page.request.get(
+            `${previousExecution.engine.url}/supervisor/status`,
+            { timeout: 5000 },
+          )
+          assert.equal(child.status(), 200)
+          previousChild = await child.json()
+          assert.equal(previousChild.state, 'ready')
+          assert.equal(
+            previousChild.instance,
+            previousExecution.engine.instance,
+          )
+          assert.equal(typeof previousChild.engine?.instance, 'string')
+          assert(previousChild.engine.instance)
+          receipt.nativeFiles.restart = {
+            before: previousExecution,
+            childBefore: previousChild,
+          }
+        }
         const response = await page.request.post(
           `${homeUrl}/supervisor/engine/${change}`,
           { data: {}, timeout: 300_000 },
@@ -919,13 +986,73 @@ with fetched_git_source(sys.argv[1]) as (checkout, provenance):
               async () => {
                 const status = await page.request.get(
                   `${homeUrl}/supervisor/status`,
+                  { params: { project: 'default' } },
                 )
                 assert.equal(status.status(), 200)
-                return (await status.json()).state
+                const current = await status.json()
+                const execution = current.execution
+                receipt.nativeFiles.restart.after = current
+                let child
+                if (current.state === 'ready' && execution?.engine?.url) {
+                  let response
+                  try {
+                    response = await page.request.get(
+                      `${execution.engine.url}/supervisor/status`,
+                      { timeout: 5000 },
+                    )
+                  } catch (error) {
+                    receipt.nativeFiles.restart.childAfter = {
+                      error: error.message,
+                    }
+                  }
+                  if (response) {
+                    if (response.status() === 200) {
+                      child = await response.json()
+                      receipt.nativeFiles.restart.childAfter = child
+                    } else {
+                      receipt.nativeFiles.restart.childAfter = {
+                        status: response.status(),
+                        body: await response.text(),
+                      }
+                    }
+                  }
+                }
+                return {
+                  state: current.state,
+                  project: execution?.project,
+                  installation: execution?.installation,
+                  host: execution?.host,
+                  engine: execution?.engine?.name,
+                  replaced:
+                    execution?.filesystem?.binding !==
+                    previousExecution.filesystem.binding,
+                  bound: /^blake3:[a-f0-9]{64}$/.test(
+                    execution?.filesystem?.binding ?? '',
+                  ),
+                  childReady: child?.state === 'ready',
+                  supervisorMatches:
+                    typeof child?.instance === 'string' &&
+                    child.instance === execution?.engine?.instance,
+                  childReplaced:
+                    typeof child?.engine?.instance === 'string' &&
+                    child.engine.instance.length > 0 &&
+                    child.engine.instance !== previousChild.engine.instance,
+                }
               },
               { timeout: 180_000 },
             )
-            .toBe('ready')
+            .toEqual({
+              state: 'ready',
+              project: previousExecution.project,
+              installation: previousExecution.installation,
+              host: { kind: 'native', distribution: null },
+              engine: previousExecution.engine.name,
+              replaced: true,
+              bound: true,
+              childReady: true,
+              supervisorMatches: true,
+              childReplaced: true,
+            })
         } else {
           assert.equal((await response.json()).state, 'stopped')
         }

@@ -16,12 +16,12 @@ async function storePath(): Promise<string> {
 /** Reversible fake standing in for safeStorage; `tag` simulates keychain identity. */
 function fakeCipher(tag = 'k1', available = true): CredentialCipher {
   return {
-    available: () => available,
-    encrypt: (plain) => Buffer.from(`${tag}:${plain}`, 'utf8'),
-    decrypt: (blob) => {
+    isAsyncEncryptionAvailable: async () => available,
+    encryptStringAsync: async (plain) => Buffer.from(`${tag}:${plain}`, 'utf8'),
+    decryptStringAsync: async (blob) => {
       const text = blob.toString('utf8')
       if (!text.startsWith(`${tag}:`)) throw new Error('wrong key')
-      return text.slice(tag.length + 1)
+      return { result: text.slice(tag.length + 1), shouldReEncrypt: false }
     },
   }
 }
@@ -41,13 +41,33 @@ describe('credentialOrigin', () => {
 })
 
 describe('CredentialStore retirement', () => {
+  it('withholds a secret retired while the keychain was decrypting it', async () => {
+    const cipher = fakeCipher()
+    const started = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const store = await CredentialStore.open(await storePath(), {
+      ...cipher,
+      async decryptStringAsync(blob) {
+        started.resolve()
+        await resume.promise
+        return cipher.decryptStringAsync(blob)
+      },
+    })
+    await store.set('cp-one', 'https://host', 'token')
+    const pending = store.secretFor('https://host')
+    await started.promise
+    await store.retire('cp-one')
+    resume.resolve()
+    expect(await pending).toBeUndefined()
+  })
+
   it('clears the credential and rejects every later set for a retired profile', async () => {
     const path = await storePath()
     const store = await CredentialStore.open(path, fakeCipher())
     await store.set('cp-one', 'https://host:8443', 'token-1')
     await store.retire('cp-one')
     expect(store.list()).toEqual([])
-    expect(store.secretFor('https://host:8443')).toBeUndefined()
+    expect(await store.secretFor('https://host:8443')).toBeUndefined()
     await expect(store.set('cp-one', 'https://host:8443', 'token-2')).rejects.toThrow('can no longer be stored')
     expect(store.list()).toEqual([])
   })
@@ -60,7 +80,7 @@ describe('CredentialStore retirement', () => {
     const second = await CredentialStore.open(path, fakeCipher())
     await expect(second.set('cp-one', 'https://host:8443', 'late')).rejects.toThrow('can no longer be stored')
     expect(second.list()).toEqual([])
-    expect(second.secretFor('https://host:8443')).toBeUndefined()
+    expect(await second.secretFor('https://host:8443')).toBeUndefined()
   })
 
   it('clears a set that was queued before the retirement', async () => {
@@ -70,7 +90,7 @@ describe('CredentialStore retirement', () => {
     const retire = store.retire('cp-one')
     await Promise.all([set, retire])
     expect(store.list()).toEqual([])
-    expect(store.secretFor('https://host:8443')).toBeUndefined()
+    expect(await store.secretFor('https://host:8443')).toBeUndefined()
     const reopened = await CredentialStore.open(path, fakeCipher())
     expect(reopened.list()).toEqual([])
   })
@@ -84,7 +104,7 @@ describe('CredentialStore retirement', () => {
     await writeFile(path, JSON.stringify(tampered))
     const reopened = await CredentialStore.open(path, fakeCipher())
     expect(reopened.list()).toEqual([])
-    expect(reopened.secretFor('https://host:8443')).toBeUndefined()
+    expect(await reopened.secretFor('https://host:8443')).toBeUndefined()
   })
 
   it('does not retire on ordinary credential removal', async () => {
@@ -93,7 +113,7 @@ describe('CredentialStore retirement', () => {
     await store.set('cp-one', 'https://host:8443', 'token-1')
     await store.remove('cp-one')
     await store.set('cp-one', 'https://host:8443', 'token-2')
-    expect(store.secretFor('https://host:8443')).toBe('token-2')
+    expect(await store.secretFor('https://host:8443')).toBe('token-2')
   })
 })
 
@@ -104,9 +124,9 @@ describe('CredentialStore', () => {
     await store.set('cp-one', 'https://host:8443', 'token-1')
     expect(store.list()).toEqual([{ profileId: 'cp-one', origin: 'https://host:8443' }])
     expect(store.origins()).toEqual(['https://host:8443'])
-    expect(store.secretFor('https://host:8443')).toBe('token-1')
-    expect(store.secretFor('https://host:9999')).toBeUndefined()
-    expect(store.secretFor('http://host:8443')).toBeUndefined()
+    expect(await store.secretFor('https://host:8443')).toBe('token-1')
+    expect(await store.secretFor('https://host:9999')).toBeUndefined()
+    expect(await store.secretFor('http://host:8443')).toBeUndefined()
   })
 
   it('persists across reopen and never stores plaintext', async () => {
@@ -115,7 +135,7 @@ describe('CredentialStore', () => {
     await first.set('cp-one', 'https://host', 'secret-token')
     expect(await readFile(path, 'utf8')).not.toContain('secret-token')
     const second = await CredentialStore.open(path, fakeCipher())
-    expect(second.secretFor('https://host')).toBe('secret-token')
+    expect(await second.secretFor('https://host')).toBe('secret-token')
   })
 
   it('rejects non-origin urls and unavailable encryption', async () => {
@@ -124,7 +144,7 @@ describe('CredentialStore', () => {
     await expect(store.set('cp-one', 'ws://host', 'x')).rejects.toThrow(/origin/)
     const locked = await CredentialStore.open(await storePath(), fakeCipher('k1', false))
     await expect(locked.set('cp-one', 'https://host', 'x')).rejects.toThrow(/unavailable/)
-    expect(locked.secretFor('https://host')).toBeUndefined()
+    expect(await locked.secretFor('https://host')).toBeUndefined()
   })
 
   it('treats a corrupt or foreign file as empty instead of failing', async () => {
@@ -143,7 +163,7 @@ describe('CredentialStore', () => {
     await written.set('cp-one', 'https://host', 'token-1')
     const reopened = await CredentialStore.open(path, fakeCipher('new-key'))
     expect(reopened.list()).toHaveLength(1)
-    expect(reopened.secretFor('https://host')).toBeUndefined()
+    expect(await reopened.secretFor('https://host')).toBeUndefined()
   })
 
   it('removes an entry and persists the removal', async () => {
@@ -160,25 +180,25 @@ describe('CredentialStore', () => {
     const store = await CredentialStore.open(await storePath(), fakeCipher())
     await store.set('cp-one', 'https://host', 'token-1')
     await expect(store.set('cp-two', 'https://host', 'token-2')).rejects.toThrow(/already holds/)
-    expect(store.secretFor('https://host')).toBe('token-1')
+    expect(await store.secretFor('https://host')).toBe('token-1')
     await store.set('cp-one', 'https://host', 'token-3') // the holder may rotate its own token
-    expect(store.secretFor('https://host')).toBe('token-3')
+    expect(await store.secretFor('https://host')).toBe('token-3')
     await store.remove('cp-one')
     await store.set('cp-two', 'https://host', 'token-2') // freed origin is claimable again
-    expect(store.secretFor('https://host')).toBe('token-2')
+    expect(await store.secretFor('https://host')).toBe('token-2')
   })
 
   it('fails closed when a persisted file holds duplicate-origin credentials', async () => {
     const path = await storePath()
     const cipher = fakeCipher()
-    const blob = cipher.encrypt('token').toString('base64')
+    const blob = (await cipher.encryptStringAsync('token')).toString('base64')
     await writeFile(path, JSON.stringify({ v: 1, entries: {
       'cp-one': { origin: 'https://dup', blob },
       'cp-two': { origin: 'https://dup', blob },
       'cp-three': { origin: 'https://other', blob },
     } }))
     const store = await CredentialStore.open(path, cipher)
-    expect(store.secretFor('https://dup')).toBeUndefined()
+    expect(await store.secretFor('https://dup')).toBeUndefined()
     expect(store.list()).toEqual([{ profileId: 'cp-three', origin: 'https://other' }])
   })
 
@@ -193,16 +213,16 @@ describe('CredentialStore', () => {
     ])
     expect(store.list()).toHaveLength(3)
     const reopened = await CredentialStore.open(path, fakeCipher())
-    expect(reopened.secretFor('https://a')).toBe('token-a')
-    expect(reopened.secretFor('https://b')).toBe('token-b')
-    expect(reopened.secretFor('https://c')).toBe('token-c')
+    expect(await reopened.secretFor('https://a')).toBe('token-a')
+    expect(await reopened.secretFor('https://b')).toBe('token-b')
+    expect(await reopened.secretFor('https://c')).toBe('token-c')
   })
 
   it('continues accepting mutations after a failed one', async () => {
     const store = await CredentialStore.open(await storePath(), fakeCipher())
     await expect(store.set('cp-bad', 'https://host/path', 'x')).rejects.toThrow(/origin/)
     await store.set('cp-good', 'https://host', 'token')
-    expect(store.secretFor('https://host')).toBe('token')
+    expect(await store.secretFor('https://host')).toBe('token')
   })
 })
 

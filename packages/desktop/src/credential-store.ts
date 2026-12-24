@@ -10,11 +10,8 @@ import { writeFileAtomic } from './atomic-file.js'
  * credential may be sent to.
  */
 
-export interface CredentialCipher {
-  readonly available: () => boolean
-  readonly encrypt: (plain: string) => Buffer
-  readonly decrypt: (blob: Buffer) => string
-}
+export type CredentialCipher = Pick<Electron.SafeStorage,
+  'isAsyncEncryptionAvailable' | 'encryptStringAsync' | 'decryptStringAsync'>
 
 export interface CredentialEntry {
   readonly profileId: string
@@ -126,14 +123,16 @@ export class CredentialStore {
    * Decrypt the secret for an origin on demand. An undecryptable blob (OS
    * keychain changed, profile moved between machines) reads as absent.
    */
-  secretFor(origin: string): string | undefined {
-    if (!this.cipher.available()) return undefined
-    for (const entry of this.entries.values()) {
+  async secretFor(origin: string): Promise<string | undefined> {
+    for (const [profileId, entry] of this.entries) {
       if (entry.origin !== origin) continue
       try {
-        return this.cipher.decrypt(Buffer.from(entry.blob, 'base64'))
+        if (!await this.cipher.isAsyncEncryptionAvailable()) return undefined
+        const { result } = await this.cipher.decryptStringAsync(Buffer.from(entry.blob, 'base64'))
+        // A profile can be removed or rotated while the keychain is busy.
+        return this.entries.get(profileId) === entry ? result : undefined
       } catch {
-        continue
+        return undefined
       }
     }
     return undefined
@@ -143,13 +142,13 @@ export class CredentialStore {
     return this.enqueue(async () => {
       if (this.retired.has(profileId)) throw new Error('this saved connection was removed; its credential can no longer be stored')
       if (credentialOrigin(origin) !== origin) throw new Error('credential origin must be an exact http(s) origin')
-      if (!this.cipher.available()) throw new Error('OS credential encryption is unavailable')
+      if (!await this.cipher.isAsyncEncryptionAvailable()) throw new Error('OS credential encryption is unavailable')
       for (const [otherId, entry] of this.entries) {
         if (otherId !== profileId && entry.origin === origin) {
           throw new Error(`another saved connection already holds a credential for ${origin}`)
         }
       }
-      const blob = this.cipher.encrypt(secret).toString('base64')
+      const blob = (await this.cipher.encryptStringAsync(secret)).toString('base64')
       const next = new Map(this.entries)
       next.set(profileId, { origin, blob })
       await this.persist(next, this.retired)

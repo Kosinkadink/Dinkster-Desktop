@@ -10,7 +10,7 @@ import { HomeProcess, type HomeStatus } from './home-process.js'
 import { isTrustedDesktopIpc } from './ipc-security.js'
 import { assetLocations, chooseDirectory, importNativeFile, nativeFileCapabilities, requireLocalFiles, resolveDroppedPath, revealFile, revealModelLocation } from './local-files.js'
 import { saveFile } from './save-file.js'
-import { CredentialStore, credentialOrigin, hasAuthorizationHeader, type CredentialCipher } from './credential-store.js'
+import { CredentialStore, credentialOrigin, hasAuthorizationHeader } from './credential-store.js'
 import { deepLinkFromArgv, parseDeepLink } from './deep-link.js'
 import { RotatingLog } from './rotating-log.js'
 import { desktopTitle, parseDesktopServices } from './services.js'
@@ -444,10 +444,6 @@ async function openWorkspaceWindow(projectId: string | undefined, base: { x: num
   return workspace
 }
 
-function desktopCredentialCipher(): CredentialCipher {
-  return { available: () => safeStorage.isEncryptionAvailable(), encrypt: (plain) => safeStorage.encryptString(plain), decrypt: (blob) => safeStorage.decryptString(blob) }
-}
-
 function requestOrigin(url: string): string | undefined {
   let parsed: URL
   try { parsed = new URL(url) } catch { return undefined }
@@ -456,10 +452,12 @@ function requestOrigin(url: string): string | undefined {
 }
 
 function applyCredentialHeaders(): void {
-  session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] }, (details, callback) => {
+  session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] }, async (details, callback) => {
     const origin = requestOrigin(details.url)
-    const secret = origin !== undefined ? credentialStore?.secretFor(origin) : undefined
-    if (secret !== undefined && !hasAuthorizationHeader(details.requestHeaders)) details.requestHeaders['Authorization'] = `Bearer ${secret}`
+    if (origin !== undefined && !hasAuthorizationHeader(details.requestHeaders)) {
+      const secret = await credentialStore?.secretFor(origin)
+      if (secret !== undefined) details.requestHeaders['Authorization'] = `Bearer ${secret}`
+    }
     callback({ requestHeaders: details.requestHeaders })
   })
 }
@@ -559,9 +557,11 @@ ipcMain.handle('desktop:take-deep-links', (event) => {
   pendingDeepLinks.delete(id)
   return links
 })
-ipcMain.handle('desktop:connection-credentials', (event) => {
+ipcMain.handle('desktop:connection-credentials', async (event) => {
   trustedIpc(event)
-  return { custody: credentialStore !== undefined && safeStorage.isEncryptionAvailable(), profiles: credentialStore?.list().map((entry) => entry.profileId) ?? [] }
+  const custody = credentialStore !== undefined && await safeStorage.isAsyncEncryptionAvailable().catch(() => false)
+  trustedIpc(event)
+  return { custody, profiles: credentialStore?.list().map((entry) => entry.profileId) ?? [] }
 })
 const CONNECTION_PROFILE_ID = /^cp-[a-z0-9-]{1,64}$/
 ipcMain.handle('desktop:set-connection-credential', async (event, profileId: unknown, url: unknown, secret: unknown) => {
@@ -741,7 +741,7 @@ if (primaryInstance) app.whenReady().then(async () => {
   const shellUpdate = process.platform === 'darwin' ? undefined : await shellUpdater.start()
   if (shellUpdate?.state === 'installing') return
   nativeTheme.on('updated', () => { for (const managed of windows.values()) managed.setBackgroundColor(windowBackground()) })
-  credentialStore = await CredentialStore.open(join(dataDirectory, 'credentials.json'), desktopCredentialCipher())
+  credentialStore = await CredentialStore.open(join(dataDirectory, 'credentials.json'), safeStorage)
   applyCredentialHeaders()
   lifecycleDiagnostic('windows-loading')
   await createWindows()

@@ -72,18 +72,12 @@ The Desktop release workflow builds this ZIP on hosted `macos-latest`,
 checks the extracted executable's arm64 architecture, and retains the ZIP,
 source metadata and SHA256 in `desktop-unsigned-macos-arm64`. Packaging
 changes also run this job on pull requests without signing credentials.
-Publication on the existing version tag uploads the same verified Mac ZIP alongside the signed
-Windows installer, with separate source metadata and shared `SHA256SUMS`.
-The extracted Mac app's bundled tools archive and manifest are checked against
-the same immutable pin used by Windows and Linux packaging. Engine and base
+That artifact is for validation only. [Mac signing](docs/desktop-signing.md#macos)
+creates a separate private, notarized ZIP. Only the exact approved ZIP can
+accompany the Windows and Linux installers on a new release. Check its SHA256,
+unzip in Finder, drag Dinkster Desktop into Applications and open normally.
+Do not remove quarantine or override a Gatekeeper rejection. Engine and base
 payloads are acquired during setup, not included in the app.
-
-Verify the ZIP's checksum, extract it with app permissions preserved, and
-copy the app to a directory you control. Gatekeeper may require right-click
-**Open** or removal of `com.apple.quarantine` from that verified app before
-launch. This unsigned-build procedure does not establish a signature or
-notarization. [Apple signing and notarization](https://github.com/Kosinkadink/comfy-vibe-station/issues/501)
-are separate from tools and engine setup, doctor, start, update and restore.
 Local project commands use the native environment tools, not host Python or uv.
 
 ## Home shell development

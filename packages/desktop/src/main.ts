@@ -1,4 +1,5 @@
 import { isAbsolute, join, resolve } from 'node:path'
+import { readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, safeStorage, screen, session, shell, Tray } from 'electron'
 import updater from 'electron-updater'
@@ -36,7 +37,10 @@ const dataDirectory = process.env['DINKSTER_DESKTOP_DATA'] ?? defaultDataDirecto
 const appDirectory = app.isPackaged ? join(process.resourcesPath, 'app') : join(app.getAppPath(), '..', 'app', 'dist')
 const tools = app.isPackaged ? {
   manifest: join(process.resourcesPath, 'tools', toolsRelease.manifest.name),
-  sha256: toolsRelease.manifest.sha256,
+  // Mac signing changes the embedded interpreter and seals its new pin with the app.
+  sha256: process.platform === 'darwin'
+    ? JSON.parse(readFileSync(join(process.resourcesPath, 'mac-tools-release.json'), 'utf8')).manifest.sha256
+    : toolsRelease.manifest.sha256,
   release: join(process.resourcesPath, 'tools'),
 } : {
   label: toolsRelease.label,

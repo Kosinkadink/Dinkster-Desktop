@@ -1,0 +1,244 @@
+"""Sign a pinned, credential-free build or independently check its final ZIP."""
+
+import base64
+import hashlib
+import json
+import os
+import plistlib
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+import zipfile
+from contextlib import contextmanager
+from pathlib import Path
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def run(*args, stdin=None):
+    # Child diagnostics may include identity information. Never forward them.
+    result = subprocess.run(args, input=stdin, capture_output=True, env=child_env)
+    if result.returncode and mode == 'adhoc':
+        sys.stderr.buffer.write(result.stderr)
+    require(not result.returncode, f'{args[0]} failed: {args[1]}')
+    return (result.stdout or result.stderr).decode()
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def native_files(root):
+    for path in root.rglob('*'):
+        if path.is_symlink() or not path.is_file():
+            continue
+        with path.open('rb') as stream:
+            magic = stream.read(4).hex()
+        if magic in ('cffaedfe', 'feedfacf', 'cefaedfe', 'feedface',
+                     'cafebabe', 'bebafeca', 'cafebabf', 'bfbafeca'):
+            require('arm64' in run('lipo', '-archs', path).split(), 'Missing arm64 slice')
+            yield path
+
+
+@contextmanager
+def identity(work, team):
+    p12 = work / 'identity.p12'
+    keychain = work / 'signing.keychain-db'
+    password = os.environ.pop('P12_PASSWORD')
+    require(re.fullmatch('[A-Za-z0-9]{24,128}', password), 'Invalid export password format')
+    require(re.fullmatch(r'[\w./-]+', str(work)), 'Unexpected temporary directory')
+    p12.write_bytes(base64.b64decode(os.environ.pop('P12_BASE64'), validate=True))
+    unlock = secrets.token_hex(32)
+
+    def security(command):
+        # Interactive mode reads a single command from a pipe, never process argv.
+        run('security', '-i', stdin=(command + '\n').encode())
+
+    try:
+        security(f'create-keychain -p {unlock} {keychain}')
+        security(f'unlock-keychain -p {unlock} {keychain}')
+        security(f'import {p12} -k {keychain} -P {password} -T /usr/bin/codesign')
+        security(f'set-key-partition-list -S apple-tool:,apple: -s -k {unlock} {keychain}')
+        matches = re.findall(r'([A-F0-9]{40}) "(Developer ID Application: .+? \(' + team + r'\))"',
+                             run('security', 'find-identity', '-v', '-p', 'codesigning', keychain))
+        require(len(matches) == 1, 'Expected one valid Developer ID Application identity for this team')
+        fingerprint, name = matches[0]
+        pem = run('security', 'find-certificate', '-c', name, '-p', keychain).encode()
+        check = subprocess.run(['openssl', 'x509', '-checkend', '2592000', '-noout'],
+                               input=pem, capture_output=True, env=child_env)
+        if check.returncode:
+            print('::warning::Renew Developer ID Application within 30 days')
+        yield ['--keychain', keychain, '--sign', fingerprint, '--timestamp'], name
+    finally:
+        if keychain.exists():
+            run('security', 'delete-keychain', keychain)
+
+
+def sign(path, flags, entitlements=None):
+    options = ['--entitlements', entitlements] if entitlements else []
+    run('codesign', '--force', '--options', 'runtime', *flags, *options, path)
+
+
+def verify(path, team):
+    requirement = ('anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists '
+                   f'and certificate leaf[subject.OU] = "{team}"')
+    run('codesign', '--verify', '--strict', '--all-architectures', '-R', requirement, path)
+    details = run('codesign', '-dvvv', path)
+    require(re.search(r'flags=.*\bruntime\b', details) and 'Timestamp=' in details, 'Missing hardened runtime or timestamp')
+    return details
+
+
+def mac_row(data):
+    row, = [r for r in data['artifacts'] if r['name'] == 'dinkster-tools-macos-arm64.zip']
+    return row
+
+
+def update(row, path):
+    row.update(size=path.stat().st_size, sha256=digest(path))
+
+
+def tools(app, work, team, flags=None):
+    resources = app / 'Contents/Resources'
+    pin = json.loads(Path('packages/desktop/src/environment-tools-release.json').read_text())
+    sealed = resources / 'mac-tools-release.json'
+    manifest = resources / 'tools/tools-manifest.json'
+    archive = resources / 'tools/dinkster-tools-macos-arm64.zip'
+    row = mac_row(pin)
+    if flags is None:
+        update(row, archive)
+        update(pin['manifest'], manifest)
+    require(json.loads(sealed.read_text()) == pin and digest(manifest) == pin['manifest']['sha256']
+            and digest(archive) == row['sha256'], 'Tools pin mismatch')
+    data = json.loads(manifest.read_text())
+    require(mac_row(data) == row and data['commit'] == pin['commit'], 'Tools manifest mismatch')
+    payload = work / 'payload'
+    with zipfile.ZipFile(archive) as original:
+        members = original.infolist()
+        original.extractall(payload)
+        for entry in members:
+            (payload / entry.filename).chmod((entry.external_attr >> 16) & 0o777)
+    files = list(native_files(payload))
+    names = [str(p.relative_to(payload)) for p in files]
+    require({'python/bin/python3', 'python/bin/uv', 'python/bin/uvx'} <= set(names), 'Missing native tools')
+    if flags is None:
+        for path in files:
+            verify(path, team)
+    else:
+        for path in files:
+            sign(path, flags)
+        with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as output:
+            for entry in members:
+                output.write(payload / entry.filename, entry.filename)
+        update(row, archive)
+        mac_row(data).update(row)
+        manifest.write_text(json.dumps(data) + '\n')
+        update(pin['manifest'], manifest)
+        sealed.write_text(json.dumps(pin) + '\n')
+    return names
+
+
+def sign_app(app, work, flags):
+    jit = work / 'jit.plist'
+    jit.write_bytes(plistlib.dumps({'com.apple.security.cs.allow-jit': True}))
+    for path in native_files(app):
+        if path.parent.name != 'MacOS':
+            sign(path, flags)
+    bundles = [p for p in app.rglob('*') if not p.is_symlink() and p.is_dir()
+               and p.suffix in ('.app', '.framework', '.xpc', '.appex')]
+    for bundle in sorted(bundles, key=lambda p: len(p.parts), reverse=True):
+        uses_v8 = bundle.name.endswith((' Helper.app', ' Helper (Renderer).app'))
+        sign(bundle, flags, jit if uses_v8 else None)
+    sign(app, flags, jit)
+    run('codesign', '--verify', '--deep', '--strict', app)
+
+
+def pack(app, target):
+    run('ditto', '-c', '-k', '--keepParent', '--sequesterRsrc', app, target)
+
+
+def unpack(archive, work):
+    work.mkdir(parents=True)
+    run('ditto', '-x', '-k', archive, work)
+    app = work / 'Dinkster Desktop.app'
+    require(list(work.iterdir()) == [app] and not app.is_symlink(), 'Unexpected ZIP contents')
+    info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
+    require(info['CFBundleIdentifier'] == 'com.dinkster.desktop' and info['LSMinimumSystemVersion'] == '14.0.0'
+            and info['CFBundleShortVersionString'] == version, 'Wrong application identity')
+    require(run('lipo', '-archs', app / 'Contents/MacOS/Dinkster Desktop').strip() == 'arm64', 'Wrong architecture')
+    return app
+
+
+def notarize(app, work, archive):
+    candidate = work / 'submission.zip'
+    pack(app, candidate)
+    key = work / 'notary.p8'
+    key.write_bytes(base64.b64decode(os.environ.pop('NOTARY_BASE64'), validate=True))
+    response = json.loads(run('xcrun', 'notarytool', 'submit', candidate, '--key', key,
+                              '--key-id', os.environ['NOTARY_ID'], '--issuer', os.environ['NOTARY_ISSUER'],
+                              '--wait', '--timeout', '30m', '--output-format', 'json'))
+    require(response['status'] == 'Accepted', 'Apple did not accept this submission')
+    run('xcrun', 'stapler', 'staple', app)
+    pack(app, archive)
+    return {'id': response['id'], 'status': response['status'], 'submittedSha256': digest(candidate)}
+
+
+def check_download(archive, work, team):
+    app = unpack(archive, work / 'download')
+    run('codesign', '--verify', '--deep', '--strict', app)
+    details = verify(app, team)
+    run('xcrun', 'stapler', 'validate', app)
+    run('spctl', '--assess', '--type', 'execute', app)
+    native = list(native_files(app))
+    for path in native:
+        verify(path, team)
+    inventory = {'app': [str(p.relative_to(app)) for p in native],
+                 'tools': tools(app, work, team)}
+    (app / 'Contents/Resources/mac-tools-release.json').write_text('{}')
+    result = subprocess.run(['codesign', '--verify', '--deep', '--strict', app], capture_output=True, env=child_env)
+    require(result.returncode != 0, 'Modified copy passed validation')
+    return inventory, re.search(r'^Authority=(.+)$', details, re.M)[1]
+
+
+if __name__ == '__main__':
+    os.umask(0o077)
+    mode = sys.argv[1]
+    child_env = {key: os.environ[key] for key in ('HOME', 'PATH', 'TMPDIR', 'USER', 'DEVELOPER_DIR') if key in os.environ}
+    version = json.loads(Path('packages/desktop/package.json').read_text())['version']
+    name = f'Dinkster-Desktop-{version}-macos-arm64.zip'
+    output = Path('macos-release')
+    archive = output / name
+    team = os.environ.get('MAC_TEAM', '')
+    require(mode == 'adhoc' or re.fullmatch('[A-Z0-9]{10}', team), 'Missing team')
+    with tempfile.TemporaryDirectory() as temp:
+        work = Path(temp)
+        if mode == 'verify':
+            inventory, signer = check_download(archive, work, team)
+            metadata = json.loads((output / 'desktop-macos-release.json').read_text())
+            require(signer == metadata['signer'] and digest(archive) == metadata['sha256'], 'Candidate mismatch')
+        else:
+            app = unpack(Path('unsigned') / name, work / 'input')
+            if mode == 'adhoc':
+                tools(app, work, team, ['--sign', '-'])
+                sign_app(app, work, ['--sign', '-'])
+                run('node', 'packages/desktop/scripts/check-mac-tools.mjs', app / 'Contents/Resources', work)
+                sys.exit(0)
+            require(mode == 'sign', 'Unknown mode')
+            output.mkdir()
+            with identity(work, team) as (flags, expected):
+                tools(app, work, team, flags)
+                sign_app(app, work, flags)
+            apple = notarize(app, work, archive)
+            inventory, signer = check_download(archive, work / 'checked', team)
+            require(signer == expected, 'Unexpected signing identity')
+            metadata = dict(repository='Kosinkadink/Dinkster-Desktop', commit=os.environ['GITHUB_SHA'],
+                            frontend=json.loads(Path('scripts/frontend-release.json').read_text()), version=version,
+                            platform={'os': 'macos', 'arch': 'arm64'}, signed=True, notarized=True,
+                            archive=name, sha256=digest(archive), size=archive.stat().st_size,
+                            signer=signer, team=team, apple=apple)
+            (output / 'desktop-macos-release.json').write_text(json.dumps(metadata, indent=2) + '\n')
+            (output / 'native-inventory.json').write_text(json.dumps(inventory, indent=2) + '\n')

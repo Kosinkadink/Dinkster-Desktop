@@ -142,10 +142,14 @@ It creates no refs and uses `gh release create --verify-tag`, never `--target`.
 The desk can dispatch the publisher for recovery; owners do not dispatch or
 rerun release workflows during validation.
 
-The reusable installer builds retain Windows Artifact Signing, signature and
-isolated-install checks and the unsigned Mac archive's source/byte binding.
+The publisher first requires a protected Mac promotion for the tagged commit.
+For a private rehearsal leave the version PR unlabeled. Rehearse on main;
+only after separate public approval can the desk tag that exact commit and
+dispatch publication. A label-triggered dispatch without an approved candidate
+stops before building. The reusable installer builds retain Windows Artifact
+Signing, signature and isolated-install checks.
 Only publication has `contents: write`. Releases carry the Windows NSIS
-installer, Linux x64 AppImage and unsigned Apple Silicon ZIP, source metadata
+installer, Linux x64 AppImage and notarized Apple Silicon ZIP, source metadata
 and shared `SHA256SUMS`. Windows/Linux updater manifests and the Windows
 blockmap publish with the verified installer bytes. An `X.Y.Z-rc.N` version
 publishes a prerelease without moving latest; stable versions become latest.
@@ -160,8 +164,7 @@ Stable requests `latest.yml` or `latest-linux.yml`. RC builds select the
 highest published matching prerelease and request `rc.yml` or `rc-linux.yml`
 from its tag. Neither channel allows downgrades. Missing feeds leave the app
 usable. Downloads require electron-updater SHA512 checks; Windows also checks
-the existing publisher signature. macOS self-update remains disabled until
-signed/notarized releases exist.
+the existing publisher signature. macOS self-update remains disabled.
 
 `DINKSTER_UPDATE_FEED_URL` accepts credential-free HTTPS or loopback HTTP for
 validation without changing the channel. On Linux run the AppImage from a

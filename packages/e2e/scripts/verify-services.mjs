@@ -1076,7 +1076,16 @@ try {
           .poll(
             async () => {
               try {
-                return (await fetch(`http://127.0.0.1:${port}/json/version`)).ok
+                // The debugger listens before Desktop finishes startup and creates Home.
+                const response = await fetch(
+                  `http://127.0.0.1:${port}/json/list`,
+                )
+                return (
+                  response.ok &&
+                  (await response.json()).some(
+                    (target) => target.type === 'page',
+                  )
+                )
               } catch {
                 return false
               }

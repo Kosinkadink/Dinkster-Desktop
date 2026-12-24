@@ -29,14 +29,11 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@decimalturn/toml-patch": "3.0.4",
     "electron-updater": "^6.6.2",
     "extract-zip": "2.0.1",
-    "http-proxy": "^1.18.1",
     "semver": "^7.8.5"
   },
   "devDependencies": {
-    "@types/http-proxy": "^1.17.16",
     "@types/node": "^22.10.0",
     "@types/semver": "^7.8.0",
     "electron": "^37.2.6",
@@ -103,7 +100,9 @@
         }
       ],
       "forceCodeSigning": false,
-      "signExts": ["!wxc-exec.exe"],
+      "signExts": [
+        "!wxc-exec.exe"
+      ],
       "artifactName": "Dinkster-Desktop-${version}-Setup.${ext}"
     },
     "nsis": {
@@ -133,7 +132,14 @@
       "notarize": false
     },
     "linux": {
-      "target": [{ "target": "AppImage", "arch": ["x64"] }],
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
       "artifactName": "Dinkster-Desktop-${version}-linux-${arch}.${ext}",
       "icon": "resources/branding/raster/color/512.png",
       "executableName": "dinkster-desktop",

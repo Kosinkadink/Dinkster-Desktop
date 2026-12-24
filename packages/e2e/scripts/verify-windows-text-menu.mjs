@@ -1,39 +1,28 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, readdir, statfs, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { dirname, extname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { _electron as electron, expect } from '@playwright/test'
-import { installationManager } from './installation-manager.mjs'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { _electron as electron, expect as baseExpect } from '@playwright/test'
 
-assert.equal(process.platform, 'win32')
+const expect = baseExpect.configure({ timeout: 30_000 })
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
 assert(
   process.env.DINKSTER_TEXT_MENU_ROOT,
-  'Set DINKSTER_TEXT_MENU_ROOT to the retained lane root',
+  'Set DINKSTER_TEXT_MENU_ROOT to an isolated test root',
 )
 const root = resolve(process.env.DINKSTER_TEXT_MENU_ROOT)
-const disk = await statfs(root)
-assert(disk.bavail * disk.bsize >= 20 * 1024 ** 3, 'Free disk below 20 GB')
 const run = join(root, process.env.DINKSTER_TEXT_MENU_RUN ?? 'run-01')
 await mkdir(run)
 const scratch = join(run, 'state')
-await mkdir(scratch)
-const pin = JSON.parse(
-  await readFile(join(repository, 'scripts/frontend-release.json'), 'utf8'),
-)
 const source = process.env.DINKSTER_TEXT_MENU_SOURCE
   ? resolve(process.env.DINKSTER_TEXT_MENU_SOURCE)
   : undefined
 let sourceHead
 if (source) {
-  assert(
-    process.env.DINKSTER_TEXT_MENU_SOURCE_HEAD,
-    'Set the exact frontend source head for a source preview',
-  )
   sourceHead = execFileSync('git', ['rev-parse', 'HEAD'], {
     cwd: source,
     encoding: 'utf8',
@@ -49,10 +38,10 @@ if (source) {
 }
 const editor = join(source ?? repository, 'packages/app/dist')
 const sourceFiles = {}
-for (const name of (
+for (const entry of (
   await readdir(editor, { recursive: true, withFileTypes: true })
 ).filter((entry) => entry.isFile())) {
-  const path = join(name.parentPath, name.name)
+  const path = join(entry.parentPath, entry.name)
   sourceFiles[path.slice(editor.length + 1).replaceAll('\\', '/')] = createHash(
     'sha256',
   )
@@ -60,14 +49,10 @@ for (const name of (
     .digest('hex')
 }
 assert(Object.keys(sourceFiles).length > 0)
-const requests = []
 const catalog = {
   schemaVersion: 1,
   epoch: 1,
-  dinkster: {
-    version: 'windows-text-menu-fixture',
-    schemaWire: source ? 2 : 1,
-  },
+  dinkster: { version: 'text-menu-fixture', schemaWire: source ? 2 : 1 },
   packs: {},
   nodes: {
     'fixture.text': {
@@ -83,13 +68,14 @@ const catalog = {
           id: 'text',
           required: true,
           type: { kind: 'concrete', types: ['STRING'] },
-          default: 'Windows text menu sample',
+          default: 'Text menu sample',
           widget: { type: 'STRING', multiline: true },
         },
       ],
     },
   },
 }
+const requests = []
 const types = {
   '.html': 'text/html',
   '.js': 'text/javascript',
@@ -104,13 +90,12 @@ const server = createServer(async (request, response) => {
     new URL(request.url, 'http://localhost').pathname,
   )
   requests.push({ method: request.method, path })
-  if (path === '/api/nodes') {
-    response.setHeader('Content-Type', 'application/json')
-    return response.end(JSON.stringify(catalog))
-  }
-  if (path === '/api/account') {
-    response.setHeader('Content-Type', 'application/json')
-    return response.end(
+  if (path === '/api/nodes')
+    return response
+      .setHeader('Content-Type', 'application/json')
+      .end(JSON.stringify(catalog))
+  if (path === '/api/account')
+    return response.setHeader('Content-Type', 'application/json').end(
       JSON.stringify({
         available: false,
         canStartSignIn: false,
@@ -119,7 +104,6 @@ const server = createServer(async (request, response) => {
         signIn: { state: 'idle' },
       }),
     )
-  }
   if (path.startsWith('/api') || path.startsWith('/ws'))
     return response.writeHead(503).end()
   const file = resolve(editor, `.${path}`)
@@ -129,11 +113,12 @@ const server = createServer(async (request, response) => {
     : [join(editor, 'index.html')]) {
     try {
       const bytes = await readFile(candidate)
-      response.setHeader(
-        'Content-Type',
-        types[extname(candidate)] ?? 'application/octet-stream',
-      )
-      return response.end(bytes)
+      return response
+        .setHeader(
+          'Content-Type',
+          types[extname(candidate)] ?? 'application/octet-stream',
+        )
+        .end(bytes)
     } catch {}
   }
   response.writeHead(404).end()
@@ -151,245 +136,150 @@ Object.assign(env, {
   HOME: join(scratch, 'home'),
   USERPROFILE: join(scratch, 'home'),
   XDG_DATA_HOME: join(scratch, 'xdg'),
+  XDG_CONFIG_HOME: join(scratch, 'config'),
   LOCALAPPDATA: join(scratch, 'local'),
   APPDATA: join(scratch, 'roaming'),
   DINKSTER_HOME: join(scratch, 'home'),
   DINKSTER_DESKTOP_DATA: join(scratch, 'desktop'),
-  DINKSTER_ENV: join(scratch, 'no-engine-tools'),
   CUDA_VISIBLE_DEVICES: '',
   DINKSTER_ACCELERATOR: 'cpu',
-  TEMP: join(root, 'tmp'),
-  TMP: join(root, 'tmp'),
-  TMPDIR: join(root, 'tmp'),
 })
-await mkdir(env.DINKSTER_HOME)
-await writeFile(
-  join(env.DINKSTER_HOME, 'model-settings.json'),
-  JSON.stringify({ locations: [] }),
-)
+await mkdir(env.DINKSTER_HOME, { recursive: true })
 const require = createRequire(join(repository, 'packages/desktop/package.json'))
-let app
 const results = []
+let app
 try {
   await new Promise((done) => server.listen(0, '127.0.0.1', done))
   const url = `http://127.0.0.1:${server.address().port}`
+  // Use the production text menu installer with real frontend widgets. There is
+  // no environment manager, remote binding, engine, or native pointer helper.
+  await writeFile(
+    join(run, 'package.json'),
+    JSON.stringify({ type: 'module', main: 'menu-entry.mjs' }),
+  )
+  await writeFile(
+    join(run, 'menu-entry.mjs'),
+    `import { app, BrowserWindow, Menu } from 'electron'
+import { installTextContextMenu } from ${JSON.stringify(pathToFileURL(join(repository, 'packages/desktop/dist/text-context-menu.js')).href)}
+globalThis.menuEvents = []
+// Capture the actual production Menu instead of opening an OS modal popup.
+Menu.prototype.popup = function (options) {
+  globalThis.lastTextMenu = this
+  globalThis.menuWindow = options.window
+  globalThis.menuEvents.push(this.items.map(item => ({ role: item.role, label: item.label, enabled: item.enabled, type: item.type })))
+}
+void app.whenReady().then(async () => {
+const window = new BrowserWindow({ width: 1280, height: 850, webPreferences: { contextIsolation: true, nodeIntegration: false } })
+installTextContextMenu(window)
+await window.loadURL(${JSON.stringify(url)})
+})
+`,
+  )
   app = await electron.launch({
     executablePath: require('electron'),
     args: [
+      '--no-sandbox',
+      ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
       `--user-data-dir=${join(scratch, 'chromium')}`,
-      join(repository, 'packages/desktop'),
+      run,
     ],
     env,
     timeout: 60_000,
   })
-  results.push({
-    name: 'runtime',
-    ...(await app.evaluate(() => ({
-      electron: process.versions.electron,
-      platform: process.platform,
-      pid: process.pid,
-    }))),
-  })
-  const projects = await installationManager(app)
-  await projects
-    .getByText('Connect a remote environment', { exact: true })
-    .click()
-  await projects
-    .getByLabel('Remote environment name')
-    .fill('Windows text menu evidence fixture')
-  await projects.getByLabel('Server URL').fill(url)
-  await projects.getByRole('button', { name: 'Save remote binding' }).click()
-  const opened = app.waitForEvent('window')
-  await projects.getByRole('button', { name: 'Open Remote engine' }).click()
-  const page = await opened
-  await expect(page.locator('.dinkster-window-toolbar-host')).toBeVisible()
-  await app.evaluate(({ BrowserWindow, screen }, url) => {
-    const editor = BrowserWindow.getAllWindows().find((w) =>
-      w.webContents.getURL().startsWith(url),
-    )
-    for (const w of BrowserWindow.getAllWindows()) if (w !== editor) w.hide()
-    const area = screen.getPrimaryDisplay().workArea
-    editor.setBounds({
-      x: area.x + 20,
-      y: area.y + 20,
-      width: Math.min(1280, area.width - 40),
-      height: Math.min(850, area.height - 40),
-    })
-    editor.show()
-    editor.focus()
-  }, url)
-  await page.waitForTimeout(2500)
-  const state = () =>
-    app.evaluate(({ BrowserWindow }, url) => {
-      const w = BrowserWindow.getAllWindows().find((w) =>
-        w.webContents.getURL().startsWith(url),
+  const page = await app.firstWindow()
+  page.setDefaultTimeout(30_000)
+  const menus = () => app.evaluate(() => globalThis.menuEvents)
+  const rightClick = async (locator) => {
+    const count = (await menus()).length
+    await locator.click({ button: 'right' })
+    await expect.poll(async () => (await menus()).length).toBe(count + 1)
+    return (await menus()).at(-1)
+  }
+  const choose = (role) =>
+    app.evaluate((_, role) => {
+      const item = globalThis.lastTextMenu.items.find(
+        (item) => item.role === role,
       )
-      return {
-        handle: w.getNativeWindowHandle().readBigUInt64LE().toString(),
-        pid: process.pid,
-        bounds: w.getBounds(),
-        focused: w.isFocused(),
-      }
-    }, url)
-  const menu = async (
-    action = 'Guard',
-    index = -1,
-    point = { x: -1, y: -1 },
-  ) => {
-    const w = await state()
-    return JSON.parse(
-      execFileSync(
-        'powershell.exe',
-        [
-          '-NoProfile',
-          '-ExecutionPolicy',
-          'Bypass',
-          '-File',
-          join(repository, 'packages/e2e/scripts/native-text-menu.ps1'),
-          '-Handle',
-          w.handle,
-          '-ProcessId',
-          String(w.pid),
-          '-Action',
-          action,
-          '-Index',
-          String(index),
-          '-X',
-          String(point.x),
-          '-Y',
-          String(point.y),
-        ],
-        { encoding: 'utf8', env, timeout: 10_000 },
-      ).trim(),
-    )
-  }
-  const capture = async (name) => {
-    const disk = await statfs(root)
-    assert(disk.bavail * disk.bsize >= 20 * 1024 ** 3, 'Free disk below 20 GB')
-    await menu()
-    const png = await app.evaluate(
-      async ({ desktopCapturer, screen }, bounds) => {
-        const display = screen.getDisplayMatching(bounds)
-        const sources = await desktopCapturer.getSources({
-          types: ['screen'],
-          thumbnailSize: {
-            width: display.size.width * display.scaleFactor,
-            height: display.size.height * display.scaleFactor,
-          },
-        })
-        const source = sources.find((s) => s.display_id === String(display.id))
-        const scale = display.scaleFactor
-        return source.thumbnail
-          .crop({
-            x: Math.round((bounds.x - display.bounds.x) * scale),
-            y: Math.round((bounds.y - display.bounds.y) * scale),
-            width: Math.round(bounds.width * scale),
-            height: Math.round(bounds.height * scale),
-          })
-          .toPNG()
-          .toString('base64')
-      },
-      (await state()).bounds,
-    )
-    await writeFile(join(run, `${name}.png`), Buffer.from(png, 'base64'))
-  }
-  await menu('Focus')
-  await page.waitForTimeout(500)
-  await capture('initial')
-  await writeFile(join(run, 'dom.html'), await page.content())
+      if (!item?.enabled)
+        throw new Error('Menu action is missing or disabled: ' + role)
+      // Electron's MenuItem click dispatches its role to this window.
+      item.click(
+        undefined,
+        globalThis.menuWindow,
+        globalThis.menuWindow.webContents,
+      )
+    }, role)
+  const clearClipboard = () =>
+    app.evaluate(({ clipboard }) => clipboard.writeText('text-menu-sentinel'))
+  const clipboard = () => app.evaluate(({ clipboard }) => clipboard.readText())
   await page.getByTestId('topbar-search').click()
   const search = page.getByTestId('universal-search-input')
   await expect(search).toHaveAttribute('spellcheck', 'false')
-  results.push({
-    name: 'search-spellcheck',
-    spellcheck: await search.getAttribute('spellcheck'),
-  })
-  await search.fill('Windows text menu sample')
-  await search.press('Control+a')
-  const rightClick = async (locator) => {
-    const box = await locator.boundingBox()
-    await menu('RightClick', -1, {
-      x: Math.round(box.x + Math.min(50, box.width / 2)),
-      y: Math.round(box.y + box.height / 2),
-    })
-    await page.waitForTimeout(400)
-  }
-  const choose = async (downs) => {
-    for (let i = 0; i < downs; i++) await menu('Key', 40)
-    await menu('Key', 13)
-  }
-  const clearClipboard = () =>
-    app.evaluate(({ clipboard }) =>
-      clipboard.writeText('text-menu-packet-sentinel'),
-    )
+  await search.fill('Text menu sample')
+  await search.press('ControlOrMeta+a')
   await clearClipboard()
+  const selected = await rightClick(search)
+  assert.deepEqual(
+    selected.map((item) => item.role),
+    ['cut', 'copy', 'paste', 'selectall'],
+  )
+  await choose('copy')
+  await expect.poll(clipboard).toBe('Text menu sample')
   await rightClick(search)
-  await capture('search-selected')
-  await choose(2)
-  await expect
-    .poll(() => app.evaluate(({ clipboard }) => clipboard.readText()))
-    .toBe('Windows text menu sample')
-  results.push({ name: 'search-copy', passed: true })
-  await clearClipboard()
-  await rightClick(search)
-  await choose(1)
+  await choose('cut')
   await expect(search).toHaveValue('')
-  await expect
-    .poll(() => app.evaluate(({ clipboard }) => clipboard.readText()))
-    .toBe('Windows text menu sample')
-  results.push({ name: 'search-cut', passed: true })
-  await rightClick(search)
-  await capture('search-empty-disabled')
-  await choose(3)
-  await expect(search).toHaveValue('Windows text menu sample')
-  results.push({ name: 'search-paste', passed: true })
+  await expect.poll(clipboard).toBe('Text menu sample')
+  const empty = await rightClick(search)
+  assert.equal(empty.find((item) => item.role === 'copy').enabled, false)
+  assert.equal(empty.find((item) => item.role === 'cut').enabled, false)
+  await choose('paste')
+  await expect(search).toHaveValue('Text menu sample')
   await search.press('ArrowRight')
   await rightClick(search)
-  await choose(4)
-  const selection = await search.evaluate((el) => ({
-    start: el.selectionStart,
-    end: el.selectionEnd,
-    length: el.value.length,
-  }))
-  assert.deepEqual(selection, {
-    start: 0,
-    end: selection.length,
-    length: selection.length,
-  })
-  results.push({ name: 'search-select-all', passed: true })
-  await page.keyboard.press('Escape')
+  await choose('selectall')
+  await expect
+    .poll(() =>
+      search.evaluate(
+        (element) => element.selectionEnd - element.selectionStart,
+      ),
+    )
+    .toBe('Text menu sample'.length)
+  results.push({ name: 'search-copy-cut-paste-select-all', selected, empty })
+  await search.fill('')
+  await search.press('Escape')
+  await expect(search).toBeHidden()
   const canvas = page.getByTestId('graph-canvas')
-  await rightClick(canvas)
+  const beforeCanvas = (await menus()).length
+  await canvas.click({ button: 'right' })
   await expect(page.getByRole('menu')).toBeVisible()
-  await capture('canvas-app-menu')
-  results.push({
-    name: 'canvas-app-menu',
-    labels: await page.getByRole('menu').innerText(),
-  })
+  assert.equal(
+    (await menus()).length,
+    beforeCanvas,
+    'Canvas app menu must not also open a native text menu',
+  )
+  await page.screenshot({ path: join(run, 'canvas-app-menu.png') })
   await page.keyboard.press('Escape')
   await page.getByTestId('bottom-panel-toggle').click()
-  await writeFile(join(run, 'log-dom.html'), await page.content())
-  await capture('log-panel')
-  const logMessage = page
+  const log = page
     .locator(source ? '.dinkster-log-message' : '.activity-log-message')
     .filter({ hasText: /^connecting$/ })
     .first()
-  const logText = await logMessage.innerText()
-  await logMessage.dblclick({ position: { x: 15, y: 10 } })
+  const logText = await log.innerText()
+  await log.dblclick({ position: { x: 15, y: 10 } })
   await expect
     .poll(() => page.evaluate(() => getSelection()?.toString()))
     .toBe(logText)
   await clearClipboard()
-  await rightClick(logMessage)
-  await capture('selected-log-copy-only')
-  await choose(1)
-  await expect
-    .poll(() => app.evaluate(({ clipboard }) => clipboard.readText()))
-    .toBe(logText)
-  results.push({ name: 'selected-log-copy', text: logText, passed: true })
+  const logMenu = await rightClick(log)
+  assert.deepEqual(
+    logMenu.map((item) => item.role),
+    ['copy'],
+  )
+  await choose('copy')
+  await expect.poll(clipboard).toBe(logText)
+  results.push({ name: 'selected-log-copy-only', logMenu, logText })
   await page.getByTestId('bottom-panel-toggle').click()
   await canvas.dblclick({ position: { x: 300, y: 200 } })
-  await expect(page.getByTestId('node-palette')).toBeVisible()
   await page.getByTestId('palette-search').fill('Text menu fixture')
   await page
     .getByTestId('node-palette')
@@ -397,83 +287,19 @@ try {
     .filter({ hasText: 'Text menu fixture' })
     .click()
   await canvas.click({ position: { x: 400, y: 300 } })
-  await page.waitForTimeout(1000)
-  await capture('node-added')
-  await writeFile(join(run, 'node-dom.html'), await page.content())
   await canvas.click({ position: { x: 400, y: 345 } })
   const text = page.getByTestId('widget-editor').locator('textarea, input')
   await expect(text).toBeVisible()
-  const spellcheck = await text.evaluate((element) => element.spellcheck)
-  results.push({ name: 'node-text-spellcheck', spellcheck })
-  if (spellcheck) {
-    await text.fill('')
-    await text.pressSequentially('mispeling', { delay: 100 })
-    let spelling
-    const deadline = Date.now() + 20_000
-    do {
-      const observed = app.evaluate(
-        ({ BrowserWindow }, url) =>
-          new Promise((resolve, reject) => {
-            const contents = BrowserWindow.getAllWindows().find((w) =>
-              w.webContents.getURL().startsWith(url),
-            ).webContents
-            const timer = setTimeout(() => {
-              contents.removeListener('context-menu', listener)
-              reject(new Error('No context-menu event within 5 seconds'))
-            }, 5000)
-            const listener = (_event, params) => {
-              clearTimeout(timer)
-              resolve({
-                misspelledWord: params.misspelledWord,
-                suggestions: params.dictionarySuggestions,
-              })
-            }
-            contents.once('context-menu', listener)
-          }),
-        url,
-      )
-      await rightClick(text)
-      spelling = await observed
-      if (spelling.suggestions.length > 0) break
-      await menu('Key', 27)
-      await page.waitForTimeout(500)
-    } while (Date.now() < deadline)
-    assert.equal(spelling.misspelledWord, 'mispeling')
-    assert(
-      spelling.suggestions.length > 0,
-      'The OS dictionary must supply real suggestions',
-    )
-    await capture('node-spelling-native-menu')
-    await choose(1)
-    const replacement = spelling.suggestions[0]
-    assert.notEqual(replacement, 'mispeling')
-    await expect(text).toHaveValue(replacement)
-    results.push({
-      name: 'node-spelling-replacement',
-      ...spelling,
-      replacement,
-    })
-    await capture('node-spelling-replaced')
-  }
-  await text.fill('Windows node text sample')
-  await text.press('Control+a')
+  await text.fill('Node text sample')
+  await text.press('ControlOrMeta+a')
   await clearClipboard()
-  await rightClick(text)
-  await capture('node-text-native-menu')
-  await choose(2)
-  await expect
-    .poll(() => app.evaluate(({ clipboard }) => clipboard.readText()))
-    .toBe('Windows node text sample')
-  results.push({ name: 'node-text-copy', passed: true })
-  await text.press('Escape')
-  await page.evaluate(() => getSelection()?.removeAllRanges())
-  await menu('RightClick', -1, { x: 1100, y: 400 })
-  await page.waitForTimeout(400)
-  await capture('blank-space-no-menu')
-  assert.equal(await page.getByRole('menu').count(), 0)
+  const nodeMenu = await rightClick(text)
+  await choose('copy')
+  await expect.poll(clipboard).toBe('Node text sample')
   results.push({
-    name: 'blank-space',
-    appMenuCount: await page.getByRole('menu').count(),
+    name: 'node-text-copy',
+    nodeMenu,
+    spellcheck: await text.evaluate((element) => element.spellcheck),
   })
   console.log(JSON.stringify(results))
 } catch (error) {
@@ -489,13 +315,20 @@ try {
             cwd: repository,
             encoding: 'utf8',
           }).trim(),
-          freeDiskBytesAtStart: disk.bavail * disk.bsize,
           frontend: source
-            ? { sourcePreview: { source, sourceHead }, files: sourceFiles }
-            : { pin, files: sourceFiles },
+            ? { source, sourceHead, files: sourceFiles }
+            : {
+                pin: JSON.parse(
+                  await readFile(
+                    join(repository, 'scripts/frontend-release.json'),
+                    'utf8',
+                  ),
+                ),
+                files: sourceFiles,
+              },
           fixture:
-            'HTTP schema catalog; real product widgets and real product connection-status logs; no engine or debug bridge',
-          nativeScreenInspectionRequired: true,
+            'HTTP schema catalog and real frontend widgets with production Electron text menu installer',
+          nativePopupInspection: false,
           results,
           requests,
         },

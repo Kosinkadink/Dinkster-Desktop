@@ -1,35 +1,9 @@
-import type { DesktopProject, DesktopProjects } from './projects.js'
-import type { EnvironmentRequest, EnvironmentResult, SandboxReadiness } from './environment.js'
-import type { HardwareDetection, VariantPlan } from './hardware.js'
-import type { WslStatus } from './wsl.js'
-
-export interface ProjectDialogBridge {
-  wslStatus(): Promise<WslStatus>
-  prepareWsl(): Promise<WslStatus>
-  wslProjectRoot(id: string): Promise<string>
-  copyWslModels(): Promise<string | undefined>
-  list(): Promise<DesktopProjects>
-  save(project: DesktopProject): Promise<void>
-  sandbox(root: string): Promise<SandboxReadiness | undefined>
-  remove(projectId: string): Promise<void>
-  open(projectId: string, engineId: string): Promise<void>
-  inspect(request: EnvironmentRequest): Promise<{ result: EnvironmentResult; hardware: HardwareDetection; plan: VariantPlan }>
-  plan(project: DesktopProject, request: EnvironmentRequest): Promise<{ token?: string; result: EnvironmentResult }>
-  apply(token: string): Promise<EnvironmentResult>
-}
+import type { WslJob, WslStatus } from './wsl.js'
 
 export interface DesktopInfo {
   readonly appVersion: string
   readonly storageBytes: number
   readonly update: { readonly state: 'idle' | 'checking' | 'available' | 'ready' | 'current' | 'installing' | 'failed'; readonly detail: string }
-}
-
-export interface DesktopSystemCheck {
-  readonly platform: string
-  readonly architecture: string
-  readonly freeBytes: number
-  readonly totalBytes: number
-  readonly gpu: { readonly available: boolean; readonly name?: string; readonly driver?: string; readonly memoryMiB?: number }
 }
 
 export type DesktopPanelPlacement = 'dock' | 'rail' | 'bottom'
@@ -64,30 +38,6 @@ export interface DesktopConnectionCredentials {
   readonly custody: boolean
   /** Profile ids that have a stored credential. */
   readonly profiles: readonly string[]
-}
-
-export interface DesktopRemoteWorkerMemory {
-  readonly device: string
-  readonly size: string
-}
-
-export interface DesktopRemoteWorker {
-  readonly name: string
-  readonly endpoint: string
-  readonly tokenFile: string
-  readonly tlsCaFile?: string
-  readonly nodes?: readonly string[]
-  readonly memory: readonly DesktopRemoteWorkerMemory[]
-}
-
-export interface DesktopRemoteWorkerFileChoice {
-  readonly path: string
-  readonly grant: string
-}
-
-export interface DesktopRemoteWorkerSave extends DesktopRemoteWorker {
-  readonly tokenFileGrant?: string
-  readonly tlsCaFileGrant?: string
 }
 
 export interface DesktopFileCapabilities {
@@ -143,6 +93,13 @@ export type DesktopSaveResult =
   | { readonly status: 'closed' }
 
 export interface DesktopBridge {
+  wslStatus(): Promise<WslStatus>
+  prepareWsl(): Promise<WslJob>
+  wslProjectRoot(id: string): Promise<string>
+  copyWslModels(): Promise<WslJob | undefined>
+  activeWslJob(): Promise<WslJob | undefined>
+  wslJob(id: string): Promise<WslJob>
+  cancelWslJob(id: string): Promise<WslJob>
   saveFile(bytes: Uint8Array, suggestedName: string): Promise<DesktopSaveResult>
   locale(): Promise<string>
   info(): Promise<DesktopInfo>
@@ -155,9 +112,6 @@ export interface DesktopBridge {
   resolveDroppedFile(backendUrl: string, file: File): Promise<DesktopDroppedFileResult>
   importFile(backendUrl: string, file: File, destination: DesktopFileImport, transfer?: { id: string; onProgress(progress: DesktopFileImportProgress): void }): Promise<DesktopFileImportResult>
   cancelFileImport(id: string): Promise<void>
-  systemCheck(): Promise<DesktopSystemCheck>
-  clearCache(): Promise<void>
-  exportSupportReport(): Promise<string | undefined>
   windowContext(): Promise<DesktopWindowContext>
   windowLayout(): Promise<DesktopWindowLayout>
   openWorkflowWindow(workflowId: string, x?: number, y?: number): Promise<void>
@@ -174,10 +128,6 @@ export interface DesktopBridge {
    */
   retireConnectionProfile(profileId: string): Promise<void>
   connectionCredentials(): Promise<DesktopConnectionCredentials>
-  remoteWorkers(): Promise<readonly DesktopRemoteWorker[]>
-  saveRemoteWorker(worker: DesktopRemoteWorkerSave): Promise<void>
-  removeRemoteWorker(name: string): Promise<void>
-  chooseRemoteWorkerFile(kind: 'token' | 'tls-ca'): Promise<DesktopRemoteWorkerFileChoice | undefined>
   takeDeepLinks(): Promise<readonly DesktopDeepLink[]>
   onInfo(listener: (info: DesktopInfo) => void): () => void
   onWindowLayout(listener: (layout: DesktopWindowLayout) => void): () => void

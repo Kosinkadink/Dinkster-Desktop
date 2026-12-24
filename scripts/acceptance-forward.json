@@ -1,0 +1,10 @@
+{
+  "channel": "nightly",
+  "engineRelease": "sha256:8ca6835e53a233a9127a7ca4eeec092a8213754d6d82974de698d874e892afb2",
+  "toolsManifestSha256": "d0e6a0b009771519e8887005f30ea9c940264265de2129e53c8b08d54bf755dc",
+  "sourceCommit": "4dac4e2e24b2f424658e9dd08c926d84b575e5a4",
+  "frontend": {
+    "version": "0.1.2.dev3004",
+    "sha256": "42523e388e7e2c09450ff77cd00383b94e78c91b3de3f0ce2642aa80f2e795a2"
+  }
+}

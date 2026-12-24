@@ -1,10 +1,10 @@
 {
-  "channel": "nightly",
-  "engineRelease": "sha256:fb43d34cbbcec1d5437a65486c23dc8deae75c0c52bb045e1f7cc2b1ace4cd92",
-  "toolsManifestSha256": "9c2cb1ba2dba7b909a34153af27013172ef6d38b2694b6e1367fb678b6092f8b",
-  "sourceCommit": "70be7aa260077ea493861b9fc4ad99425360d05d",
+  "channel": "stable",
+  "engineRelease": "sha256:f4ba1777bbc20e6f133d05bfa1d06f92ed7b39d21db60843007952c4c24408ff",
+  "toolsManifestSha256": "5afabb7de87439e279a0e13ede1ad3c42e33da5255b67dd55b90ff67eaff3bf7",
+  "sourceCommit": "2fa1eefcdc7dc575e7cd53a3b2a0fae3c8f5b833",
   "frontend": {
-    "version": "0.1.1.dev2975",
-    "sha256": "0886db3cc348b1ce76b151042ae22c2a7917b253faf2cd8caa39475f0633547f"
+    "version": "0.1.1",
+    "sha256": "72d0d34f99e03c6dd7d7934a3c8a294b976b81731b19ee64fe2cbb299dad9ffb"
   }
 }

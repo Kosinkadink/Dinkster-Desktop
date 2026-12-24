@@ -18,7 +18,7 @@ permissions:
 jobs:
   stable-project:
     if: ${{ !github.event.pull_request.draft }}
-    name: Packaged signed ${{ inputs.acceptance_candidate && 'candidate' || 'Stable fixture' }} - ${{ matrix.os }}
+    name: Packaged signed ${{ inputs.acceptance_candidate && 'candidate' || 'Stable' }} - ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -106,9 +106,6 @@ jobs:
             ${{ runner.temp }}/signed-stable-project/*.png
             ${{ runner.temp }}/signed-stable-project/*.json
             ${{ runner.temp }}/signed-stable-project/*.log
-            ${{ runner.temp }}/signed-stable-project/stable-starting-fixture/*.json
-            ${{ runner.temp }}/signed-stable-project/stable-starting-fixture/*.log
-            ${{ runner.temp }}/signed-stable-project/stable-starting-fixture/locks/*.json
             ${{ runner.temp }}/signed-stable-project/project/runtime/**/*.log
           retention-days: 7
           if-no-files-found: ignore

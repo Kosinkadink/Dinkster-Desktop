@@ -342,28 +342,26 @@ async function configuration(directory) {
       // The supervisor's .lock is an OS coordination handle, not configuration.
       else if (
         entry.name !== '.lock' &&
-        /\.(json|toml|lock)$/.test(entry.name)
+        (entry.name === 'current' || /\.(json|toml|lock)$/.test(entry.name))
       ) {
         const bytes = await readFile(join(path, entry.name))
         assert(
           !/DINKSTER_SERVICES|"services"\s*:|\[QA\]/.test(bytes.toString()),
           `Persisted services in ${name}`,
         )
-        // Process state, node tables, attachment locks and derived mount indexes
-        // change on engine start, but must pass the persisted-services scan above.
+        // Engine working selection and indexes can change on the first start of
+        // an updated engine. Scan runtime state for services without comparing it
+        // as configuration; generation records, locks and current must stay equal.
         if (
           !name.startsWith('runtime/') &&
           !name.startsWith('node-tables/') &&
+          !name.startsWith('engine-state/') &&
           name !== 'dinkster-library/.engine.lock' &&
           !/^dinkster-library\/engine-lifetime-[0-9a-f]{32}-[0-9a-f]{32}\.lock$/.test(
             name,
           ) &&
-          !/^engine-state\/[^/]+\/\.working-[0-9a-f]{32}\.lock$/.test(name) &&
           !/^dinkster-library\/helper-[0-9a-f-]{36}\.lock$/.test(name) &&
           name !== 'dinkster-library/worker-state/mounts-snapshot.json' &&
-          !/^engine-state\/[^/]+\/working-[0-9a-f]{32}\/worker-state\/mounts-snapshot\.json$/.test(
-            name,
-          ) &&
           !/^dinkster-library\/worker-state\/asset-indexes\/[^/]+\.json$/.test(
             name,
           ) &&
@@ -671,6 +669,26 @@ try {
       runtimeRoots.set(channel, join(project.root, 'runtime'))
       if (switching) {
         assert.equal(project.root, receipt.installations[0].root)
+        const fromVersion = receipt.installations[0].engine.version
+        const toVersion = selected.manifest.version
+        const comparison = await promisify(execFile)(
+          tools.python,
+          [
+            '-I',
+            '-c',
+            'import json,sys; from packaging.version import Version; print(json.dumps(Version(sys.argv[2]) > Version(sys.argv[1])))',
+            fromVersion,
+            toVersion,
+          ],
+          { env, timeout: 30_000 },
+        )
+        receipt.channelSwitch.fromEngineVersion = fromVersion
+        receipt.channelSwitch.toEngineVersion = toVersion
+        assert.equal(
+          JSON.parse(comparison.stdout),
+          true,
+          `Forward upgrade requires a newer engine: ${fromVersion} -> ${toVersion}`,
+        )
         const previous = (
           await readFile(join(project.root, 'current'), 'utf8')
         ).trim()
@@ -728,30 +746,6 @@ try {
           previous,
           current,
         }
-      } else if (channelSwitch && channel === 'stable') {
-        // Keep the approved starting set separate from automatic Stable setup.
-        const directory = join(root, 'stable-starting-fixture')
-        const prepared = await promisify(execFile)(
-          tools.python,
-          [
-            '-I',
-            '-B',
-            join(repository, 'packages/e2e/scripts/setup-stable-fixture.py'),
-            project.root,
-            directory,
-            { win32: 'win-cpu', linux: 'linux-cpu', darwin: 'mac-arm64' }[
-              process.platform
-            ],
-          ],
-          { env, timeout: 50 * 60_000, maxBuffer: 4 * 1024 * 1024 },
-        ).catch((error) => {
-          receipt.channelSwitch.fixtureFailure = {
-            stdout: error.stdout,
-            stderr: error.stderr,
-          }
-          throw error
-        })
-        receipt.channelSwitch.startingFixture = JSON.parse(prepared.stdout)
       } else {
         const home = await launch('production', installedRoot)
         const request = {

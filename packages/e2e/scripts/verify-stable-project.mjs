@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { execFile, execFileSync, spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { appendFileSync } from 'node:fs'
 import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join, resolve } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-import { promisify } from 'node:util'
+import { pathToFileURL } from 'node:url'
 import { _electron as electron, expect } from '@playwright/test'
 import { acquireEnvironmentTools } from '../../desktop/dist/environment-tools.js'
 import toolsPin from '../../desktop/src/environment-tools-release.json' with { type: 'json' }
@@ -346,39 +345,7 @@ try {
     })
     await assert.rejects(stat(installation), { code: 'ENOENT' })
   }
-  if (!candidate) {
-    receipt.preparation = 'approved full36 Stable fixture'
-    receipt.automaticStableSetup = {
-      result: 'FAIL',
-      rerun: false,
-      evidence:
-        'https://github.com/Kosinkadink/Dinkster-Desktop/actions/runs/50881292826',
-      attribution:
-        'https://github.com/Kosinkadink/comfy-vibe-station/issues/1791',
-      observation:
-        'Prior automatic setup selected incompatible MiniMax0.0.38/Models0.0.27; separate from this fixture-based reveal run',
-    }
-    // Home owns this library through Desktop's pinned tools. An older channel's
-    // helper cannot reopen a library already initialized by the current Home.
-    const prepared = await promisify(execFile)(
-      bootstrap.python,
-      [
-        '-I',
-        '-B',
-        fileURLToPath(new URL('./setup-stable-fixture.py', import.meta.url)),
-        installation,
-        join(root, 'stable-starting-fixture'),
-        { win32: 'win-cpu', linux: 'linux-cpu', darwin: 'mac-arm64' }[
-          process.platform
-        ],
-      ],
-      { env, timeout: 50 * 60_000, maxBuffer: 4 * 1024 * 1024 },
-    ).catch((error) => {
-      receipt.fixtureFailure = { stdout: error.stdout, stderr: error.stderr }
-      throw error
-    })
-    receipt.startingFixture = JSON.parse(prepared.stdout)
-  } else {
+  {
     const planned = await page.request.get(`${homeUrl}/supervisor/setup`, {
       params: {
         root: installation,

@@ -14,8 +14,6 @@ on:
       - 'packages/desktop/package.json'
       - 'packages/e2e/scripts/verify-desktop-install.mjs'
       - 'packages/e2e/scripts/verify-services.mjs'
-      - 'packages/e2e/scripts/setup-stable-fixture.py'
-      - 'packages/e2e/fixtures/**'
       - 'packages/e2e/scripts/verify-wsl-project.mjs'
       - 'packages/e2e/scripts/verify-stable-project.mjs'
       - 'packages/e2e/scripts/acceptance-candidate.mjs'
@@ -110,7 +108,7 @@ jobs:
                 smoke=true ;;
             esac
             case "$path" in
-              packages/e2e/scripts/verify-stable-project.mjs|packages/e2e/scripts/setup-stable-fixture.py|packages/e2e/fixtures/*|packages/e2e/scripts/acceptance-candidate.mjs|packages/e2e/scripts/forward-mirror.mjs|scripts/acceptance-candidate.json)
+              packages/e2e/scripts/verify-stable-project.mjs|packages/e2e/scripts/acceptance-candidate.mjs|packages/e2e/scripts/forward-mirror.mjs|scripts/acceptance-candidate.json)
                 stable=true ;;
             esac
             case "$path" in
@@ -118,7 +116,7 @@ jobs:
                 updater=true ;;
             esac
             case "$path" in
-              .github/workflows/verify-services.yml|packages/desktop/src/*|packages/e2e/scripts/verify-services.mjs|packages/e2e/scripts/setup-stable-fixture.py|packages/e2e/fixtures/*|packages/e2e/scripts/acceptance-candidate.mjs|packages/e2e/scripts/verify-wsl-project.mjs|scripts/frontend-release.json|scripts/acceptance-candidate.json)
+              .github/workflows/verify-services.yml|packages/desktop/src/*|packages/e2e/scripts/verify-services.mjs|packages/e2e/scripts/acceptance-candidate.mjs|packages/e2e/scripts/verify-wsl-project.mjs|scripts/frontend-release.json|scripts/acceptance-candidate.json)
                 if [ "$EVENT" = pull_request ]; then services=true; fi ;;
             esac
           done < "$RUNNER_TEMP/desktop-changed-paths"

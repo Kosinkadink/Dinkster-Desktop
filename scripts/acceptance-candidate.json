@@ -1,0 +1,10 @@
+{
+  "channel": "stable",
+  "engineRelease": "sha256:f4ba1777bbc20e6f133d05bfa1d06f92ed7b39d21db60843007952c4c24408ff",
+  "toolsManifestSha256": "5afabb7de87439e279a0e13ede1ad3c42e33da5255b67dd55b90ff67eaff3bf7",
+  "sourceCommit": "2fa1eefcdc7dc575e7cd53a3b2a0fae3c8f5b833",
+  "frontend": {
+    "version": "0.1.1",
+    "sha256": "72d0d34f99e03c6dd7d7934a3c8a294b976b81731b19ee64fe2cbb299dad9ffb"
+  }
+}

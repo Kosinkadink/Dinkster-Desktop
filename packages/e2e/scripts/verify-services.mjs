@@ -927,9 +927,17 @@ try {
         assert.equal(typeof installationFrontend, 'string')
         const editorUrl = new URL(installationFrontend)
         editorUrl.searchParams.set('dinksterProject', 'default')
-        await engine.evaluate((url) => {
-          location.href = url
-        }, editorUrl.href)
+        // Home can replace the document while restoring the previous workspace.
+        // Playwright resumes the wait in the new document if that happens.
+        await engine.waitForFunction(
+          (url) => {
+            if (document.readyState !== 'complete') return false
+            if (location.href !== url) location.href = url
+            return true
+          },
+          editorUrl.href,
+          { timeout: 5000 },
+        )
         await expect(engine).toHaveURL(editorUrl.href)
         progress('engine opened; checking canvas', channel, selection)
         await expect(engine.getByTestId('graph-canvas')).toBeVisible({

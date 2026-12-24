@@ -46,7 +46,7 @@ jobs:
           dest: ${{ runner.tool_cache }}/setup-pnpm
       - uses: actions/setup-node@v4
         with:
-          node-version: 26.12.0
+          node-version: 26.15.1
       - run: pnpm install --frozen-lockfile
       - name: Build Windows harness dependencies
         if: runner.os == 'Windows'

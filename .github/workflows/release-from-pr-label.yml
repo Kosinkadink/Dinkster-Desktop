@@ -32,7 +32,7 @@ jobs:
           fetch-depth: 2
       - uses: actions/setup-node@v4
         with:
-          node-version: 26.12.0
+          node-version: 26.15.1
       - name: Tag the changed version and dispatch publication
         env:
           GH_TOKEN: ${{ github.token }}

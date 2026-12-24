@@ -47,7 +47,7 @@ jobs:
           dest: ${{ runner.tool_cache }}/setup-pnpm
       - uses: actions/setup-node@v4
         with:
-          node-version: 26.12.0
+          node-version: 26.15.1
       - run: pnpm install --frozen-lockfile
       - name: Select disposable verification directory
         run: '"DINKSTER_VERIFY_WORK=$(Join-Path $env:RUNNER_TEMP published-update)" >> $env:GITHUB_ENV'
@@ -145,7 +145,7 @@ jobs:
           dest: ${{ runner.tool_cache }}/setup-pnpm
       - uses: actions/setup-node@v4
         with:
-          node-version: 26.12.0
+          node-version: 26.15.1
       - run: pnpm install --frozen-lockfile
       - run: sudo apt-get update && sudo apt-get install -y xvfb openbox wmctrl libasound2t64 libatk-bridge2.0-0 libgbm1
       - run: echo "DINKSTER_VERIFY_WORK=$RUNNER_TEMP/published-update" >> "$GITHUB_ENV"

@@ -33,11 +33,68 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: node scripts/publish-desktop.mjs validate
 
-  build:
+  mac:
     needs: validate
+    environment: mac-promotion
+    runs-on: macos-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      approved: ${{ steps.check.outputs.approved }}
+      team: ${{ steps.check.outputs.team }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.validate.outputs.source }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 26.15.1
+      - name: Require a successful rehearsal on the tagged main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ vars.MAC_RUN }}
+          SOURCE: ${{ needs.validate.outputs.source }}
+        run: |
+          [[ "$RUN" =~ ^[1-9][0-9]*$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" | jq -e --arg sha "$SOURCE" '
+            .path == ".github/workflows/release-desktop.yml" and .event == "workflow_dispatch" and
+            .head_branch == "main" and .head_sha == $sha and .conclusion == "success"'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: desktop-mac-candidate
+          github-token: ${{ github.token }}
+          run-id: ${{ vars.MAC_RUN }}
+          path: candidate
+      - name: Require approved bytes and independently verify signature, team and ticket
+        id: check
+        env:
+          DESKTOP_SOURCE_COMMIT: ${{ needs.validate.outputs.source }}
+          APPROVED_SHA256: ${{ vars.MAC_SHA256 }}
+          MAC_TEAM: ${{ vars.MAC_TEAM }}
+          CANDIDATE_KEY: ${{ secrets.CANDIDATE_KEY }}
+        run: |
+          node scripts/mac-candidate.mjs promote candidate/candidate.bin macos-release
+          unset CANDIDATE_KEY
+          python3 -I scripts/mac-release.py verify
+          echo "approved=$APPROVED_SHA256" >> "$GITHUB_OUTPUT"
+          echo "team=$MAC_TEAM" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: desktop-approved-mac
+          path: |
+            macos-release/*-macos-arm64.zip
+            macos-release/desktop-macos-release.json
+          if-no-files-found: error
+
+  build:
+    needs: [validate, mac]
     uses: ./.github/workflows/release-desktop.yml
     with:
       source: ${{ needs.validate.outputs.source }}
+      publishing: true
 
   sign:
     needs: [validate, build]
@@ -137,40 +194,16 @@ jobs:
             packages/desktop/release/SHA256SUMS
           retention-days: 14
           if-no-files-found: error
-      - name: Acquire the verified unsigned Mac installer
+      - name: Acquire the approved Mac installer
         uses: actions/download-artifact@v4
         with:
-          name: desktop-unsigned-macos-arm64
+          name: desktop-approved-mac
           path: packages/desktop/macos-release
       - name: Acquire the verified Linux AppImage
         uses: actions/download-artifact@v4
         with:
           name: desktop-linux-installer
           path: packages/desktop/linux-release
-      - name: Verify the Mac installer belongs to this release
-        shell: bash
-        run: |
-          node --input-type=module <<'JS'
-          import assert from 'node:assert/strict';
-          import { createHash } from 'node:crypto';
-          import { appendFileSync, readFileSync } from 'node:fs';
-          const pkg = JSON.parse(readFileSync('packages/desktop/package.json', 'utf8'));
-          const metadata = JSON.parse(readFileSync('packages/desktop/macos-release/desktop-macos-release.json', 'utf8'));
-          assert.equal(metadata.repository, 'Kosinkadink/Dinkster-Desktop');
-          assert.equal(metadata.commit, process.env.DESKTOP_SOURCE_COMMIT);
-          assert.equal(metadata.version, pkg.version);
-          assert.deepEqual(metadata.frontend, JSON.parse(readFileSync('scripts/frontend-release.json', 'utf8')));
-          const name = `Dinkster-Desktop-${pkg.version}-macos-arm64.zip`;
-          assert.equal(metadata.archive, name);
-          assert.deepEqual(metadata.platform, { os: 'macos', arch: 'arm64' });
-          assert.equal(metadata.signed, false);
-          assert.equal(metadata.notarized, false);
-          const bytes = readFileSync(`packages/desktop/macos-release/${name}`);
-          const sha256 = createHash('sha256').update(bytes).digest('hex');
-          assert.equal(metadata.size, bytes.length);
-          assert.equal(metadata.sha256, sha256);
-          appendFileSync('packages/desktop/release/SHA256SUMS', `${sha256}  ${name}\n`);
-          JS
       - name: Keep the complete verified release asset set
         uses: actions/upload-artifact@v4
         with:
@@ -191,7 +224,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [validate, sign]
+    needs: [validate, mac, sign]
     runs-on: ${{ fromJSON(vars.CI_RUNNERS).linux }}
     timeout-minutes: 15
     permissions:
@@ -219,6 +252,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
           DESKTOP_SOURCE_COMMIT: ${{ needs.validate.outputs.source }}
+          APPROVED_SHA256: ${{ needs.mac.outputs.approved }}
+          MAC_TEAM: ${{ needs.mac.outputs.team }}
         run: node scripts/publish-desktop.mjs publish
 
   verify-published:

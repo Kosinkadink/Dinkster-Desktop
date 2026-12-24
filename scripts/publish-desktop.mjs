@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
+import { validateMac } from './mac-candidate.mjs'
 
 const repository = 'Kosinkadink/Dinkster-Desktop'
 const tag = process.env.RELEASE_TAG
@@ -95,20 +96,27 @@ if (mode === 'validate') {
   )
   assert.deepEqual(linux.platform, { os: 'linux', arch: 'x64' })
   assert.equal(windows.archive, `Dinkster-Desktop-${pkg.version}-Setup.exe`)
-  assert.equal(mac.archive, `Dinkster-Desktop-${pkg.version}-macos-arm64.zip`)
-  assert.deepEqual(mac.platform, { os: 'macos', arch: 'arm64' })
-  assert.equal(mac.signed, false)
-  assert.equal(mac.notarized, false)
+  validateMac(
+    mac,
+    readFileSync(
+      join(
+        root,
+        'macos-release',
+        `Dinkster-Desktop-${pkg.version}-macos-arm64.zip`,
+      ),
+    ),
+    source,
+    process.env.MAC_TEAM,
+    process.env.APPROVED_SHA256,
+  )
   const frontend = JSON.parse(
     readFileSync('scripts/frontend-release.json', 'utf8'),
   )
-  assert.deepEqual(mac.frontend, frontend)
   assert.deepEqual(linux.frontend, frontend)
   const checksum = (path) =>
     createHash('sha256').update(readFileSync(path)).digest('hex')
   for (const [folder, metadata] of [
     ['release', windows],
-    ['macos-release', mac],
     ['linux-release', linux],
   ]) {
     assert.equal(metadata.repository, repository)

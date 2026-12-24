@@ -115,6 +115,12 @@
     "mac": {
       "icon": "resources/branding/platform/dinkster.icns",
       "category": "public.app-category.graphics-design",
+      "extraResources": [
+        {
+          "from": "src/environment-tools-release.json",
+          "to": "mac-tools-release.json"
+        }
+      ],
       "target": [
         {
           "target": "zip",

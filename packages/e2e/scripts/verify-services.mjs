@@ -1,19 +1,29 @@
 import assert from 'node:assert/strict'
-import { installationManager } from './installation-manager.mjs'
 import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { appendFileSync } from 'node:fs'
-import { copyFile, mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
+import {
+  copyFile,
+  mkdir,
+  readFile,
+  readdir,
+  stat,
+  writeFile,
+} from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
-import { dirname, join, resolve } from 'node:path'
+import { delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { _electron as electron, chromium, expect } from '@playwright/test'
+import { readCandidate, readSignedRelease } from './acceptance-candidate.mjs'
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
 const sourceOnly = process.env.DINKSTER_SERVICES_SOURCE_ONLY === '1'
 const wsl = process.env.DINKSTER_SERVICES_HOST === 'wsl2'
+const candidate = readCandidate(process.env.DINKSTER_ACCEPTANCE_CANDIDATE)
+const channelSwitch = process.env.DINKSTER_ACCEPTANCE_SWITCH === '1'
+if (channelSwitch) assert.equal(candidate?.channel, 'nightly')
 if (wsl) assert.equal(process.platform, 'win32')
 if (!sourceOnly)
   assert.equal(
@@ -32,6 +42,8 @@ const executablePath = process.env.DINKSTER_DESKTOP_EXECUTABLE
   : createRequire(join(repository, 'packages/desktop/package.json'))('electron')
 const baseArgs = [
   '--no-sandbox',
+  // Hosted macOS checks must not wait for an interactive Keychain prompt.
+  ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
   `--user-data-dir=${join(root, 'electron')}`,
   ...(process.env.DINKSTER_DESKTOP_EXECUTABLE
     ? []
@@ -47,26 +59,49 @@ const env = Object.fromEntries(
   ),
 )
 Object.assign(env, {
+  HOME: join(root, 'home'),
+  USERPROFILE: join(root, 'home'),
+  DINKSTER_HOME: join(root, 'home'),
   DINKSTER_DESKTOP_DATA: join(root, 'data'),
   DINKSTER_ACCELERATOR: 'cpu',
   CUDA_VISIBLE_DEVICES: '',
   XDG_DATA_HOME: join(root, 'xdg-data'),
+  XDG_CONFIG_HOME: join(root, 'xdg-config'),
   XDG_CACHE_HOME: join(root, 'xdg-cache'),
   APPDATA: join(root, 'app-data'),
   LOCALAPPDATA: join(root, 'local-app-data'),
 })
-const fixture = createServer((_request, response) => {
-  response.setHeader('Content-Type', 'text/html')
-  response.end(
-    '<!doctype html><title>Remote content title</title><style>body{background:#202020;color:#ededed;font:18px sans-serif;margin:24px}</style><h1>Remote engine fixture</h1>',
-  )
-})
-await new Promise((done) => fixture.listen(0, '127.0.0.1', done))
-const fixtureUrl = `http://127.0.0.1:${fixture.address().port}`
+await mkdir(env.DINKSTER_HOME)
+await writeFile(
+  join(env.DINKSTER_HOME, 'model-settings.json'),
+  JSON.stringify({ version: 1, downloadLocation: null, locations: [] }),
+)
+const homeUrl = 'http://127.0.0.1:3638'
+async function homeStopped() {
+  try {
+    await fetch(`${homeUrl}/supervisor/status`, {
+      signal: AbortSignal.timeout(2000),
+    })
+    return false
+  } catch (error) {
+    if (error.cause?.code === 'ECONNREFUSED') return true
+    if (error.cause?.code === 'ECONNRESET') return false
+    throw error
+  }
+}
+assert.equal(
+  await homeStopped(),
+  true,
+  'Leave an existing process on port 3638 alone',
+)
 const receipt = {
   sourceOnly,
   platform: process.platform,
   host: wsl ? 'wsl2' : 'native',
+  candidate,
+  channels:
+    candidate && !channelSwitch ? [candidate.channel] : ['stable', 'nightly'],
+  channelSwitch: channelSwitch ? { result: 'not started' } : undefined,
   launches: [],
   installations: [],
   engines: [],
@@ -101,7 +136,7 @@ async function retainRuntimeLogs(directory, destination) {
   }
 }
 
-async function launch(selection) {
+async function launch(selection, installedRoot) {
   const number = ++launchNumber
   progress(`launch ${number} requested`, selection)
   app = await electron.launch({
@@ -132,12 +167,57 @@ async function launch(selection) {
     await app.evaluate(() => process.env.DINKSTER_SERVICES),
     selection,
   )
-  const manager = await installationManager(app)
-  progress(`launch ${number} Installations menu reached`, selection)
-  await manager
-    .getByRole('heading', { name: 'Environments', exact: true })
-    .waitFor()
-  return manager
+  const page = await app.firstWindow({ timeout: 180_000 })
+  page.on('pageerror', (error) =>
+    appendFileSync(
+      join(root, 'renderer-errors.log'),
+      `Launch ${number}: ${error.stack ?? error}\n`,
+    ),
+  )
+  page.on('requestfailed', (request) =>
+    appendFileSync(
+      join(root, 'renderer-errors.log'),
+      `Launch ${number}: ${request.url()} ${request.failure()?.errorText}\n`,
+    ),
+  )
+  await expect(page).toHaveURL(
+    new RegExp(`^${homeUrl.replaceAll('.', '\\.')}[/?]`),
+  )
+  await expect(page.locator('.dinkster-window-toolbar-host')).toHaveAttribute(
+    'data-desktop-chrome',
+    '',
+  )
+  let status
+  // A restored editor document can reopen its installation during startup.
+  await expect
+    .poll(
+      async () => {
+        status = await page.request
+          .get(`${homeUrl}/supervisor/status`)
+          .then((response) => response.json())
+        assert.equal(status.role, 'home')
+        return status.state
+      },
+      { timeout: 120_000 },
+    )
+    .toMatch(installedRoot ? /^(stopped|ready)$/ : /^stopped$/)
+  if (status.state === 'ready') assert.equal(status.open.root, installedRoot)
+  progress(`launch ${number} shared Home reached`, selection)
+  return page
+}
+
+async function quit() {
+  const closed = app.waitForEvent('close')
+  await app
+    .evaluate(({ Menu }) => {
+      Menu.getApplicationMenu()
+        .items[0].submenu.items.find((item) => item.label === 'Quit')
+        .click()
+    })
+    .catch(() => undefined)
+  await closed
+  app = undefined
+  await expect.poll(homeStopped, { timeout: 30_000 }).toBe(true)
 }
 
 async function mark(page, selection, kind) {
@@ -246,6 +326,7 @@ async function configuration(directory) {
           'logs',
           'cache',
           'environment-tools',
+          'home-tools',
           'library',
           'stores',
           'store',
@@ -261,28 +342,26 @@ async function configuration(directory) {
       // The supervisor's .lock is an OS coordination handle, not configuration.
       else if (
         entry.name !== '.lock' &&
-        /\.(json|toml|lock)$/.test(entry.name)
+        (entry.name === 'current' || /\.(json|toml|lock)$/.test(entry.name))
       ) {
         const bytes = await readFile(join(path, entry.name))
         assert(
           !/DINKSTER_SERVICES|"services"\s*:|\[QA\]/.test(bytes.toString()),
           `Persisted services in ${name}`,
         )
-        // Process state, node tables, attachment locks and derived mount indexes
-        // change on engine start, but must pass the persisted-services scan above.
+        // Engine working selection and indexes can change on the first start of
+        // an updated engine. Scan runtime state for services without comparing it
+        // as configuration; generation records, locks and current must stay equal.
         if (
           !name.startsWith('runtime/') &&
           !name.startsWith('node-tables/') &&
+          !name.startsWith('engine-state/') &&
           name !== 'dinkster-library/.engine.lock' &&
           !/^dinkster-library\/engine-lifetime-[0-9a-f]{32}-[0-9a-f]{32}\.lock$/.test(
             name,
           ) &&
-          !/^engine-state\/[^/]+\/\.working-[0-9a-f]{32}\.lock$/.test(name) &&
           !/^dinkster-library\/helper-[0-9a-f-]{36}\.lock$/.test(name) &&
           name !== 'dinkster-library/worker-state/mounts-snapshot.json' &&
-          !/^engine-state\/[^/]+\/working-[0-9a-f]{32}\/worker-state\/mounts-snapshot\.json$/.test(
-            name,
-          ) &&
           !/^dinkster-library\/worker-state\/asset-indexes\/[^/]+\.json$/.test(
             name,
           ) &&
@@ -297,43 +376,35 @@ async function configuration(directory) {
 }
 
 try {
-  let savedProjects
   let desktopBaseline
   for (const selection of ['production', 'qa', 'production']) {
-    const manager = await launch(selection)
-    await mark(manager, selection, 'manager')
+    const home = await launch(selection)
+    await mark(home, selection, 'home')
     assert.equal(
-      await manager
+      await home
         .locator('input, select, button, label')
         .filter({ hasText: /services|QA services/i })
         .count(),
       0,
     )
-    if (!savedProjects) {
-      await manager.evaluate(
-        (url) =>
-          window.dinksterProjects.save({
-            id: 'remote',
-            name: 'Remote fixture',
-            channel: 'stable',
-            engines: [{ id: 'remote', name: 'Remote', kind: 'remote', url }],
-          }),
-        fixtureUrl,
-      )
-      savedProjects = await readFile(
-        join(env.DINKSTER_DESKTOP_DATA, 'projects.json'),
-        'utf8',
-      )
-    }
-    const opened = app.waitForEvent('window')
-    await manager.evaluate(() =>
-      window.dinksterProjects.open('remote', 'remote'),
+    assert.deepEqual(
+      await home.evaluate(() => ({
+        projects: typeof window.dinksterProjects,
+        library: typeof window.dinksterLibrary,
+      })),
+      { projects: 'undefined', library: 'undefined' },
     )
-    const remote = await opened
-    await remote
-      .getByRole('heading', { name: 'Remote engine fixture' })
-      .waitFor()
-    await mark(remote, selection, 'fallback')
+    await assert.rejects(
+      stat(join(env.DINKSTER_DESKTOP_DATA, 'projects.json')),
+      { code: 'ENOENT' },
+    )
+    const opened = app.waitForEvent('window')
+    await home.evaluate(() =>
+      window.dinksterDesktop.openWorkflowWindow('services-check'),
+    )
+    const workflow = await opened
+    await expect(workflow).toHaveURL(/dinksterWorkflow=services-check/)
+    await mark(workflow, selection, 'workflow')
     const aboutOpened = app.waitForEvent('window')
     await app.evaluate(async ({ app }, selection) => {
       const require = process
@@ -371,10 +442,15 @@ try {
       )
     }
     await secondInstance(selection)
-    await mark(manager, selection, 'manager')
-    assert.equal(
-      await readFile(join(env.DINKSTER_DESKTOP_DATA, 'projects.json'), 'utf8'),
-      savedProjects,
+    await mark(home, selection, 'home')
+    const workflowClosed = workflow.waitForEvent('close')
+    await workflow
+      .evaluate(() => window.dinksterDesktop.redockWindow())
+      .catch(() => undefined)
+    await workflowClosed
+    await assert.rejects(
+      stat(join(env.DINKSTER_DESKTOP_DATA, 'projects.json')),
+      { code: 'ENOENT' },
     )
     await configuration(env.DINKSTER_DESKTOP_DATA)
     receipt.launches.push({
@@ -382,8 +458,7 @@ try {
       inherited: selection === 'qa' ? 'production' : 'qa',
       oppositeInstanceRefused: true,
     })
-    await app.close()
-    app = undefined
+    await quit()
     const saved = await configuration(env.DINKSTER_DESKTOP_DATA)
     if (desktopBaseline) {
       assert.deepEqual(
@@ -514,115 +589,118 @@ try {
     )
     if (invalid.exitCode === null) invalid.kill()
   }
-  if (!sourceOnly) {
-    for (const channel of ['stable', 'nightly']) {
-      progress('setup started', channel)
-      const portProbe = createServer()
-      await new Promise((done) => portProbe.listen(0, '127.0.0.1', done))
-      const port = portProbe.address().port
-      await new Promise((done) => portProbe.close(done))
-      const manager = await launch('production')
-      let guest
-      if (wsl) {
-        await manager.evaluate(async () => {
-          const status = await window.dinksterProjects.prepareWsl()
-          if (!status.ready) throw new Error(status.detail)
+  if (!sourceOnly && wsl) {
+    const artifacts = join(root, 'wsl')
+    const result = await promisify(execFile)(
+      process.execPath,
+      [join(repository, 'packages/e2e/scripts/verify-wsl-project.mjs')],
+      {
+        env: {
+          ...env,
+          DINKSTER_WSL_ARTIFACTS: artifacts,
+          DINKSTER_DESKTOP_EXECUTABLE: executablePath,
+        },
+        timeout: 35 * 60_000,
+        maxBuffer: 4 * 1024 * 1024,
+      },
+    )
+    await writeFile(join(root, 'wsl-output.log'), result.stdout + result.stderr)
+    const entries = await readdir(artifacts)
+    assert.equal(entries.length, 1)
+    receipt.wsl = JSON.parse(
+      await readFile(join(artifacts, entries[0], 'receipt.json'), 'utf8'),
+    )
+    assert.equal(receipt.wsl.result, 'pass')
+  }
+  if (!sourceOnly && !wsl) {
+    let installedRoot
+    const { acquireEnvironmentTools } = await import(
+      '../../desktop/dist/environment-tools.js'
+    )
+    const pin = JSON.parse(
+      await readFile(
+        join(repository, 'packages/desktop/src/environment-tools-release.json'),
+        'utf8',
+      ),
+    )
+    const tools = await acquireEnvironmentTools({
+      manifest: `https://releases.dinkster.org/tools/${pin.label}/tools-manifest.json`,
+      sha256: pin.manifest.sha256,
+      release: `https://releases.dinkster.org/tools/${pin.label}`,
+      cacheRoot: join(root, 'foreign-tools'),
+    })
+    // Match HomeProcess for CLI children, including the same-root update.
+    const hostPath = Object.entries(env).find(
+      ([name]) => name.toLowerCase() === 'path',
+    )?.[1]
+    for (const name of Object.keys(env))
+      if (name.toLowerCase() === 'path') delete env[name]
+    env.PATH = [
+      dirname(tools.python),
+      ...(process.platform === 'win32'
+        ? [join(dirname(tools.python), 'Scripts')]
+        : []),
+      ...(hostPath ? [hostPath] : []),
+    ].join(delimiter)
+    for (const channel of receipt.channels) {
+      if (channelSwitch)
+        receipt.channelSwitch = {
+          ...receipt.channelSwitch,
+          from: 'stable',
+          to: candidate.channel,
+          result:
+            channel === 'stable' ? 'before transition' : 'transition started',
+        }
+      let selected
+      if (candidate && channel === candidate.channel) {
+        selected = await readSignedRelease(tools.python, channel, candidate, {
+          bootstrap: !channelSwitch,
         })
-        const { WslHost } = await import('../../desktop/dist/wsl.js')
-        const pin = JSON.parse(
-          await readFile(
-            join(
-              repository,
-              'packages/desktop/src/environment-tools-release.json',
-            ),
-            'utf8',
-          ),
-        )
-        guest = new WslHost(env.DINKSTER_DESKTOP_DATA, {
-          manifest: `https://releases.dinkster.org/tools/${pin.label}/tools-manifest.json`,
-          release: `https://releases.dinkster.org/tools/${pin.label}`,
-          sha256: pin.manifest.sha256,
-        })
-        receipt.distribution = guest.distribution
+        receipt.candidateRelease = {
+          channel: selected.channel,
+          engine: selected.manifest,
+          tools: selected.toolsManifest,
+        }
       }
+      progress('setup started', channel)
+      const switching = channelSwitch && channel === candidate.channel
       const project = {
-        id: channel,
-        name: `${channel} services check`,
         channel,
-        root: guest ? guest.projectRoot(channel) : join(root, channel),
-        engines: [{ id: 'main', name: 'main', kind: 'local', gpus: [], port }],
+        root: switching ? installedRoot : join(root, channel),
       }
       runtimeRoots.set(channel, join(project.root, 'runtime'))
-      const request = {
-        root: project.root,
-        operation: 'setup',
-        channel,
-        mirrors: ['https://releases.dinkster.org'],
-        port,
-        variant: wsl
-          ? 'linux-cpu'
-          : { win32: 'win-cpu', linux: 'linux-cpu', darwin: 'mac-arm64' }[
-              process.platform
-            ],
-        data: guest ? guest.projectRoot('store') : join(root, 'store'),
-        engine: 'main',
-        gpus: [],
-      }
-      const planned = await manager.evaluate(
-        ({ project, request }) =>
-          window.dinksterProjects.plan(project, request),
-        { project, request },
-      )
-      assert.equal(planned.result.status, 'planned')
-      const applied = await manager.evaluate(
-        (token) => window.dinksterProjects.apply(token),
-        planned.token,
-      )
-      assert.equal(applied.status, 'applied')
-      progress('setup applied; closing Desktop', channel)
-      await app.close()
-      app = undefined
-      progress('Desktop closed; reading baseline', channel)
-      const baseline = await configuration(project.root)
-      progress('baseline read', channel)
-      const { channelTools } = await import(
-        '../../desktop/dist/environment-channel.js'
-      )
-      const { acquireEnvironmentTools } = await import(
-        '../../desktop/dist/environment-tools.js'
-      )
-      const toolsInput = await channelTools(
-        { ...request, operation: 'catalog' },
-        JSON.parse(
-          await readFile(
-            join(repository, 'packages/desktop/package.json'),
-            'utf8',
-          ),
-        ).version,
-      )
-      assert(toolsInput)
-      const tools = guest
-        ? undefined
-        : await acquireEnvironmentTools({
-            ...toolsInput,
-            cacheRoot: join(root, 'foreign-tools'),
-          })
-      async function runTools(args, services = 'production') {
-        if (guest) {
-          const { wslLinuxPath } = await import('../../desktop/dist/wsl.js')
-          return JSON.parse(
-            await guest.run(
-              [
-                '--root',
-                wslLinuxPath(guest.distribution, project.root),
-                ...args,
-              ],
-              toolsInput,
-              services,
-            ),
-          )
-        }
-        const result = await promisify(execFile)(
+      if (switching) {
+        assert.equal(project.root, receipt.installations[0].root)
+        const fromVersion = receipt.installations[0].engine.version
+        const toVersion = selected.manifest.version
+        const comparison = await promisify(execFile)(
+          tools.python,
+          [
+            '-I',
+            '-c',
+            'import json,sys; from packaging.version import Version; print(json.dumps(Version(sys.argv[2]) > Version(sys.argv[1])))',
+            fromVersion,
+            toVersion,
+          ],
+          { env, timeout: 30_000 },
+        )
+        receipt.channelSwitch.fromEngineVersion = fromVersion
+        receipt.channelSwitch.toEngineVersion = toVersion
+        assert.equal(
+          JSON.parse(comparison.stdout),
+          true,
+          `Forward upgrade requires a newer engine: ${fromVersion} -> ${toVersion}`,
+        )
+        const previous = (
+          await readFile(join(project.root, 'current'), 'utf8')
+        ).trim()
+        const variant = {
+          win32: 'win-cpu',
+          linux: 'linux-cpu',
+          darwin: 'mac-arm64',
+        }[process.platform]
+        // Exercise the shipped channel update in the existing installation.
+        const updated = await promisify(execFile)(
           tools.python,
           [
             '-I',
@@ -630,58 +708,229 @@ try {
             'dinkster_supervisor.environment',
             '--root',
             project.root,
-            ...args,
+            'update',
+            '--channel',
+            channel,
+            '--engine-release',
+            candidate.engineRelease,
+            '--base-id',
+            selected.channel.base[variant].id,
+            '--mirror',
+            'https://releases.dinkster.org',
+            '--yes',
+            '--json',
           ],
+          { env, timeout: 30 * 60_000, maxBuffer: 4 * 1024 * 1024 },
+        ).catch((error) => {
+          receipt.channelSwitch.updateFailure = {
+            stdout: error.stdout,
+            stderr: error.stderr,
+          }
+          throw error
+        })
+        await writeFile(
+          join(root, 'channel-switch-output.log'),
+          updated.stdout + updated.stderr,
+        )
+        const result = JSON.parse(updated.stdout)
+        assert.equal(result.status, 'applied')
+        const current = (
+          await readFile(join(project.root, 'current'), 'utf8')
+        ).trim()
+        assert.notEqual(current, previous)
+        const settings = JSON.parse(
+          await readFile(join(project.root, 'environment.json'), 'utf8'),
+        )
+        assert.equal(settings.channel, candidate.channel)
+        receipt.channelSwitch = {
+          ...receipt.channelSwitch,
+          root: project.root,
+          previous,
+          current,
+        }
+      } else {
+        const home = await launch('production', installedRoot)
+        const request = {
+          root: project.root,
+          operation: 'setup',
+          channel,
+          mirrors: ['https://releases.dinkster.org'],
+          variant: {
+            win32: 'win-cpu',
+            linux: 'linux-cpu',
+            darwin: 'mac-arm64',
+          }[process.platform],
+        }
+        const planResponse = await home.request.get(
+          `${homeUrl}/supervisor/setup`,
           {
-            env: { ...env, DINKSTER_SERVICES: services },
+            params: { root: project.root, channel, variant: request.variant },
             timeout: 120_000,
-            maxBuffer: 4 * 1024 * 1024,
           },
         )
-        return JSON.parse(result.stdout)
+        assert.equal(planResponse.status(), 200)
+        const { plan } = await planResponse.json()
+        if (
+          process.platform === 'win32' &&
+          plan.refusal?.code === 'hardware-unavailable'
+        ) {
+          const probe = {
+            channel,
+            observation:
+              'Read-only inventory reproduction after planner refusal',
+          }
+          try {
+            Object.assign(
+              probe,
+              await promisify(execFile)(
+                process.env.SystemRoot
+                  ? join(
+                      process.env.SystemRoot,
+                      'System32/WindowsPowerShell/v1.0/powershell.exe',
+                    )
+                  : 'powershell.exe',
+                [
+                  '-NoProfile',
+                  '-NonInteractive',
+                  '-Command',
+                  'Get-CimInstance Win32_VideoController | Select-Object PNPDeviceID,Name | ConvertTo-Json -Compress',
+                ],
+                { env, timeout: 5000, maxBuffer: 4 * 1024 * 1024 },
+              ),
+            )
+          } catch (error) {
+            Object.assign(probe, {
+              error: error.message,
+              code: error.code,
+              signal: error.signal,
+              killed: error.killed,
+              stdout: error.stdout,
+              stderr: error.stderr,
+            })
+          }
+          receipt.hardwareProbe = probe
+        }
+        assert.equal(plan.refusal, null)
+        if (candidate && channel === candidate.channel)
+          assert.equal(plan.engineRelease, candidate.engineRelease)
+        const started = await home.request.post(`${homeUrl}/supervisor/setup`, {
+          data: { planId: plan.id },
+          // Home revalidates the complete plan before returning a job.
+          timeout: 120_000,
+        })
+        assert.equal(started.status(), 202)
+        const job = await started.json()
+        await expect
+          .poll(
+            async () => {
+              const response = await home.request.get(
+                `${homeUrl}/supervisor/setup/${job.id}`,
+              )
+              assert.equal(response.status(), 200)
+              const current = await response.json()
+              assert.notEqual(
+                current.state,
+                'failed',
+                JSON.stringify(current.error),
+              )
+              return current.state
+            },
+            { timeout: 30 * 60_000 },
+          )
+          .toBe('completed')
+        progress('setup applied; closing Desktop', channel)
+        await quit()
       }
-      const installed = await runTools(['status', '--json'])
+      progress('Desktop closed; reading baseline', channel)
+      const baseline = await configuration(project.root)
+      progress('baseline read', channel)
+      const result = await promisify(execFile)(
+        tools.python,
+        [
+          '-I',
+          '-m',
+          'dinkster_supervisor.environment',
+          '--root',
+          project.root,
+          'status',
+          '--json',
+        ],
+        {
+          env,
+          timeout: 120_000,
+          maxBuffer: 4 * 1024 * 1024,
+        },
+      )
+      const installed = JSON.parse(result.stdout)
       assert.equal(installed.status, 'clean')
       assert.equal(typeof installed.engine?.version, 'string')
       assert.match(installed.engine.release, /^sha256:[a-f0-9]{64}$/)
-      receipt.installations.push({ channel, engine: installed.engine })
-      let previous
-      for (const selection of ['production', 'qa', 'production']) {
-        appendFileSync(
-          join(root, 'desktop-stderr.log'),
-          `\nStarting ${channel} ${selection}; previous: ${previous ?? 'none'}\n`,
-        )
-        if (previous) {
-          progress('starting previous services', channel, selection)
-          const result = await runTools(
-            [
-              'start',
-              '--engine',
-              'main',
-              '--port',
-              String(port),
-              '--json',
-              '--yes',
-            ],
-            previous,
-          )
-          assert.equal(result.status, 'applied')
-          const foreign = await fetch(
-            `http://127.0.0.1:${port}/api/nodes?wire=1`,
-          ).then((response) => response.json())
-          assert.equal(foreign.dinkster.services.name, previous)
-        }
-        progress('launching Desktop', channel, selection)
-        const manager = await launch(selection)
-        progress('opening engine', channel, selection)
-        const opened = app.waitForEvent('window', { timeout: 120_000 })
-        const [, engine] = await Promise.all([
-          manager.evaluate(
-            (id) => window.dinksterProjects.open(id, 'main'),
-            channel,
+      if (candidate && channel === candidate.channel) {
+        assert.equal(installed.engine.release, candidate.engineRelease)
+        await readSignedRelease(tools.python, channel, candidate, {
+          bootstrap: !channelSwitch,
+        })
+      }
+      installedRoot = project.root
+      receipt.installations.push({
+        channel,
+        root: project.root,
+        engine: installed.engine,
+      })
+      const installation = receipt.installations.at(-1)
+      const number = (
+        await readFile(join(project.root, 'current'), 'utf8')
+      ).trim()
+      const generation = join(project.root, 'builds', number)
+      installation.generation = JSON.parse(
+        await readFile(join(generation, 'build.json'), 'utf8'),
+      )
+      installation.sourceLock = JSON.parse(
+        await readFile(join(generation, 'dinkster.lock'), 'utf8'),
+      )
+      installation.packLocks = {}
+      for (const { pack } of installation.sourceLock.packs) {
+        installation.packLocks[pack] = JSON.parse(
+          await readFile(
+            join(generation, 'packs', pack, 'pack-lock.json'),
+            'utf8',
           ),
-          opened,
-        ])
+        )
+      }
+      for (const selection of ['production', 'qa', 'production']) {
+        progress('launching Desktop', channel, selection)
+        const engine = await launch(selection, project.root)
+        progress('opening engine', channel, selection)
+        const opened = await engine.request.post(
+          `${homeUrl}/supervisor/engine`,
+          {
+            data: { root: project.root, engine: 'main' },
+          },
+        )
+        assert.equal(opened.status(), 200)
+        let installationFrontend
+        await expect
+          .poll(
+            async () => {
+              const response = await engine.request.get(
+                `${homeUrl}/supervisor/status`,
+              )
+              const status = await response.json()
+              assert.equal(status.open.root, project.root)
+              assert.notEqual(status.state, 'failed', JSON.stringify(status))
+              installationFrontend = status.installationFrontend
+              return status.state
+            },
+            { timeout: 120_000 },
+          )
+          .toBe('ready')
+        assert.equal(typeof installationFrontend, 'string')
+        const editorUrl = new URL(installationFrontend)
+        editorUrl.searchParams.set('dinksterProject', 'default')
+        await engine.evaluate((url) => {
+          location.href = url
+        }, editorUrl.href)
+        await expect(engine).toHaveURL(editorUrl.href)
         progress('engine opened; checking canvas', channel, selection)
         await expect(engine.getByTestId('graph-canvas')).toBeVisible({
           timeout: 120_000,
@@ -716,9 +965,15 @@ try {
         ).toHaveCount(0, {
           timeout: 120_000,
         })
-        const badge = engine.getByText('QA services', { exact: true })
+        const badge = engine.getByText('QA services', { exact: true }).or(
+          engine.getByRole('note', {
+            name: 'QA services',
+            exact: true,
+            includeHidden: true,
+          }),
+        )
         if (channel === 'nightly' && selection === 'qa') {
-          await expect(badge).toBeVisible()
+          await expect(badge.filter({ visible: true })).toBeVisible()
         } else if (selection === 'production') {
           await expect(badge).toHaveCount(0)
           await expect(
@@ -730,14 +985,11 @@ try {
           channel,
           selection,
           reported: selection,
-          restartedFrom: previous ?? null,
           announcedPacks: Object.keys(composition.packs).length,
-          qaServicesBadge: await badge.isVisible(),
+          qaServicesBadge: await badge.filter({ visible: true }).isVisible(),
         })
-        previous = selection
         progress('engine verified; closing Desktop', channel, selection)
-        await app.close()
-        app = undefined
+        await quit()
         progress(
           'Desktop closed; checking environment configuration',
           channel,
@@ -752,6 +1004,8 @@ try {
         await configuration(env.DINKSTER_DESKTOP_DATA)
         progress('transition verified', channel, selection)
       }
+      if (channelSwitch && channel === candidate.channel)
+        receipt.channelSwitch.result = 'passed'
     }
   }
   if (process.platform === 'win32' && !sourceOnly) {
@@ -826,13 +1080,13 @@ try {
         await expect
           .poll(() => browser.contexts()[0]?.pages().length ?? 0)
           .toBeGreaterThan(0)
-        const manager = browser.contexts()[0].pages()[0]
-        await manager
-          .getByRole('heading', { name: 'Projects', exact: true })
-          .waitFor()
+        const home = browser.contexts()[0].pages()[0]
+        await expect(home).toHaveURL(
+          new RegExp(`^${homeUrl.replaceAll('.', '\\.')}[/?]`),
+        )
         await expect
           .poll(() =>
-            manager.evaluate(() =>
+            home.evaluate(() =>
               [
                 ...document.querySelectorAll(
                   '[data-desktop-chrome] .dinkster-window-identity-wide',
@@ -841,8 +1095,8 @@ try {
             ),
           )
           .toBe(selection === 'qa')
-        await manager.screenshot({
-          path: join(root, `${selection}-shortcut-manager.png`),
+        await home.screenshot({
+          path: join(root, `${selection}-shortcut-home.png`),
           fullPage: true,
         })
       } finally {
@@ -866,6 +1120,42 @@ try {
   await writeFile(join(root, 'services.json'), JSON.stringify(receipt, null, 2))
   console.log(JSON.stringify(receipt))
 } catch (error) {
+  if (receipt.channelSwitch?.result === 'before transition')
+    receipt.channelSwitch.result = 'blocked before transition'
+  else if (receipt.channelSwitch) receipt.channelSwitch.result = 'failed'
+  receipt.failureWindows = []
+  for (const [index, page] of (app?.windows() ?? []).entries()) {
+    const snapshot = { launch: launchNumber, index, url: page.url() }
+    const file = join(root, `failure-window-${index}`)
+    try {
+      await page.screenshot({ path: `${file}.png`, timeout: 10_000 })
+      snapshot.dom = await page.content()
+      snapshot.qaBadges = await page
+        .getByText('QA services', { exact: true })
+        .evaluateAll((badges) =>
+          badges.map((badge) => {
+            const ancestors = []
+            for (let node = badge; node; node = node.parentElement) {
+              const style = getComputedStyle(node)
+              const rect = node.getBoundingClientRect()
+              ancestors.push({
+                tag: node.tagName,
+                className: node.className,
+                display: style.display,
+                visibility: style.visibility,
+                width: rect.width,
+                height: rect.height,
+              })
+            }
+            return ancestors
+          }),
+        )
+    } catch (captureError) {
+      snapshot.captureError = String(captureError)
+    }
+    await writeFile(`${file}.json`, JSON.stringify(snapshot, null, 2))
+    receipt.failureWindows.push(snapshot)
+  }
   await writeFile(
     join(root, 'services.json'),
     JSON.stringify({ ...receipt, failure: String(error) }, null, 2),
@@ -880,14 +1170,14 @@ try {
         await retainRuntimeLogs(directory, join(root, 'runtime-logs', channel))
       }
     } finally {
-      try {
-        await retainRuntimeLogs(
-          join(env.DINKSTER_DESKTOP_DATA, 'logs'),
-          join(root, 'runtime-logs', 'desktop'),
-        )
-      } finally {
-        await new Promise((done) => fixture.close(done))
-      }
+      await retainRuntimeLogs(
+        join(env.DINKSTER_DESKTOP_DATA, 'logs'),
+        join(root, 'runtime-logs', 'desktop'),
+      )
+      await copyFile(
+        join(env.DINKSTER_DESKTOP_DATA, 'home.log'),
+        join(root, 'home.log'),
+      ).catch(() => undefined)
     }
   }
 }

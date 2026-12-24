@@ -1,84 +1,33 @@
-// Opens a real Desktop window on the pinned editor and checks that the
-// operating system's window buttons sit in the editor's own top bar: no bar
-// above it, the bar drags the window, and its controls still respond. Real
-// pointer input comes from xdotool (Linux), cliclick (macOS) or SendInput
-// (hosted Windows). Evidence goes to DINKSTER_DESKTOP_VERIFY_ROOT.
+// Exercise the real process-owned page without taking over the OS pointer.
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { dirname, extname, join, normalize, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { _electron as electron, expect as baseExpect } from '@playwright/test'
-import { installationManager } from './installation-manager.mjs'
 
 const expect = baseExpect.configure({ timeout: 30_000 })
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
-assert(
-  process.env.DINKSTER_DESKTOP_VERIFY_ROOT,
-  'Set DINKSTER_DESKTOP_VERIFY_ROOT to a new evidence directory',
-)
+assert(process.env.DINKSTER_DESKTOP_VERIFY_ROOT, 'Set a new evidence directory')
 const root = resolve(process.env.DINKSTER_DESKTOP_VERIFY_ROOT)
 await mkdir(root)
-const editor = join(repository, 'packages/app/dist')
-const chrome = JSON.parse(
-  await readFile(join(editor, 'site/desktop-chrome.json'), 'utf8'),
-)
-const barHeight = chrome.native.overlay.dark.height
-const mac = process.platform === 'darwin'
-
-// The pinned editor stands in for an engine; only its account route answers.
-let signedIn = false
-const types = {
-  '.html': 'text/html',
-  '.js': 'text/javascript',
-  '.css': 'text/css',
-  '.svg': 'image/svg+xml',
-  '.woff2': 'font/woff2',
-  '.json': 'application/json',
-  '.png': 'image/png',
-  '.wasm': 'application/wasm',
-}
-const server = createServer(async (request, response) => {
-  const path = decodeURIComponent(new URL(request.url, 'http://x').pathname)
-  if (path === '/api/account') {
-    response.setHeader('Content-Type', 'application/json')
-    return response.end(
-      JSON.stringify({
-        available: true,
-        canStartSignIn: true,
-        signInUnavailableReason: null,
-        signedIn,
-        profile: signedIn
-          ? { displayName: 'Ada Lovelace', email: 'ada@example.com' }
-          : null,
-        signIn: { state: 'idle' },
-      }),
-    )
-  }
-  if (path.startsWith('/api') || path.startsWith('/ws'))
-    return response.writeHead(503).end()
-  const file = normalize(join(editor, path))
-  for (const candidate of file.startsWith(editor)
-    ? [file, join(editor, 'index.html')]
-    : [join(editor, 'index.html')]) {
-    try {
-      const body = await readFile(candidate)
-      response.setHeader(
-        'Content-Type',
-        types[extname(candidate)] ?? 'application/octet-stream',
-      )
-      return response.end(body)
-    } catch {}
-  }
-  response.writeHead(404).end()
-})
-await new Promise((done) => server.listen(0, '127.0.0.1', done))
-const url = `http://127.0.0.1:${server.address().port}`
-
 const scratch = join(root, 'scratch')
+const homeUrl = 'http://127.0.0.1:3638'
+try {
+  await fetch(`${homeUrl}/supervisor/status`, {
+    signal: AbortSignal.timeout(2000),
+  })
+  throw new Error('Port 3638 is occupied; leave the existing process alone')
+} catch (error) {
+  if (error.cause?.code !== 'ECONNREFUSED') throw error
+}
+const chrome = JSON.parse(
+  await readFile(
+    join(repository, 'packages/app/dist/site/desktop-chrome.json'),
+    'utf8',
+  ),
+)
 const env = Object.fromEntries(
   Object.entries(process.env).filter(
     ([name, value]) =>
@@ -97,376 +46,429 @@ Object.assign(env, {
   APPDATA: join(scratch, 'app-data'),
   DINKSTER_HOME: join(scratch, 'home'),
   DINKSTER_DESKTOP_DATA: join(scratch, 'desktop'),
-  DINKSTER_ENV: join(scratch, 'environment-tools-must-not-run'),
   CUDA_VISIBLE_DEVICES: '',
   DINKSTER_ACCELERATOR: 'cpu',
   TMPDIR: tmpdir(),
 })
-
+await mkdir(env.DINKSTER_HOME, { recursive: true })
+await writeFile(
+  join(env.DINKSTER_HOME, 'model-settings.json'),
+  JSON.stringify({ version: 1, downloadLocation: null, locations: [] }),
+)
 const require = createRequire(join(repository, 'packages/desktop/package.json'))
 const results = []
+const errors = []
+const processEvents = []
 let app
+let page
+let child
+let homePid
+let stdout = ''
+let stderr = ''
 try {
+  // Hold load completion so real renderer IPC overlaps window restoration.
+  const metadata = JSON.parse(
+    await readFile(join(repository, 'packages/desktop/package.json'), 'utf8'),
+  )
+  await writeFile(
+    join(root, 'package.json'),
+    JSON.stringify({ ...metadata, main: 'startup-entry.mjs' }),
+  )
+  await writeFile(
+    join(root, 'startup-entry.mjs'),
+    `import { app, BrowserWindow, ipcMain } from 'electron'
+app.setAppPath(${JSON.stringify(join(repository, 'packages/desktop'))})
+const load = BrowserWindow.prototype.loadURL
+BrowserWindow.prototype.loadURL = async function (url, ...args) {
+  const loaded = await load.call(this, url, ...args)
+  if (new URL(url).searchParams.get('dinksterWindow') === 'primary') {
+    BrowserWindow.prototype.loadURL = load
+    await new Promise(resolve => { globalThis.releaseStartup = resolve })
+  }
+  return loaded
+}
+await import(${JSON.stringify(pathToFileURL(join(repository, 'packages/desktop/dist/entry.js')).href)})
+const open = ipcMain._invokeHandlers.get('desktop:open-project-window')
+ipcMain.removeHandler('desktop:open-project-window')
+ipcMain.handle('desktop:open-project-window', (event, ...args) => {
+  globalThis.startupRequestSeen = true
+  return open(event, ...args)
+})
+`,
+  )
   app = await electron.launch({
     executablePath: require('electron'),
     args: [
       '--no-sandbox',
-      ...(mac ? ['--use-mock-keychain'] : []),
+      ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
       `--user-data-dir=${join(scratch, 'chromium')}`,
-      join(repository, 'packages/desktop'),
+      root,
     ],
     env,
-    timeout: 60_000,
+    timeout: 180_000,
   })
-  const projects = await installationManager(app)
-  await projects
-    .getByText('Connect a remote environment', { exact: true })
-    .click()
-  await projects.getByLabel('Remote environment name').fill('Window buttons')
-  await projects.getByLabel('Server URL').fill(url)
-  await projects.getByRole('button', { name: 'Save remote binding' }).click()
-  const opened = app.waitForEvent('window')
-  await projects.getByRole('button', { name: 'Open Remote engine' }).click()
-  const page = await opened
-  const bar = page.locator('.dinkster-window-toolbar-host')
-  await expect(bar).toHaveAttribute('data-desktop-chrome', '')
-  // Only the editor window stays on screen for captures and pointer input,
-  // whole, with room left to drag it.
-  await app.evaluate(({ BrowserWindow, screen }, url) => {
-    for (const window of BrowserWindow.getAllWindows())
-      if (!window.webContents.getURL().startsWith(url)) window.hide()
-    const editor = BrowserWindow.getAllWindows().find((window) =>
-      window.webContents.getURL().startsWith(url),
+  child = app.process()
+  child.stdout.on('data', (data) => {
+    stdout = (stdout + data).slice(-262144)
+  })
+  child.stderr.on('data', (data) => {
+    stderr = (stderr + data).slice(-262144)
+  })
+  for (const event of ['exit', 'close'])
+    child.on(event, (code, signal) =>
+      processEvents.push({ event, code, signal }),
     )
-    const area = screen.getPrimaryDisplay().workArea
-    editor.setBounds({
-      x: area.x + 40,
-      y: area.y + 40,
-      width: Math.min(1280, area.width - 140),
-      height: Math.min(760, area.height - 120),
-    })
-    editor.focus()
-  }, url)
+  page = await app.firstWindow({ timeout: 180_000 })
+  page.setDefaultTimeout(30_000)
+  page.on('pageerror', (error) => errors.push(error.message))
+  await expect
+    .poll(() => app.evaluate(() => typeof globalThis.releaseStartup))
+    .toBe('function')
+  const startupNavigation = app.context().waitForEvent('request', {
+    predicate: (request) =>
+      request.isNavigationRequest() &&
+      new URL(request.url()).searchParams.get('dinksterProject') === 'default',
+    timeout: 30_000,
+  })
+  await page.evaluate(() => {
+    globalThis.startupWindowRequest =
+      window.dinksterDesktop.openProjectWindow('default')
+  })
+  await expect
+    .poll(() => app.evaluate(() => globalThis.startupRequestSeen))
+    .toBe(true)
+  await app.evaluate(() => globalThis.releaseStartup())
+  await page.evaluate(() => globalThis.startupWindowRequest)
+  await expect
+    .poll(() =>
+      app.evaluate(
+        ({ Menu }) =>
+          !!Menu.getApplicationMenu()?.getMenuItemById('desktop-projects'),
+      ),
+    )
+    .toBe(true)
+  assert.equal(
+    app.windows().length,
+    2,
+    'Startup must not duplicate a workspace',
+  )
+  const startupWorkspace = app.windows().find((candidate) => candidate !== page)
+  const requestedProject = new URL((await startupNavigation).url())
+  assert.equal(
+    requestedProject.searchParams.get('dinksterWindowKind'),
+    'primary',
+  )
+  assert.notEqual(
+    requestedProject.searchParams.get('dinksterWindow'),
+    'primary',
+  )
+  // This fresh Home has no installation. The frontend returns to Projects when
+  // it cannot mount the editor; a project URL is only a transient state.
+  await expect(startupWorkspace.getByRole('alert')).toContainText(
+    'Could not open Default.',
+  )
+  await expect(startupWorkspace).not.toHaveURL(/dinksterProject=/)
+  await app.evaluate(
+    ({ BrowserWindow }, url) =>
+      BrowserWindow.getAllWindows()
+        .find((window) => window.webContents.getURL() === url)
+        .close(),
+    startupWorkspace.url(),
+  )
+  await expect.poll(() => app.windows().length).toBe(1)
+  results.push({ name: 'open-workspace-during-startup' })
 
-  const windowState = () =>
-    app.evaluate(({ BrowserWindow }, url) => {
-      const window = BrowserWindow.getAllWindows().find((window) =>
-        window.webContents.getURL().startsWith(url),
-      )
+  const primaryId = await app.evaluate(
+    ({ BrowserWindow }, url) =>
+      BrowserWindow.getAllWindows().find(
+        (window) => window.webContents.getURL() === url,
+      ).id,
+    page.url(),
+  )
+  const state = () =>
+    app.evaluate(({ BrowserWindow }, id) => {
+      const window = BrowserWindow.fromId(id)
       return {
         bounds: window.getBounds(),
-        content: window.getContentBounds(),
-        handle:
-          process.platform === 'win32'
-            ? window.getNativeWindowHandle().readBigUInt64LE().toString()
-            : '',
-        pid: process.pid,
+        visible: window.isVisible(),
+        minimized: window.isMinimized(),
         maximized: window.isMaximized(),
         fullScreen: window.isFullScreen(),
-        focused: window.isFocused(),
         buttons:
           process.platform === 'darwin'
             ? window.getWindowButtonPosition()
             : null,
       }
-    }, url)
+    }, primaryId)
   const setWindow = (action) =>
     app.evaluate(
-      ({ BrowserWindow }, { url, action }) => {
-        const window = BrowserWindow.getAllWindows().find((window) =>
-          window.webContents.getURL().startsWith(url),
-        )
+      ({ BrowserWindow, screen }, { id, action }) => {
+        const window = BrowserWindow.fromId(id)
+        if (action === 'size') {
+          const area = screen.getPrimaryDisplay().workArea
+          window.setBounds({
+            x: area.x + 40,
+            y: area.y + 40,
+            width: Math.min(1120, area.width - 140),
+            height: Math.min(760, area.height - 140),
+          })
+        }
+        if (action === 'minimize') window.minimize()
+        if (action === 'restore-minimized') window.restore()
         if (action === 'maximize') window.maximize()
         if (action === 'restore') window.unmaximize()
         if (action === 'fullscreen') window.setFullScreen(true)
         if (action === 'leave-fullscreen') window.setFullScreen(false)
-        window.show()
-        window.focus()
       },
-      { url, action },
+      { id: primaryId, action },
     )
-  const geometry = () =>
-    page.evaluate(() => {
-      const bar = document.querySelector('.dinkster-window-toolbar-host')
-      const rect = bar.getBoundingClientRect()
-      const overlay = navigator.windowControlsOverlay
-      const area = overlay?.visible ? overlay.getTitlebarAreaRect() : undefined
-      const style = getComputedStyle(bar)
-      const top = document.elementFromPoint(innerWidth / 2, 1)
-      return {
-        top: rect.top,
-        height: rect.height,
-        width: rect.width,
-        bodyPaddingTop: getComputedStyle(document.body).paddingTop,
-        topElementInBar: bar.contains(top),
-        platform: bar.dataset.platform,
-        paddingLeft: parseFloat(style.paddingLeft),
-        paddingRight: parseFloat(style.paddingRight),
-        background: style.backgroundColor,
-        theme: document.documentElement.dataset.theme ?? 'dark',
-        barTheme: bar.dataset.theme,
-        overlay: area && {
-          x: area.x,
-          width: area.width,
-          height: area.height,
-        },
-        innerWidth,
-      }
-    })
-  async function capture(name) {
-    const shot = await app.evaluate(async ({ desktopCapturer, screen }) => {
-      const display = screen.getPrimaryDisplay()
-      const [source] = await desktopCapturer.getSources({
-        types: ['screen'],
-        thumbnailSize: {
-          width: display.size.width * display.scaleFactor,
-          height: display.size.height * display.scaleFactor,
-        },
+  const bridge = await page.evaluate(async () => ({
+    locale: await window.dinksterDesktop.locale(),
+    info: await window.dinksterDesktop.info(),
+    context: await window.dinksterDesktop.windowContext(),
+  }))
+  assert(bridge.locale.length > 0)
+  assert(bridge.info.appVersion.length > 0)
+  assert.equal(bridge.context.id, 'primary')
+  const status = await fetch(`${homeUrl}/supervisor/status`).then((response) =>
+    response.json(),
+  )
+  homePid = status.supervisor?.pid
+  assert.equal(status.role, 'home')
+  assert.equal(status.frontend, join(repository, 'packages/app/dist'))
+  assert.equal(new URL(page.url()).pathname, '/')
+  await expect(
+    page.getByRole('heading', { name: 'Projects', exact: true }),
+  ).toBeVisible()
+  results.push({ name: 'process-owned-startup', bridge, status })
+  const bar = page.locator('.dinkster-window-toolbar-host')
+  await expect(bar).toHaveAttribute('data-desktop-chrome', '')
+  async function check(name, fullscreen = false) {
+    let measured
+    await expect(async () => {
+      measured = await bar.evaluate((element) => {
+        const rect = element.getBoundingClientRect()
+        const style = getComputedStyle(element)
+        const overlay = navigator.windowControlsOverlay
+        const area = overlay?.visible
+          ? overlay.getTitlebarAreaRect()
+          : undefined
+        return {
+          top: rect.top,
+          height: rect.height,
+          platform: element.dataset.platform,
+          theme: element.dataset.theme,
+          pageTheme: document.documentElement.dataset.theme ?? 'dark',
+          paddingLeft: parseFloat(style.paddingLeft),
+          paddingRight: parseFloat(style.paddingRight),
+          overlay: area && {
+            x: area.x,
+            width: area.width,
+            height: area.height,
+          },
+          innerWidth,
+          paddingTop: getComputedStyle(document.body).paddingTop,
+          topInBar: element.contains(
+            document.elementFromPoint(innerWidth / 2, 1),
+          ),
+        }
       })
-      return source.thumbnail.toPNG().toString('base64')
-    })
-    await writeFile(join(root, `${name}.png`), Buffer.from(shot, 'base64'))
-  }
-  // Checks one state of the window and records it.
-  async function check(name, state) {
-    await page.waitForTimeout(1500)
-    const measured = await geometry()
-    const window = await windowState()
-    await capture(name)
-    results.push({ name, ...measured, window })
-    assert.equal(measured.top, 0, `${name}: nothing sits above the bar`)
-    assert.equal(measured.bodyPaddingTop, '0px', `${name}: no page offset`)
-    assert(measured.topElementInBar, `${name}: the window's top row is the bar`)
-    assert.equal(measured.height, barHeight, `${name}: bar height`)
-    assert.equal(measured.platform, process.platform, `${name}: platform`)
-    assert.equal(measured.barTheme, measured.theme, `${name}: bar theme`)
-    const controlsShown = state !== 'fullscreen'
-    if (mac) {
-      // The three traffic lights span 52pt from their left edge.
-      if (controlsShown)
-        assert(
-          measured.paddingLeft >= window.buttons.x + 52 + 12,
-          `${name}: content starts after the traffic lights`,
-        )
-      else
+      assert.equal(measured.theme, measured.pageTheme)
+      assert.equal(measured.top, 0)
+      assert.equal(measured.height, chrome.native.overlay.dark.height)
+      assert.equal(measured.paddingTop, '0px')
+      assert.equal(measured.topInBar, true)
+      assert.equal(measured.platform, process.platform)
+      if (process.platform === 'darwin') {
+        if (fullscreen) assert.equal(measured.paddingLeft, 12)
+        else
+          assert(
+            measured.paddingLeft >= (await state()).buttons.x + 52 + 12,
+            'Content must clear traffic lights',
+          )
+      } else if (fullscreen) assert.equal(measured.paddingRight, 12)
+      else {
+        assert(measured.overlay, 'Native controls must be visible')
+        assert.equal(measured.overlay.x, 0)
+        assert.equal(measured.overlay.height, chrome.native.overlay.dark.height)
         assert.equal(
-          measured.paddingLeft,
-          12,
-          `${name}: no traffic-light inset`,
+          measured.paddingRight,
+          measured.innerWidth - measured.overlay.width + 12,
         )
-    } else if (controlsShown) {
-      assert(measured.overlay, `${name}: window controls overlay shown`)
-      assert.equal(measured.overlay.x, 0, `${name}: buttons at the right`)
-      assert.equal(measured.overlay.height, barHeight, `${name}: button height`)
-      assert.equal(
-        measured.paddingRight,
-        measured.innerWidth - measured.overlay.width + 12,
-        `${name}: content ends before the buttons`,
-      )
-    } else {
-      assert.equal(measured.paddingRight, 12, `${name}: no reserved buttons`)
-    }
-  }
-
-  async function pointer(action, x, y, endX = x, endY = y) {
-    // Windows sends input only to the foreground window, which the editor
-    // can lose while other Desktop windows load.
-    await setWindow('focus')
-    await expect.poll(async () => (await windowState()).focused).toBe(true)
-    const window = await windowState()
-    if (process.platform === 'linux') {
-      const steps = Array.from({ length: 10 }, (_, index) => [
-        'mousemove',
-        String(Math.round(x + ((endX - x) * (index + 1)) / 10)),
-        String(Math.round(y + ((endY - y) * (index + 1)) / 10)),
-        'sleep',
-        '0.05',
-      ]).flat()
-      execFileSync('xdotool', [
-        'mousemove',
-        String(x),
-        String(y),
-        'sleep',
-        '0.2',
-        'mousedown',
-        '1',
-        'sleep',
-        '0.2',
-        ...steps,
-        'sleep',
-        '0.2',
-        'mouseup',
-        '1',
-      ])
-    } else if (mac) {
-      execFileSync('cliclick', [
-        '-e',
-        '20',
-        `m:${x},${y}`,
-        `dd:${x},${y}`,
-        ...Array.from(
-          { length: 10 },
-          (_, index) =>
-            `dm:${Math.round(x + ((endX - x) * (index + 1)) / 10)},${Math.round(y + ((endY - y) * (index + 1)) / 10)}`,
-        ),
-        `du:${endX},${endY}`,
-      ])
-    } else {
-      execFileSync('powershell.exe', [
-        '-NoProfile',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-File',
-        join(
-          dirname(fileURLToPath(import.meta.url)),
-          'native-window-mouse.ps1',
-        ),
-        '-Handle',
-        window.handle,
-        '-ProcessId',
-        String(window.pid),
-        '-Action',
-        action,
-        '-X',
-        String(x),
-        '-Y',
-        String(y),
-        '-EndX',
-        String(endX),
-        '-EndY',
-        String(endY),
-      ])
-    }
-    await page.waitForTimeout(1000)
-  }
-  // Screen points for an element of the bar.
-  async function screenPoint(selector, offsetX = 0) {
-    const box = await page.locator(selector).first().boundingBox()
-    const { content } = await windowState()
-    return {
-      x: Math.round(content.x + box.x + box.width / 2 + offsetX),
-      y: Math.round(content.y + box.y + box.height / 2),
-    }
-  }
-  async function dragFrom(name, start) {
-    const before = await windowState()
-    await pointer('Drag', start.x, start.y, start.x + 90, start.y + 80)
-    const after = await windowState()
-    const moved = {
-      x: after.bounds.x - before.bounds.x,
-      y: after.bounds.y - before.bounds.y,
-    }
-    const resized =
-      after.bounds.width !== before.bounds.width ||
-      after.bounds.height !== before.bounds.height
-    results.push({ name, start, moved, resized })
-    return { moved, resized }
-  }
-
-  for (const account of [false, true]) {
-    signedIn = account
-    await page.reload()
-    await expect(bar).toHaveAttribute('data-desktop-chrome', '')
-    // The account control sits in the bar or, in newer editors, in the left
-    // icon bar.
-    const accountCell = page
-      .locator('.dinkster-window-toolbar-account, .sidebar-account')
-      .first()
-    await expect(accountCell.locator('button')).toBeVisible()
-    await expect(accountCell.locator('.dinkster-sign-in')).toHaveCount(
-      account ? 0 : 1,
-    )
-    await check(account ? 'signed-in' : 'signed-out')
-  }
-  await page.evaluate(() => {
-    document.documentElement.dataset.theme = 'light'
-  })
-  await check('light-theme')
-  await page.evaluate(() => {
-    document.documentElement.dataset.theme = 'dark'
-  })
-  await check('dark-theme')
-
-  // The empty space left of the search field drags the window.
-  const search = await screenPoint('.dinkster-window-toolbar-search > *')
-  const searchBox = await page
-    .locator('.dinkster-window-toolbar-search > *')
-    .boundingBox()
-  const empty = { x: search.x - searchBox.width / 2 - 60, y: search.y }
-  const dragged = await dragFrom('drag-empty', empty)
-  for (const [axis, travel] of [
-    ['x', 90],
-    ['y', 80],
-  ])
-    assert(
-      dragged.moved[axis] >= travel * 0.75 &&
-        dragged.moved[axis] <= travel * 1.25,
-      `dragging the bar's empty space moves the window along ${axis}: ${JSON.stringify(dragged)}`,
-    )
-  assert(!dragged.resized, 'dragging the bar does not resize the window')
-  // A control in the bar takes the press instead of moving the window.
-  const pressed = await dragFrom(
-    'drag-control',
-    await screenPoint('.dinkster-window-toolbar-search > *'),
-  )
-  assert.deepEqual(pressed.moved, { x: 0, y: 0 }, 'a control does not drag')
-  await page.keyboard.press('Escape')
-  const layout = await screenPoint('.app-layout-menu button')
-  await pointer('Click', layout.x, layout.y)
-  await expect(page.getByRole('menu')).toBeVisible()
-  await capture('layout-menu')
-  await page.keyboard.press('Escape')
-
-  await setWindow('maximize')
-  await check('maximized')
-  await setWindow('restore')
-  await check('restored')
-  await setWindow('fullscreen')
-  await expect.poll(async () => (await windowState()).fullScreen).toBe(true)
-  await check('full-screen', 'fullscreen')
-  await setWindow('leave-fullscreen')
-  await expect.poll(async () => (await windowState()).fullScreen).toBe(false)
-  await check('left-full-screen')
-
-  // The Environments window wears the same single bar.
-  await app.evaluate(({ BrowserWindow }, url) => {
-    for (const window of BrowserWindow.getAllWindows()) {
-      if (window.webContents.getURL().startsWith(url)) window.hide()
-      else if (
-        window.webContents.getURL().endsWith('/desktop-environments.html')
-      ) {
-        window.show()
-        window.focus()
       }
-    }
-  }, url)
-  const environments = projects.locator('[data-desktop-chrome]')
-  await expect(environments).toHaveCount(1)
-  await page.waitForTimeout(1500)
-  const environmentsBar = await environments.evaluate((bar) => {
-    const rect = bar.getBoundingClientRect()
-    return {
-      top: rect.top,
-      height: rect.height,
-      topElementInBar: bar.contains(
-        document.elementFromPoint(innerWidth / 2, 1),
-      ),
-      bodyPaddingTop: getComputedStyle(document.body).paddingTop,
-    }
+    }).toPass({ timeout: 30_000 })
+    results.push({ name, measured, window: await state() })
+    // Page capture does not require OS screen-recording permission on macOS.
+    await page.screenshot({ path: join(root, `${name}.png`) })
+  }
+  await setWindow('size')
+  await check('process-owned-dark')
+  // Native caption buttons are not DOM elements. Check their reservation above,
+  // and exercise actual frontend toolbar buttons rather than OS coordinates.
+  const control = page.getByRole('button', {
+    name: 'Dinkster menu',
+    exact: true,
   })
-  results.push({ name: 'environments', ...environmentsBar })
-  await capture('environments')
+  await expect(control).toBeVisible()
+  const regions = await control.evaluate((element) => {
+    const values = []
+    for (let parent = element; parent; parent = parent.parentElement)
+      values.push(getComputedStyle(parent).webkitAppRegion)
+    return values
+  })
+  assert.notEqual(
+    regions.find((region) => region === 'drag' || region === 'no-drag'),
+    'drag',
+    'The menu must be clickable, whether outside drag regions or inside no-drag',
+  )
+  const before = await state()
+  if (process.platform === 'darwin') {
+    // macOS owns the application menu; Home has no DOM logo-menu button.
+    await app.evaluate(({ Menu }) => {
+      const projects =
+        Menu.getApplicationMenu().getMenuItemById('desktop-projects')
+      if (!projects?.enabled)
+        throw new Error('The native Projects menu must be enabled')
+      projects.click()
+    })
+    await expect(page).toHaveURL(`${homeUrl}/`)
+    await expect(
+      page.getByRole('heading', { name: 'Projects', exact: true }),
+    ).toBeVisible()
+  } else {
+    await control.click()
+    await expect(page.getByRole('menu')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('menu')).toBeHidden()
+  }
   assert.deepEqual(
-    environmentsBar,
-    { top: 0, height: barHeight, topElementInBar: true, bodyPaddingTop: '0px' },
-    'environments: one bar at the top of the window',
+    (await state()).bounds,
+    before.bounds,
+    'Toolbar menu must not move the window',
   )
-  console.log(`Verified window buttons in the top bar on ${process.platform}`)
+  results.push({
+    name:
+      process.platform === 'darwin'
+        ? 'native-projects-menu-and-no-drag'
+        : 'toolbar-dom-menu-and-no-drag',
+    regions,
+  })
+  for (const [action, property, value] of [
+    ['minimize', 'minimized', true],
+    ['restore-minimized', 'minimized', false],
+    ['maximize', 'maximized', true],
+    ['restore', 'maximized', false],
+    ['fullscreen', 'fullScreen', true],
+    ['leave-fullscreen', 'fullScreen', false],
+  ]) {
+    await setWindow(action)
+    await expect.poll(async () => (await state())[property]).toBe(value)
+    if (action !== 'minimize') await check(action, action === 'fullscreen')
+    else results.push({ name: action, window: await state() })
+  }
+  await page.evaluate(() =>
+    window.dinksterDesktop.openWorkflowWindow('chrome-workflow'),
+  )
+  await expect.poll(() => app.windows().length).toBe(2)
+  const workflowPage = app.windows().find((candidate) => candidate !== page)
+  await expect(workflowPage).toHaveURL(/dinksterWorkflow=chrome-workflow/)
+  assert.equal(
+    (await workflowPage.evaluate(() => window.dinksterDesktop.windowContext()))
+      .kind,
+    'workflow',
+  )
+  await workflowPage.close()
+  await expect.poll(() => app.windows().length).toBe(1)
+  results.push({ name: 'workflow-window-routing' })
+  await app.evaluate(({ Menu, BrowserWindow }, id) => {
+    const items = Menu.getApplicationMenu().items[0].submenu.items
+    const keep = items.find(
+      (item) => item.label === 'Keep running when the window closes',
+    )
+    if (keep.checked) throw new Error('Keep running must start off')
+    keep.click()
+    if (!keep.checked) throw new Error('Keep running must turn on')
+    BrowserWindow.fromId(id).close()
+  }, primaryId)
+  await expect.poll(async () => (await state()).visible).toBe(false)
+  assert.equal(
+    (
+      await fetch(`${homeUrl}/supervisor/status`).then((response) =>
+        response.json(),
+      )
+    ).supervisor.pid,
+    homePid,
+  )
+  results.push({ name: 'tray-keeps-owned-process', window: await state() })
+  assert.deepEqual(errors, [])
+  await Promise.all([
+    app.waitForEvent('close', { timeout: 30_000 }),
+    app
+      .evaluate(({ Menu }) =>
+        Menu.getApplicationMenu()
+          .items[0].submenu.items.find((item) => item.label === 'Quit')
+          .click(),
+      )
+      .catch(() => {}),
+  ])
+  app = undefined
+  await expect
+    .poll(async () => {
+      try {
+        await fetch(`${homeUrl}/supervisor/status`, {
+          signal: AbortSignal.timeout(2000),
+        })
+        return false
+      } catch (error) {
+        if (error.cause?.code === 'ECONNREFUSED') return true
+        throw error
+      }
+    })
+    .toBe(true)
+  await expect.poll(() => child.exitCode).toBe(0)
+  results.push({ name: 'quit-stopped-owned-process' })
+  console.log(
+    `Verified Desktop DOM chrome, BrowserWindow and tray lifecycle on ${process.platform}`,
+  )
+} catch (error) {
+  results.push({ error: String(error), stack: error.stack })
+  throw error
 } finally {
-  await writeFile(
-    join(root, 'window-chrome.json'),
-    JSON.stringify(results, null, 2),
-  )
-  await app?.close()
-  await new Promise((done) => server.close(done))
+  // Always release the barrier before closing, including failed startup checks.
+  await app?.evaluate(() => globalThis.releaseStartup?.()).catch(() => {})
+  if (page && !page.isClosed())
+    await page
+      .screenshot({ path: join(root, 'final-page.png') })
+      .catch(() => {})
+  try {
+    await app?.close()
+  } finally {
+    await writeFile(join(root, 'electron-stdout.log'), stdout)
+    await writeFile(join(root, 'electron-stderr.log'), stderr)
+    await writeFile(
+      join(root, 'window-chrome.json'),
+      JSON.stringify({ results, errors }, null, 2),
+    )
+    await writeFile(
+      join(root, 'process-exit.json'),
+      JSON.stringify(
+        {
+          homePid,
+          launcherPid: child?.pid,
+          exitCode: child?.exitCode,
+          signal: child?.signalCode,
+          events: processEvents,
+        },
+        null,
+        2,
+      ),
+    )
+    for (const [name, path] of [
+      ['desktop.log', join(env.DINKSTER_DESKTOP_DATA, 'logs', 'desktop.log')],
+      ['home.log', join(env.DINKSTER_DESKTOP_DATA, 'home.log')],
+    ]) {
+      const text = await readFile(path, 'utf8').catch(() => undefined)
+      if (text !== undefined) await writeFile(join(root, name), text)
+    }
+  }
 }

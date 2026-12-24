@@ -28,6 +28,7 @@ export function fileCapabilities(backendUrl: unknown, managedUrl: string | undef
       const candidate = new URL(backendUrl)
       const managed = new URL(managedUrl)
       local = !candidate.username && !candidate.password && !candidate.search && !candidate.hash
+        && validProjectId(managed.searchParams.get('dinksterProject'))
         && candidate.origin === managed.origin && candidate.pathname === '/'
     }
   } catch { /* An invalid connection has no native file authority. */ }
@@ -66,24 +67,28 @@ export async function assetLocations(backendUrl: string, input: unknown, project
   const body = await response.json() as {
     vault?: unknown
     locations?: { storage?: unknown; path?: unknown; mount?: unknown; virtualPath?: unknown }[]
-    activeMounts?: { id?: unknown; path?: unknown }[]
   }
+  // Exact lookup omits the mount table; authorize roots against the live grants.
+  url.searchParams.delete('digest')
+  const grants = await fetch(url, { redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(10_000) })
+  if (!grants.ok) throw new Error(`Local asset verification failed (HTTP ${grants.status})`)
+  const { activeMounts } = await grants.json() as { activeMounts?: { id?: unknown; path?: unknown }[] }
   if (distribution) {
     if (typeof body.vault === 'string') body.vault = wslWindowsPath(distribution, body.vault)
     if (Array.isArray(body.locations)) for (const location of body.locations) {
       if (typeof location?.path === 'string') location.path = wslWindowsPath(distribution, location.path)
     }
-    if (Array.isArray(body.activeMounts)) for (const mount of body.activeMounts) {
+    if (Array.isArray(activeMounts)) for (const mount of activeMounts) {
       if (typeof mount?.path === 'string') mount.path = wslWindowsPath(distribution, mount.path)
     }
   }
-  if (typeof body.vault !== 'string' || !isAbsolute(body.vault) || !Array.isArray(body.locations) || !Array.isArray(body.activeMounts)) {
+  if (typeof body.vault !== 'string' || !isAbsolute(body.vault) || !Array.isArray(body.locations) || !Array.isArray(activeMounts)) {
     throw new Error('This backend cannot authorize exact local asset reveal')
   }
   const locations = body.locations.map((location) => {
     const root = location?.storage === 'vault' ? body.vault
       : location?.storage === 'mount' && typeof location.mount === 'string'
-        ? body.activeMounts!.find((mount) => mount?.id === location.mount)?.path : undefined
+        ? activeMounts.find((mount) => mount?.id === location.mount)?.path : undefined
     if (typeof root !== 'string' || !isAbsolute(root) || typeof location?.path !== 'string' || !isAbsolute(location.path)) {
       throw new Error('The backend did not return an active local asset grant')
     }
@@ -177,7 +182,7 @@ export async function nativeFileCapabilities(backendUrl: string, signal?: AbortS
 }
 
 /** Only advertised support permits sending a native path to the resolver. */
-export async function resolveDroppedPath(backendUrl: string, path: unknown, project: string, authorize: () => Promise<void>, distribution?: string): Promise<DesktopDroppedFileResult> {
+export async function resolveDroppedPath(backendUrl: string, path: unknown, project: string, authorize: () => Promise<void>, execution: string, distribution?: string): Promise<DesktopDroppedFileResult> {
   if (typeof path !== 'string' || !isAbsolute(path) || path.includes('\0') || !validProjectId(project)) {
     throw new Error('Invalid native file resolution request')
   }
@@ -189,7 +194,8 @@ export async function resolveDroppedPath(backendUrl: string, path: unknown, proj
     await authorize()
     if (!supported) return { status: 'refused', reason: 'unsupported-backend' }
     const response = await fetch(url, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
+      method: 'POST', headers: { 'content-type': 'application/json',
+        'X-Dinkster-Execution': execution.replace(/[\u007f-\uffff]/g, (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`) },
       body: JSON.stringify({ path: enginePath, project, scope: 'local' }),
       redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(10_000),
     })
@@ -354,6 +360,7 @@ export async function revealGrantedFile(
   const target = await grantedFile(path, roots)
   await authorize()
   if (await grantedFile(path, roots) !== target) throw new Error('The local file changed during verification')
+  await authorize()
   if (platform === 'win32' || platform === 'darwin') {
     shell.showItemInFolder(target)
     return { mode: 'selected' }

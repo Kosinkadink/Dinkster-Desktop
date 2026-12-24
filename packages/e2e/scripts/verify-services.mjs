@@ -16,7 +16,11 @@ import { delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { _electron as electron, chromium, expect } from '@playwright/test'
-import { readCandidate, readSignedRelease } from './acceptance-candidate.mjs'
+import {
+  channelOrigin,
+  readCandidate,
+  readSignedRelease,
+} from './acceptance-candidate.mjs'
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
 const sourceOnly = process.env.DINKSTER_SERVICES_SOURCE_ONLY === '1'
@@ -716,7 +720,7 @@ try {
             '--base-id',
             selected.channel.base[variant].id,
             '--mirror',
-            'https://releases.dinkster.org',
+            channelOrigin(channel),
             '--yes',
             '--json',
           ],
@@ -754,7 +758,7 @@ try {
           root: project.root,
           operation: 'setup',
           channel,
-          mirrors: ['https://releases.dinkster.org'],
+          mirrors: [channelOrigin(channel)],
           variant: {
             win32: 'win-cpu',
             linux: 'linux-cpu',

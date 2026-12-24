@@ -9,7 +9,11 @@ import { pathToFileURL } from 'node:url'
 import { _electron as electron, expect } from '@playwright/test'
 import { acquireEnvironmentTools } from '../../desktop/dist/environment-tools.js'
 import toolsPin from '../../desktop/src/environment-tools-release.json' with { type: 'json' }
-import { readCandidate, readSignedRelease } from './acceptance-candidate.mjs'
+import {
+  channelOrigin,
+  readCandidate,
+  readSignedRelease,
+} from './acceptance-candidate.mjs'
 import { forwardMirror } from './forward-mirror.mjs'
 
 assert.equal(
@@ -46,11 +50,12 @@ assert.equal(
   true,
   'Leave an existing Home on port 3638 alone',
 )
-const publicRoot = 'https://releases.dinkster.org'
+const publicRoot = channelOrigin(channelName)
+const bootstrapRoot = channelOrigin('stable')
 const bootstrap = await acquireEnvironmentTools({
-  manifest: `${publicRoot}/tools/${toolsPin.label}/tools-manifest.json`,
+  manifest: `${bootstrapRoot}/tools/${toolsPin.label}/tools-manifest.json`,
   sha256: toolsPin.manifest.sha256,
-  release: `${publicRoot}/tools/${toolsPin.label}`,
+  release: `${bootstrapRoot}/tools/${toolsPin.label}`,
   cacheRoot: join(root, 'bootstrap-tools'),
 })
 const { channelText, channel, manifest, toolsBytes, toolsManifest } =
@@ -64,7 +69,10 @@ const toolsName = `dinkster-tools-${toolsOs}-${toolsArch}.zip`
 const toolsRow = toolsManifest.artifacts.find((row) => row.name === toolsName)
 assert(toolsRow)
 const toolsArchive = Buffer.from(
-  await fetch(`${channel.tools.release}/${toolsName}`).then((response) => {
+  await fetch(`${channel.tools.release}/${toolsName}`, {
+    redirect: 'error',
+    signal: AbortSignal.timeout(120_000),
+  }).then((response) => {
     assert(response.ok)
     return response.arrayBuffer()
   }),
@@ -112,19 +120,18 @@ Object.assign(env, {
       : '/usr/bin:/bin',
 })
 const installation = join(root, 'project')
-let mirrorChannel = channelText
 const mirrorRequests = []
 const mirrorFailures = []
 const mirror = createServer(async (request, response) => {
   mirrorRequests.push(request.url)
-  if (request.url === `/channels/${channelName}.json`) {
-    response.setHeader('Content-Type', 'application/json')
-    response.end(mirrorChannel)
-  } else if (request.url === '/tools-manifest.json') response.end(toolsBytes)
+  if (request.url === '/tools-manifest.json') response.end(toolsBytes)
   else if (request.url === `/${toolsName}`) response.end(toolsArchive)
   else {
     try {
-      await forwardMirror(`${publicRoot}${request.url}`, response)
+      const origin = request.url.startsWith('/base/')
+        ? channelOrigin('stable')
+        : publicRoot
+      await forwardMirror(`${origin}${request.url}`, response)
     } catch (error) {
       mirrorFailures.push(error.diagnostic)
     }
@@ -236,7 +243,11 @@ try {
         const url = new URL(
           typeof input === 'string' || input instanceof URL ? input : input.url,
         )
-        if (url.hostname === 'releases.dinkster.org')
+        if (
+          ['releases.dinkster.org', 'nightly.dinkster.org'].includes(
+            url.hostname,
+          )
+        )
           throw new Error('Official tools origin denied')
         return original(input, options)
       }
@@ -274,6 +285,7 @@ try {
   assert(mirrorRequests.includes(`/${toolsName}`))
   receipt.tools = tools
   const envelope = JSON.parse(channelText)
+  const otherChannel = channelName === 'stable' ? 'nightly' : 'stable'
   const refusedChannels = {
     unsigned: JSON.stringify(envelope.signed),
     tampered: channelText.replace(channel.engine.version, '999.0.0'),
@@ -282,19 +294,26 @@ try {
       `sha256:${'f'.repeat(64)}`,
     ),
     wrongChannel: await fetch(
-      `${publicRoot}/channels/${channelName === 'stable' ? 'nightly' : 'stable'}.json`,
+      `${channelOrigin(otherChannel)}/channels/${otherChannel}.json`,
+      { redirect: 'error', signal: AbortSignal.timeout(30_000) },
     ).then((response) => {
       assert(response.ok)
       return response.text()
     }),
   }
   receipt.channelRefusals = {}
+  const refusalMirror = join(root, 'channel-refusals')
+  await mkdir(join(refusalMirror, 'channels'), { recursive: true })
   for (const [name, text] of Object.entries({
     ...refusedChannels,
     valid: channelText,
   })) {
     if (name !== 'valid') assert.notEqual(text, channelText)
-    mirrorChannel = text
+    // Local offline media can carry invalid metadata without relaxing origins.
+    await writeFile(
+      join(refusalMirror, 'channels', `${channelName}.json`),
+      text,
+    )
     // The real native CLI must reject metadata before setup can create a root.
     receipt.channelRefusals[name] = await new Promise((resolve, reject) => {
       const child = spawn(
@@ -308,8 +327,7 @@ try {
           'setup',
           '--channel',
           channelName,
-          '--mirror',
-          mirrorUrl,
+          ...(name === 'valid' ? [] : ['--mirror', refusalMirror]),
           '--variant',
           { win32: 'win-cpu', linux: 'linux-cpu', darwin: 'mac-arm64' }[
             process.platform

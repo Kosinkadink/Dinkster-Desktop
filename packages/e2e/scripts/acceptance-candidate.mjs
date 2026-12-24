@@ -4,6 +4,13 @@ import { createHash } from 'node:crypto'
 import toolsPin from '../../desktop/src/environment-tools-release.json' with { type: 'json' }
 import frontendPin from '../../../scripts/frontend-release.json' with { type: 'json' }
 
+export function channelOrigin(channelName) {
+  assert(['stable', 'nightly'].includes(channelName))
+  return channelName === 'nightly'
+    ? 'https://nightly.dinkster.org'
+    : 'https://releases.dinkster.org'
+}
+
 export function readCandidate(text) {
   if (!text) return undefined
   const candidate = JSON.parse(text)
@@ -22,11 +29,11 @@ export async function readSignedRelease(
   candidate,
   { bootstrap = true } = {},
 ) {
-  assert(['stable', 'nightly'].includes(channelName))
+  const publicRoot = channelOrigin(channelName)
   if (candidate) assert.equal(channelName, candidate.channel)
-  const publicRoot = 'https://releases.dinkster.org'
   const response = await fetch(`${publicRoot}/channels/${channelName}.json`, {
     signal: AbortSignal.timeout(30_000),
+    redirect: 'error',
   })
   assert(response.ok)
   const channelText = await response.text()
@@ -49,6 +56,7 @@ export async function readSignedRelease(
   ).path
   const engineResponse = await fetch(`${publicRoot}/${location}`, {
     signal: AbortSignal.timeout(30_000),
+    redirect: 'error',
   })
   assert(engineResponse.ok)
   const bytes = Buffer.from(await engineResponse.arrayBuffer())
@@ -59,6 +67,7 @@ export async function readSignedRelease(
   const manifest = JSON.parse(bytes)
   const toolsResponse = await fetch(channel.tools.manifest, {
     signal: AbortSignal.timeout(30_000),
+    redirect: 'error',
   })
   assert(toolsResponse.ok)
   const toolsBytes = Buffer.from(await toolsResponse.arrayBuffer())

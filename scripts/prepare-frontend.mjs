@@ -16,7 +16,12 @@ const pin = explicit
   ? JSON.parse(await readFile(process.argv[3], 'utf8'))
   : published
 const url = new URL(pin.url)
-const staged = explicit || url.hostname === 'releases.dinkster.org'
+const staged =
+  explicit ||
+  ['releases.dinkster.org', 'nightly.dinkster.org'].includes(url.hostname)
+const developmentOrigin = explicit
+  ? 'https://nightly.dinkster.org'
+  : `https://${url.hostname}`
 const filename = `dinkster_frontend-${pin.version}-py3-none-any.whl`
 if (
   pin.repository !== 'Kosinkadink/Dinkster-Frontend' ||
@@ -25,7 +30,7 @@ if (
     ? !/^\d+\.\d+\.\d+\.dev\d+$/.test(pin.version) ||
       !/^[a-f0-9]{64}$/.test(pin.sha256) ||
       pin.url !==
-        `https://releases.dinkster.org/dev/v1/objects/${pin.sha256}/${filename}`
+        `${developmentOrigin}/dev/v1/objects/${pin.sha256}/${filename}`
     : url.hostname !== 'files.pythonhosted.org') ||
   url.username ||
   url.password ||

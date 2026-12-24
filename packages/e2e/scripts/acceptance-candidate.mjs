@@ -16,7 +16,12 @@ export function readCandidate(text) {
   return candidate
 }
 
-export async function readSignedRelease(python, channelName, candidate) {
+export async function readSignedRelease(
+  python,
+  channelName,
+  candidate,
+  { bootstrap = true } = {},
+) {
   assert(['stable', 'nightly'].includes(channelName))
   if (candidate) assert.equal(channelName, candidate.channel)
   const publicRoot = 'https://releases.dinkster.org'
@@ -67,12 +72,15 @@ export async function readSignedRelease(python, channelName, candidate) {
     assert.equal(channel.engine.release, candidate.engineRelease)
     assert.equal(channel.tools.sha256, candidate.toolsManifestSha256)
     assert.equal(manifest.commit, candidate.sourceCommit)
-    assert.equal(toolsPin.commit, candidate.sourceCommit)
-    assert.equal(toolsPin.manifest.sha256, candidate.toolsManifestSha256)
+    if (bootstrap) {
+      assert.equal(toolsPin.commit, candidate.sourceCommit)
+      assert.equal(toolsPin.manifest.sha256, candidate.toolsManifestSha256)
+    }
     const frontend = channel.frontend ?? manifest.frontend
     for (const key of ['version', 'sha256']) {
       assert.equal(frontend[key], candidate.frontend[key])
-      assert.equal(frontendPin[key], candidate.frontend[key])
+      assert.equal(manifest.frontend[key], candidate.frontend[key])
+      if (bootstrap) assert.equal(frontendPin[key], candidate.frontend[key])
     }
   }
   return { channelText, channel, manifest, toolsBytes, toolsManifest }

@@ -30,9 +30,16 @@ on:
         description: Pinned candidate JSON (defaults to scripts/acceptance-candidate.json when present)
         type: string
         default: ''
+      forward_candidate:
+        description: Pinned Stable-to-Nightly target JSON (defaults to scripts/acceptance-forward.json when present)
+        type: string
+        default: ''
   workflow_call:
     inputs:
       acceptance_candidate:
+        type: string
+        default: ''
+      forward_candidate:
         type: string
         default: ''
 
@@ -57,6 +64,7 @@ jobs:
       windows: ${{ steps.paths.outputs.windows }}
       services: ${{ steps.paths.outputs.services }}
       candidate: ${{ steps.candidate.outputs.json }}
+      forward: ${{ steps.candidate.outputs.forward }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -67,6 +75,7 @@ jobs:
         id: candidate
         env:
           ACCEPTANCE_CANDIDATE: ${{ inputs.acceptance_candidate }}
+          FORWARD_CANDIDATE: ${{ inputs.forward_candidate }}
         run: |
           node --input-type=module <<'JS'
           import { appendFileSync, existsSync, readFileSync } from 'node:fs'
@@ -75,6 +84,11 @@ jobs:
           const text = process.env.ACCEPTANCE_CANDIDATE || (existsSync(path) ? readFileSync(path, 'utf8') : '')
           const candidate = readCandidate(text)
           appendFileSync(process.env.GITHUB_OUTPUT, `json=${candidate ? JSON.stringify(candidate) : ''}\n`)
+          const forwardPath = 'scripts/acceptance-forward.json'
+          const forwardText = process.env.FORWARD_CANDIDATE || (existsSync(forwardPath) ? readFileSync(forwardPath, 'utf8') : '')
+          const forward = readCandidate(forwardText)
+          if (forward && forward.channel !== 'nightly') throw new Error('Forward acceptance requires Nightly')
+          appendFileSync(process.env.GITHUB_OUTPUT, `forward=${forward ? JSON.stringify(forward) : ''}\n`)
           JS
       - name: Select checks from changed paths
         id: paths
@@ -282,11 +296,11 @@ jobs:
 
   services:
     needs: [changes, windows-package]
-    if: needs.changes.outputs.services == 'true'
+    if: needs.changes.outputs.services == 'true' || needs.changes.outputs.forward != ''
     uses: ./.github/workflows/verify-services.yml
     with:
-      acceptance_candidate: ${{ needs.changes.outputs.candidate }}
-      channel_switch: ${{ needs.changes.outputs.candidate != '' && fromJSON(needs.changes.outputs.candidate).channel == 'nightly' }}
+      acceptance_candidate: ${{ needs.changes.outputs.forward || needs.changes.outputs.candidate }}
+      channel_switch: ${{ needs.changes.outputs.forward != '' }}
 
   stable-project:
     needs: [changes, windows-package]

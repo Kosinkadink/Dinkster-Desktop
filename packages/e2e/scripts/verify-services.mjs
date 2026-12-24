@@ -653,7 +653,9 @@ try {
         }
       let selected
       if (candidate && channel === candidate.channel) {
-        selected = await readSignedRelease(tools.python, channel, candidate)
+        selected = await readSignedRelease(tools.python, channel, candidate, {
+          bootstrap: !channelSwitch,
+        })
         receipt.candidateRelease = {
           channel: selected.channel,
           engine: selected.manifest,
@@ -865,7 +867,9 @@ try {
       assert.match(installed.engine.release, /^sha256:[a-f0-9]{64}$/)
       if (candidate && channel === candidate.channel) {
         assert.equal(installed.engine.release, candidate.engineRelease)
-        await readSignedRelease(tools.python, channel, candidate)
+        await readSignedRelease(tools.python, channel, candidate, {
+          bootstrap: !channelSwitch,
+        })
       }
       installedRoot = project.root
       receipt.installations.push({

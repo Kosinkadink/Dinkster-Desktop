@@ -151,7 +151,8 @@ def sign_app(app, work, flags):
     bundles = [p for p in app.rglob('*') if not p.is_symlink() and p.is_dir()
                and p.suffix in ('.app', '.framework', '.xpc', '.appex')]
     for bundle in sorted(bundles, key=lambda p: len(p.parts), reverse=True):
-        sign(bundle, flags, jit if bundle.suffix == '.app' else None)
+        uses_v8 = bundle.name.endswith((' Helper.app', ' Helper (Renderer).app'))
+        sign(bundle, flags, jit if uses_v8 else None)
     sign(app, flags, jit)
     run('codesign', '--verify', '--deep', '--strict', app)
 
@@ -224,8 +225,7 @@ if __name__ == '__main__':
             if mode == 'adhoc':
                 tools(app, work, team, ['--sign', '-'])
                 sign_app(app, work, ['--sign', '-'])
-                run(work / 'payload/python/bin/python3', '-I', '-c', 'import ssl, sqlite3, numpy, av')
-                run(work / 'payload/python/bin/uv', '--version')
+                run('node', 'packages/desktop/scripts/check-mac-tools.mjs', app / 'Contents/Resources', work)
                 sys.exit(0)
             require(mode == 'sign', 'Unknown mode')
             output.mkdir()

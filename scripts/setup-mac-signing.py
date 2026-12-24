@@ -10,6 +10,7 @@ import secrets
 import subprocess
 import sys
 import uuid
+import warnings
 
 repo = 'Kosinkadink/Dinkster-Desktop'
 
@@ -26,10 +27,12 @@ def main():
     if sys.platform != 'darwin' or not sys.stdin.isatty() or os.getenv('CI') or os.getenv('GH_DEBUG'):
         sys.exit('Use a private, interactive Mac terminal without debug logging.')
     os.umask(0o077)
+    warnings.simplefilter('error', getpass.GetPassWarning)
+    os.environ['GH_HOST'] = 'github.com'
     api = f'repos/{repo}/environments/mac-signing'
     env = json.loads(gh('api', api))
     rules = json.loads(gh('api', api + '/deployment-branch-policies'))
-    if not ((env['deployment_branch_policy'] or {}).get('custom_branch_policies')
+    if not ((env.get('deployment_branch_policy') or {}).get('custom_branch_policies')
             and rules['total_count'] == 1 and rules['branch_policies'][0]['name'] == 'main'
             and rules['branch_policies'][0]['type'] == 'branch'
             and any(r['type'] == 'required_reviewers' and r['reviewers'] for r in env['protection_rules'])):
@@ -46,6 +49,8 @@ def main():
         sys.exit('Check the export password format and team key file.')
     directory = Path.home() / '.dinkster-signing'
     directory.mkdir(mode=0o700, exist_ok=True)
+    if directory.is_symlink() or directory.stat().st_mode & 0o077:
+        sys.exit('Use a private ~/.dinkster-signing directory.')
     key = directory / 'candidate.key'
     if not key.exists():
         with key.open('xb') as stream:
@@ -65,5 +70,5 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (OSError, ValueError, subprocess.CalledProcessError, EOFError):
+    except (OSError, ValueError, subprocess.CalledProcessError, EOFError, getpass.GetPassWarning):
         sys.exit('Setup incomplete. Check files, identifiers, gh access and environment rules before retrying.')

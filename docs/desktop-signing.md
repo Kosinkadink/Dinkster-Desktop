@@ -262,50 +262,98 @@ When membership is active, continue below rather than re-enrolling.
 Follow Apple's [Developer ID certificate guide](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/)
 as the Account Holder: Certificates -> `+` -> Developer ID Application. Create
 the certificate signing request in Keychain Access on the Mac that will hold
-the key, upload it, download the `.cer`, and import it into the same keychain.
-Confirm with:
+the key (Certificate Assistant -> Request a Certificate From a Certificate
+Authority -> Saved to disk), upload it, download the `.cer`, and import it
+into the same keychain. Under My Certificates expand Developer ID Application
+and check the private key and displayed name. An individual's legal name will
+be visible to recipients. Do not select Developer ID Installer.
+
+### One-time private setup
+
+1. Export just that identity including its private key as a `.p12`. Use a
+   password manager to generate 32 random letters and digits. In App Store
+   Connect -> Users and Access -> Integrations -> App Store Connect API,
+   request access if necessary, then create a dedicated **Team Key** with
+   Developer access for notarization. Download the `.p8` once. Keep both files
+   outside the checkout and back them up encrypted. Never paste either file,
+   a password or key material in messages, shell commands or logs.
+2. In Dinkster-Desktop Settings -> Environments create `mac-signing`. Require
+   a trusted reviewer, disable administrator bypass and allow only the selected
+   **branch** `main`, no tags. Restrict pushes to trusted maintainers. Never
+   approve a PR, unexpected workflow or unreviewed commit. Use a second
+   reviewer and prevent self-review when available.
+3. On that private Mac, authenticate GitHub CLI with `gh auth login --web`
+   as a repository administrator. From a clean, reviewed checkout run
+   `python3 -I scripts/setup-mac-signing.py` in an unrecorded terminal. Enter
+   the Apple membership Team ID, API Key ID and Issuer ID, then absolute file
+   paths and the export password at its prompts. It checks deployment rules
+   and pipes values to GitHub CLI, never through command arguments. Back up
+   `~/.dinkster-signing/candidate.key` encrypted. Rotate before certificate
+   expiry (the job warns at 30 days); revoke compromised credentials at Apple
+   and repeat setup. Never configure repository-wide signing secrets.
+
+### Private rehearsal
+
+After review and authorized integration, run **Desktop installer builds** on
+`main` with `rehearse` checked. Confirm the exact commit in the environment
+review. No release label, tag or publisher is involved. PRs exercise ad hoc
+signing on a disposable copy. The protected job uses a fresh hosted Mac, no
+dependency install, a temporary keychain and a dedicated notary credential.
+It signs Mach-O files inside the pinned tools ZIP (Python, uv, uvx, extension
+modules and dylibs), refreshes its manifest and app-sealed pin, then signs
+Electron libraries, helpers, frameworks and the outer app. Only Electron apps
+get JIT. The signed ZIP must be Accepted by Apple. The job staples the app,
+rebuilds the ZIP with ditto and checks an extracted copy, including tool
+signatures and rejection after modification. An outage stops the job.
+
+The repository is public. Only encrypted signed bytes and evidence go into
+`desktop-mac-candidate`. Download that artifact, unpack its `candidate.bin`
+outside the checkout and use Node 26.15.1 on the private setup Mac:
 
 ```sh
-security find-identity -v -p codesigning
+node scripts/mac-candidate.mjs inspect ~/Downloads/candidate.bin ~/.dinkster-signing/review < ~/.dinkster-signing/candidate.key
 ```
 
-Expected: `Developer ID Application: LEGAL NAME (TEAMID)` with its private key.
-A `.cer` without the key cannot sign. Move the identity between Macs only as a
-password-protected `.p12` over a secure channel, never through Git.
+Use a new output directory each time. Check `desktop-macos-release.json`
+against the run commit, expected team, displayed signer, Apple submission ID,
+status and final SHA256. Keep `native-inventory.json` private. Transfer only
+the exact ZIP through an access-controlled HTTPS download to a clean Apple
+Silicon Mac running macOS 14 or later. Never share the decryption key.
 
-### Build integration
+1. Download in a browser with automatic extraction off. Check `shasum -a 256`
+   and `xattr -p com.apple.quarantine` on the ZIP. Disconnect all networking
+   before extracting with Finder. Drag to Applications, confirm quarantine on
+   the app, then open normally. Record the OS, architecture, offline state,
+   Gatekeeper result and Home startup. Never clear quarantine or use Open Anyway.
+2. Reconnect, create a fresh Stable project and record the selected mac-arm64
+   base, engine and wheel identities. These downloads are outside the app's
+   ticket. Inspect the installed interpreter, native executables and libraries
+   separately with `file`, `codesign --verify --strict`, `codesign -dv` and
+   `xattr`; assess downloaded launch targets with `spctl --assess --type execute`.
+   Record origin, digest, signing team or ad hoc status and whether each needs
+   its own ticket. Do not override any block. Run a small workflow, confirm
+   MPS in execution diagnostics and check the output. Save a disposable
+   credential, quit fully, reopen and verify reuse without recording its value.
+3. Modify a sealed resource in a disposable copy and require
+   `codesign --verify --deep --strict` to reject it. Return the receipt and
+   clean-install results privately for a decision. Failure means no promotion.
 
-The existing Apple Silicon packaging path produces an unsigned ZIP with native
-environment tools; it does not sign or notarize the app. Account activation
-alone does not change that. Developer ID distribution additionally needs
-entitlements, signing and notarization wiring. A signed configuration would
-extend the desktop package's `build.mac` with at least:
+### Promotion requires separate public approval
 
-```json
-{
-  "mac": {
-    "target": ["dmg", "zip"],
-    "identity": "LEGAL NAME (TEAMID)",
-    "hardenedRuntime": true,
-    "forceCodeSigning": true,
-    "notarize": true
-  }
-}
-```
-
-`identity` is the keychain name without the `Developer ID Application:`
-prefix; the installed builder selects the certificate type itself and rejects
-the prefix. `notarize: true` only takes effect when credentials are present,
-so store them once in the build Mac's keychain:
+Only after approval, protect `mac-promotion` with a required reviewer, no
+administrator bypass and selected **tags** `desktop-v*` only. Set environment
+variables `MAC_RUN` (successful rehearsal run ID), `MAC_SHA256` (tested final
+digest) and `MAC_TEAM` (expected team). Give it only the candidate secret:
 
 ```sh
-xcrun notarytool store-credentials "dinkster-notary"
+gh secret set CANDIDATE_KEY -R Kosinkadink/Dinkster-Desktop --env mac-promotion < ~/.dinkster-signing/candidate.key
 ```
 
-and set `APPLE_KEYCHAIN_PROFILE=dinkster-notary` for the packaging process.
-Verify a build with `xcrun notarytool submit ... --wait`, `xcrun stapler
-staple`, `codesign --verify --deep --strict`, and `spctl --assess --type
-execute`, then install and launch the downloaded artifact on a clean Mac.
+Only the desk tags the tested commit. Check the exact run, tag and digest
+before approval: this makes verified bytes public. The publisher independently
+checks the stapled app and hashes the final ZIP again without rebuilding it.
+Expired artifacts (30 days), changed source or changed bytes require a fresh
+rehearsal and approval. Never substitute the unsigned validation ZIP.
 
 ## Converting to Dinkster Inc later
 

@@ -86,10 +86,11 @@ export class UpdateRestartBarrier {
   async prepare(): Promise<void> {
     const prepared = await this.phase('prepare')
     if ([...prepared.values()].some((reply) => reply.result === 'blocked')) throw new Error('A Desktop window cannot safely restart')
-    if ([...prepared.values()].some((reply) => reply.result === 'dirty')) {
+    const dirty = this.participants.filter((window) => prepared.get(window.id)?.result === 'dirty')
+    if (dirty.length) {
       const confirmed = await this.phase('confirm', this.participants.filter((window) => window.id === this.initiator))
       if (confirmed.get(this.initiator)?.result !== 'save-all') throw new Error('Desktop restart was postponed')
-      const saved = await this.phase('save')
+      const saved = await this.phase('save', dirty)
       if ([...saved.values()].some((reply) => reply.result !== 'saved')) throw new Error('A Desktop document could not be saved')
     }
     const committed = await this.phase('commit')

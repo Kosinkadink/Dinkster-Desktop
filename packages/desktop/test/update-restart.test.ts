@@ -26,15 +26,15 @@ function fixture(respond: (id: string, request: DesktopUpdateRestartRequest) => 
 }
 
 describe('all-window Desktop restart', () => {
-  it('confirms only in the initiating window, saves every document and commits matching revisions', async () => {
+  it('confirms only in the initiating window, saves only dirty documents and commits every matching revision', async () => {
     const { barrier, messages } = fixture((id, request) => ({ result:
       request.phase === 'prepare' ? (id === 'detached' ? 'dirty' : 'ready')
-        : request.phase === 'confirm' ? 'save-all' : request.phase === 'save' ? 'saved' : 'ready' }))
+        : request.phase === 'confirm' ? 'save-all' : request.phase === 'save' ? (id === 'detached' ? 'saved' : 'blocked') : 'ready' }))
     await barrier.prepare()
     expect(messages).toEqual([
       { id: 'primary', phase: 'prepare' }, { id: 'detached', phase: 'prepare' },
       { id: 'primary', phase: 'confirm' },
-      { id: 'primary', phase: 'save' }, { id: 'detached', phase: 'save' },
+      { id: 'detached', phase: 'save' },
       { id: 'primary', phase: 'commit' }, { id: 'detached', phase: 'commit' },
     ])
     barrier.assertCurrent()

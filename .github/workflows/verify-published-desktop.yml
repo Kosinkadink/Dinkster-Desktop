@@ -80,11 +80,11 @@ jobs:
             exit 0
           }
           $installed = if ($env:SCENARIO -in @('update', 'corruption')) { $releases.previous } else { $releases.current }
-          $destination = Join-Path $env:RUNNER_TEMP 'installed/Dinkster Desktop'
+          $destination = Join-Path $env:RUNNER_TEMP 'installed/Dinkster'
           if (Test-Path $destination) { throw 'Installation must be fresh' }
           $process = Start-Process (Join-Path $installed.directory $installed.archive) -ArgumentList @('/S', '/currentuser', '/NODESKTOPSHORTCUT', "/D=$destination") -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "Installer exited $($process.ExitCode)" }
-          $env:DINKSTER_DESKTOP_EXECUTABLE = Join-Path $destination 'Dinkster Desktop.exe'
+          $env:DINKSTER_DESKTOP_EXECUTABLE = Join-Path $destination 'Dinkster.exe'
           $before = Read-SignedFile $env:DINKSTER_DESKTOP_EXECUTABLE
           if ($env:SCENARIO -eq 'stable-project') {
             $env:DINKSTER_DESKTOP_VERIFY_ROOT = Join-Path $env:DINKSTER_VERIFY_WORK 'stable-project'

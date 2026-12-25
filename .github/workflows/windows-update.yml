@@ -67,18 +67,18 @@ jobs:
             New-Item -ItemType Directory $feed | Out-Null
             Get-ChildItem "$fixtures/$available/*" -File -Include '*-Setup.exe', '*.yml', '*.blockmap' | Copy-Item -Destination $feed
             Get-ChildItem "$fixtures/$otherChannel/*" -File -Include '*-Setup.exe', '*.yml', '*.blockmap' | Copy-Item -Destination $feed
-            $destination = Join-Path $env:RUNNER_TEMP "installed/$scenario/Dinkster Desktop"
+            $destination = Join-Path $env:RUNNER_TEMP "installed/$scenario/Dinkster"
             if (Test-Path $destination) { throw 'Installation must be fresh' }
             $installer = Get-Item "$fixtures/$installed/*-Setup.exe"
             $process = Start-Process $installer.FullName -ArgumentList @('/S', '/currentuser', '/NODESKTOPSHORTCUT', "/D=$destination") -Wait -PassThru
             if ($process.ExitCode -ne 0) { throw "Installer exited $($process.ExitCode)" }
-            $env:DINKSTER_UPDATE_OLD_EXECUTABLE = Join-Path $destination 'Dinkster Desktop.exe'
+            $env:DINKSTER_UPDATE_OLD_EXECUTABLE = Join-Path $destination 'Dinkster.exe'
             $env:DINKSTER_UPDATE_RELEASE = $feed
             $env:DINKSTER_UPDATE_EXPECTED_VERSION = $available
             $env:DINKSTER_UPDATE_PROOF_ROOT = Join-Path $env:RUNNER_TEMP "update-proof/$scenario"
             node packages/e2e/scripts/verify-shell-update.mjs
             if ($LASTEXITCODE -ne 0) { throw "Installed $scenario verification failed" }
-            $uninstaller = Join-Path $destination 'Uninstall Dinkster Desktop.exe'
+            $uninstaller = Join-Path $destination 'Uninstall Dinkster.exe'
             $process = Start-Process $uninstaller -ArgumentList @('/S', '/currentuser') -Wait -PassThru
             if ($process.ExitCode -ne 0) { throw "Uninstaller exited $($process.ExitCode)" }
             # The successful harness required absent data before creating this directory.

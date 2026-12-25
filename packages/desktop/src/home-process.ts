@@ -78,7 +78,7 @@ export class HomeProcess {
 
   async ownedStatus(project?: string): Promise<HomeStatus> {
     const owner = this.started
-    if (!owner) throw new Error('Native file access requires a Dinkster process started by this Desktop')
+    if (!owner) throw new Error('Native file access requires a Dinkster process started by this app')
     const agent = new Agent({ keepAlive: true, maxSockets: 1 })
     try {
       const status = await this.readStatus(agent, project, owner)

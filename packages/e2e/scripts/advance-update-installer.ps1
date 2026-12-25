@@ -17,7 +17,7 @@ $deadline = [DateTime]::UtcNow.AddMinutes(3)
 $installers = @{}
 while ([DateTime]::UtcNow -lt $deadline) {
     foreach ($process in Get-Process) {
-        if ($process.ProcessName -notlike 'Dinkster*Setup*' -and $process.MainWindowTitle -notlike 'Dinkster Desktop*Setup*') { continue }
+        if ($process.ProcessName -notlike 'Dinkster*Setup*' -and $process.MainWindowTitle -notlike 'Dinkster*Setup*') { continue }
         $cachePath = Join-Path $env:LOCALAPPDATA '@dinksterdesktop-updater\'
         if (-not $process.Path) { continue }
         if (-not $process.Path.StartsWith($rootPath, [StringComparison]::OrdinalIgnoreCase) -and
@@ -26,7 +26,7 @@ while ([DateTime]::UtcNow -lt $deadline) {
             try { $null = $process.Handle } catch { continue }
             $installers[$process.Id] = $process
         }
-        if ($process.MainWindowHandle -eq 0 -or $process.MainWindowTitle -notlike 'Dinkster Desktop*Setup*') { continue }
+        if ($process.MainWindowHandle -eq 0 -or $process.MainWindowTitle -notlike 'Dinkster*Setup*') { continue }
         $button = [InstallerWindow]::GetDlgItem($process.MainWindowHandle, 1)
         if ($button -ne [IntPtr]::Zero -and [InstallerWindow]::IsWindowEnabled($button)) {
             # Exercise the real assisted installer's Next/Install/Finish button.

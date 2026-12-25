@@ -60,12 +60,12 @@ jobs:
         run: |
           test "$(uname -m)" = arm64
           pnpm --filter @dinkster/desktop package:mac
-          archives=(packages/desktop/release/Dinkster-Desktop-*-macos-arm64.zip)
+          archives=(packages/desktop/release/Dinkster-*-macos-arm64.zip)
           test "${#archives[@]}" = 1
           ditto -x -k "${archives[0]}" "$RUNNER_TEMP/desktop-stable-installed"
-          app="$RUNNER_TEMP/desktop-stable-installed/Dinkster Desktop.app"
+          app="$RUNNER_TEMP/desktop-stable-installed/Dinkster.app"
           xattr -dr com.apple.quarantine "$app"
-          export DINKSTER_DESKTOP_EXECUTABLE="$app/Contents/MacOS/Dinkster Desktop"
+          export DINKSTER_DESKTOP_EXECUTABLE="$app/Contents/MacOS/Dinkster"
           test "$(lipo -archs "$DINKSTER_DESKTOP_EXECUTABLE")" = arm64
           node packages/desktop/scripts/verify-installed-tools.mjs "$app/Contents/Resources"
           node packages/e2e/scripts/verify-stable-project.mjs
@@ -86,7 +86,7 @@ jobs:
           if (Test-Path $destination) { throw 'Installation directory must be fresh' }
           $process = Start-Process -FilePath $installer.FullName -ArgumentList @('/S', '/currentuser', '/NODESKTOPSHORTCUT', "/D=$destination") -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "Installer exited $($process.ExitCode)" }
-          $env:DINKSTER_DESKTOP_EXECUTABLE = Join-Path $destination 'Dinkster Desktop.exe'
+          $env:DINKSTER_DESKTOP_EXECUTABLE = Join-Path $destination 'Dinkster.exe'
           $env:DINKSTER_DESKTOP_VERIFY_ROOT = Join-Path $env:RUNNER_TEMP signed-stable-project
           node packages/e2e/scripts/verify-stable-project.mjs
           if ($LASTEXITCODE -ne 0) { throw 'Installed signed project verification failed' }

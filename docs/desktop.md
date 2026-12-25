@@ -106,7 +106,7 @@ Omitting it selects production even when inherited `DINKSTER_SERVICES` is set.
 `--services=production` is also accepted; other values refuse startup. There
 is no saved project field or UI switch, and a second launch cannot change the
 running process's selection. QA windows and tray identify the shell as
-`Dinkster Desktop [QA]`. Engine-provided service labeling belongs to the shared
+`Dinkster [QA]`. Engine-provided service labeling belongs to the shared
 frontend and process, not a Desktop project manager.
 
 ## Native identity and window controls
@@ -114,10 +114,13 @@ frontend and process, not a Desktop project manager.
 `pnpm prepare:frontend` verifies the published frontend wheel and copies its
 application, native branding and shared chrome resources. Windows/NSIS use
 its ICO, macOS its ICNS and Linux its PNG; Desktop maintains no second icon
-set. Linux uses `dinkster-desktop.desktop` and `StartupWMClass=Dinkster Desktop`.
+set. Linux uses `dinkster-desktop.desktop` and `StartupWMClass=Dinkster`.
 The tray uses the color symbol on Windows/Linux and the monochrome template
 with Retina representation on macOS. About uses the shared `ProductAbout`
 page, bundled Noto fonts and stylesheet with a restricted local renderer.
+
+![About Dinkster](production-about.png)
+![About Dinkster with QA services](qa-about.png)
 
 Windows/Linux retain native controls over the application bar; macOS uses
 inset traffic lights. `desktop-chrome.json` and `desktop-chrome.js` from the
@@ -165,6 +168,10 @@ highest published matching prerelease and request `rc.yml` or `rc-linux.yml`
 from its tag. Neither channel allows downgrades. Missing feeds leave the app
 usable. Downloads require electron-updater SHA512 checks; Windows also checks
 the existing publisher signature. macOS self-update remains disabled.
+
+Published update verification pairs builds on the same channel that carry
+the `Dinkster-<version>-` installer name. The first such build establishes
+the clean-install baseline for that platform and channel.
 
 `DINKSTER_UPDATE_FEED_URL` accepts credential-free HTTPS or loopback HTTP for
 validation without changing the channel. On Linux run the AppImage from a

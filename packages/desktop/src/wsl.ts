@@ -58,7 +58,7 @@ export function wslWindowsPath(distribution: string, path: string): string {
 export function wslLinuxPath(distribution: string, path: string): string {
   const location = wslLocation(path)
   if (location?.distribution.toLowerCase() !== distribution.toLowerCase()) {
-    throw new Error('Choose a folder on this Desktop WSL disk, or copy it into WSL first')
+    throw new Error('Choose a folder on this Dinkster WSL disk, or copy it into WSL first')
   }
   return location.path
 }
@@ -71,6 +71,7 @@ function decode(output: Buffer): string {
 export class WslHost {
   readonly distribution: string
   private readonly commands = new Map<string, Promise<string>>()
+  private configuringHome: Promise<void> | undefined
   private readonly jobs = new Map<string, { owner: string; value: WslJob }>()
   private readonly pendingCleanup = new Set<() => Promise<void>>()
   private active: { controller: AbortController; done: Promise<void> } | undefined
@@ -129,7 +130,7 @@ export class WslHost {
 
   private startJob(owner: string, operation: WslJob['operation'], action: (signal: AbortSignal, progress: (value: WslProgress) => void) => Promise<WslStatus | string>): WslJob {
     if (this.active) throw new Error('Another WSL operation is still running')
-    if (this.pendingCleanup.size) throw new Error('WSL cleanup is incomplete; close Desktop to retry cleanup before starting another operation')
+    if (this.pendingCleanup.size) throw new Error('WSL cleanup is incomplete; close Dinkster to retry cleanup before starting another operation')
     const id = randomUUID()
     const controller = new AbortController()
     const entry = { owner, value: { id, operation, state: 'running', progress: { stage: 'checking', completed: 0, total: null } } as WslJob }
@@ -196,11 +197,11 @@ export class WslHost {
       await this.wsl(['--version'])
     } catch {
       return { available: false, ready: false, distribution: this.distribution,
-        detail: 'WSL2 is not installed or enabled. In Administrator PowerShell run wsl --install --no-distribution, restart Windows if requested, then reopen Desktop.' }
+        detail: 'WSL2 is not installed or enabled. In Administrator PowerShell run wsl --install --no-distribution, restart Windows if requested, then reopen Dinkster.' }
     }
     const help = await this.wsl(['--help'])
     if (!help.includes('--name') || !help.includes('--location')) {
-      return { available: false, ready: false, distribution: this.distribution, detail: 'Update WSL with wsl --update to support a private named distribution, then reopen Desktop.' }
+      return { available: false, ready: false, distribution: this.distribution, detail: 'Update WSL with wsl --update to support a private named distribution, then reopen Dinkster.' }
     }
     const names = (await this.wsl(['--list', '--quiet'])).split(/\r?\n/)
     if (!names.some((name) => name.trim().toLowerCase() === this.distribution.toLowerCase())) {
@@ -216,7 +217,7 @@ export class WslHost {
       return { available: true, ready: true, distribution: this.distribution, detail: 'Private WSL2 distribution ready. Packs, models and libraries stay on its Linux disk.' }
     } catch {
       return { available: true, ready: false, distribution: this.distribution,
-        detail: 'The private distribution is incomplete or not owned by this Desktop installation. Desktop will not adopt or overwrite an unrecognized distribution.' }
+        detail: 'The private distribution is incomplete or not owned by this Dinkster installation. Dinkster will not adopt or overwrite an unrecognized distribution.' }
     }
   }
 
@@ -289,7 +290,13 @@ printf '%s\\n' '[automount]' 'enabled=false' '[interop]' 'enabled=false' 'append
     return wslWindowsPath(this.distribution, `${home}/projects/${id}`)
   }
 
-  async configureHome(): Promise<void> {
+  configureHome(): Promise<void> {
+    // Concurrent Windows renames can fail with EPERM even with distinct pending files.
+    this.configuringHome ??= this.writeHomeContext().finally(() => { this.configuringHome = undefined })
+    return this.configuringHome
+  }
+
+  private async writeHomeContext(): Promise<void> {
     const python = await this.tools(this.bundledTools)
     const path = join(this.directory, 'wsl-context.json')
     const pending = `${path}-${randomUUID()}.pending`

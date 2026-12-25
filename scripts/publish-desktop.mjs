@@ -90,20 +90,13 @@ if (mode === 'validate') {
       'utf8',
     ),
   )
-  assert.equal(
-    linux.archive,
-    `Dinkster-Desktop-${pkg.version}-linux-x86_64.AppImage`,
-  )
+  assert.equal(linux.archive, `Dinkster-${pkg.version}-linux-x86_64.AppImage`)
   assert.deepEqual(linux.platform, { os: 'linux', arch: 'x64' })
-  assert.equal(windows.archive, `Dinkster-Desktop-${pkg.version}-Setup.exe`)
+  assert.equal(windows.archive, `Dinkster-${pkg.version}-Setup.exe`)
   validateMac(
     mac,
     readFileSync(
-      join(
-        root,
-        'macos-release',
-        `Dinkster-Desktop-${pkg.version}-macos-arm64.zip`,
-      ),
+      join(root, 'macos-release', `Dinkster-${pkg.version}-macos-arm64.zip`),
     ),
     source,
     process.env.MAC_TEAM,
@@ -163,7 +156,7 @@ if (mode === 'validate') {
     ...files,
     '--verify-tag',
     '--title',
-    `Dinkster Desktop ${pkg.version}`,
+    `Dinkster ${pkg.version}`,
     ...(test ? ['--prerelease', '--latest=false'] : ['--latest']),
   )
   const published = view()

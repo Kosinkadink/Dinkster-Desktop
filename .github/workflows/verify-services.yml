@@ -36,15 +36,15 @@ jobs:
       CUDA_VISIBLE_DEVICES: ''
       DINKSTER_ACCELERATOR: cpu
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v5
         with:
           version: 11.28.8
           dest: ${{ runner.tool_cache }}/setup-pnpm
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 26.15.1
       - run: pnpm install --frozen-lockfile
@@ -81,7 +81,7 @@ jobs:
           test "$(lipo -archs "$DINKSTER_DESKTOP_EXECUTABLE")" = arm64
           node packages/desktop/scripts/verify-installed-tools.mjs "$app/Contents/Resources"
           node packages/e2e/scripts/verify-services.mjs
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         if: runner.os == 'Windows'
         with:
           name: windows-installer
@@ -108,7 +108,7 @@ jobs:
           xvfb-run --auto-servernum node packages/e2e/scripts/verify-services.mjs
         env:
           DINKSTER_DESKTOP_VERIFY_ROOT: ${{ runner.temp }}/desktop-services-proof
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: desktop-${{ inputs.acceptance_label }}-${{ matrix.os }}-${{ matrix.host }}

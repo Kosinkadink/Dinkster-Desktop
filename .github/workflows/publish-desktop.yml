@@ -18,12 +18,12 @@ jobs:
     outputs:
       source: ${{ steps.validate.outputs.source }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           clean: true
           persist-credentials: false
           ref: ${{ github.ref }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 26.15.1
       - name: Validate the existing version tag
@@ -45,11 +45,11 @@ jobs:
       approved: ${{ steps.check.outputs.approved }}
       team: ${{ steps.check.outputs.team }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           ref: ${{ needs.validate.outputs.source }}
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: 26.15.1
       - name: Require a successful rehearsal on the tagged main commit
@@ -62,7 +62,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" | jq -e --arg sha "$SOURCE" '
             .path == ".github/workflows/release-desktop.yml" and .event == "workflow_dispatch" and
             .head_branch == "main" and .head_sha == $sha and .conclusion == "success"'
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
           name: desktop-mac-candidate
           github-token: ${{ github.token }}
@@ -81,7 +81,7 @@ jobs:
           python3 -I scripts/mac-release.py verify
           echo "approved=$APPROVED_SHA256" >> "$GITHUB_OUTPUT"
           echo "team=$MAC_TEAM" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: desktop-approved-mac
           path: |
@@ -105,16 +105,16 @@ jobs:
     env:
       DESKTOP_SOURCE_COMMIT: ${{ needs.validate.outputs.source }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           clean: true
           persist-credentials: false
           ref: ${{ env.DESKTOP_SOURCE_COMMIT }}
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v5
         with:
           version: 11.28.8
           dest: ${{ runner.tool_cache }}/setup-pnpm
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 26.15.1
           cache: pnpm
@@ -169,7 +169,7 @@ jobs:
       - run: pnpm --filter @dinkster/desktop verify:installed
       - name: Preserve verification evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: desktop-install-verification
           path: |
@@ -185,7 +185,7 @@ jobs:
           @{ repository = 'Kosinkadink/Dinkster-Desktop'; commit = $env:DESKTOP_SOURCE_COMMIT; version = $package.version; tools = $pin; archive = $installer.Name; sha256 = $hash; size = $installer.Length } | ConvertTo-Json -Depth 8 | Set-Content packages/desktop/release/desktop-release.json
           "$hash  $($installer.Name)" | Set-Content packages/desktop/release/SHA256SUMS
       - name: Keep the signed installer
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: desktop-signed-installer
           path: |
@@ -195,17 +195,17 @@ jobs:
           retention-days: 14
           if-no-files-found: error
       - name: Acquire the approved Mac installer
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: desktop-approved-mac
           path: packages/desktop/macos-release
       - name: Acquire the verified Linux AppImage
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: desktop-linux-installer
           path: packages/desktop/linux-release
       - name: Keep the complete verified release asset set
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: desktop-release-assets
           path: |
@@ -230,19 +230,19 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           clean: true
           persist-credentials: false
           ref: ${{ needs.validate.outputs.source }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 26.15.1
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: desktop-release-assets
           path: release-assets
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v5
         with:
           version: 11.28.8
           dest: ${{ runner.tool_cache }}/setup-pnpm

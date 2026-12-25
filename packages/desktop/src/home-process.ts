@@ -185,6 +185,7 @@ export class HomeProcess {
       let heartbeat: ReturnType<typeof globalThis.setInterval> | undefined
       let heartbeatPending: Promise<void> | undefined
       let heartbeatFailure: unknown
+      let connectionLost = false
       const stopHeartbeat = async (): Promise<void> => {
         if (heartbeat) clearInterval(heartbeat)
         heartbeat = undefined
@@ -205,6 +206,24 @@ export class HomeProcess {
               || !Number.isSafeInteger(engine['pid']) || Number(engine['pid']) <= 0
           }))) throw new Error('Home did not prove a valid update stop result')
         return row
+      }
+      const readUpdateStatus = async (): Promise<Record<string, unknown>> => {
+        if (!connectionLost) {
+          try { return check(await this.json(`/supervisor/desktop-update/status?${new URLSearchParams({ attempt })}`, 'GET', agent, undefined, owner.updateOwner)) }
+          catch { connectionLost = true }
+        }
+        // A replacement connection can resolve the stop outcome, never carry
+        // commit, abort or shutdown. Verify the tracked child before sending
+        // the private owner header, and forbid reconnecting during the lookup.
+        const recovery = new Agent({ keepAlive: true, maxSockets: 1 })
+        try {
+          if (!await this.readStatus(recovery, undefined, owner)) throw new Error('The owned Home is unavailable for update recovery')
+          recovery.createConnection = (_options, callback) => {
+            callback?.(new Error('The Home recovery connection closed'), new Socket())
+            return undefined
+          }
+          return check(await this.json(`/supervisor/desktop-update/status?${new URLSearchParams({ attempt })}`, 'GET', recovery, undefined, owner.updateOwner))
+        } finally { recovery.destroy() }
       }
       try {
         await this.readStatus(agent, undefined, owner)
@@ -236,14 +255,15 @@ export class HomeProcess {
           committed = true
           let result: Record<string, unknown>
           try { result = check(await this.json('/supervisor/desktop-update/commit', 'POST', agent, authority, owner.updateOwner)) }
-          catch { result = check(await this.json(`/supervisor/desktop-update/status?${new URLSearchParams({ attempt })}`, 'GET', agent, undefined, owner.updateOwner)) }
+          catch { result = await readUpdateStatus() }
           const stopDeadline = Date.now() + 300_000
           while (result['epoch'] === authority!.epoch && result['state'] === 'committing' && Date.now() < stopDeadline) {
             await setTimeout(250)
-            result = check(await this.json(`/supervisor/desktop-update/status?${new URLSearchParams({ attempt })}`, 'GET', agent, undefined, owner.updateOwner))
+            result = await readUpdateStatus()
           }
           if (result['epoch'] !== authority!.epoch || result['state'] !== 'stopped'
             || !Array.isArray(result['stopped']) || (result['blockers'] as unknown[]).length) throw new Error('Home did not prove every owned engine stopped; inspect recovery before retrying')
+          if (connectionLost) throw new Error('Home stopped its engines but its update connection was lost. No installer started; manual Home recovery is required.')
           const response = await this.json('/supervisor/shutdown', 'POST', agent, undefined, owner.updateOwner)
           if (!response.ok || (response.value as { status?: string } | null)?.status !== 'stopped') throw new Error('Home refused its final owned shutdown')
           const deadline = Date.now() + 15_000

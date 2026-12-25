@@ -673,12 +673,12 @@ ipcMain.handle('desktop:install-update', (event) => serializeLifecycle(() => win
           await prepareWindowsUpdate(update, autoUpdater)
         } else if (process.platform !== 'darwin') throw new Error('This platform cannot install Desktop updates')
         barrier.assertCurrent()
-        await recordHandoff()
-        barrier.assertCurrent()
         await commitAndStop()
         homeStopped = true
         wslHost.assertUpdateIdle()
         await wslHost.close()
+        barrier.assertCurrent()
+        await recordHandoff()
         barrier.assertCurrent()
         // Squirrel may begin applying bytes after native readiness. It is only
         // allowed to see the offer after the durable, committed stop barrier.

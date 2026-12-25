@@ -18,13 +18,24 @@ const owner = process.env.DINKSTER_DESKTOP_UPDATE_OWNER
 if (process.env.DINKSTER_DESKTOP_VERSION !== '0.2.10') process.exit(3)
 if (!/^[a-f0-9-]{36}$/.test(owner) || owner === instance) process.exit(2)
 let prepared
+let commits = 0
+let wrongOwnerReported = false
+const requests = []
 const server = createServer(async (request, response) => {
   const chunks = []
   for await (const chunk of request) chunks.push(chunk)
   const body = chunks.length ? JSON.parse(Buffer.concat(chunks)) : {}
   const reply = (value, code = 200) => response.writeHead(code, { 'Content-Type': 'application/json' }).end(JSON.stringify(value))
+  if (request.url === '/fixture/requests') return reply(requests)
+  requests.push({ method: request.method, path: request.url, port: request.socket.remotePort })
   const status = { protocol: 1, role: 'home', instance, supervisor: { pid: process.pid }, state: 'ready' }
-  if (request.url === '/supervisor/status') return reply(status)
+  if (request.url === '/supervisor/status') {
+    if (commits && !wrongOwnerReported && process.env.DINKSTER_FIXTURE_COMMIT === 'dropped-replacement') {
+      wrongOwnerReported = true
+      status.supervisor.pid++
+    }
+    return reply(status)
+  }
   if (request.url === '/supervisor/shutdown') {
     if (request.headers['x-dinkster-desktop-owner'] !== undefined && (!prepared || prepared.state !== 'stopped' || request.headers['x-dinkster-desktop-owner'] !== owner)) return reply({}, 403)
     reply({ status: 'stopped' })
@@ -47,6 +58,7 @@ const server = createServer(async (request, response) => {
   if (!prepared || body.attempt !== prepared.attempt || body.token !== prepared.token || body.epoch !== prepared.epoch) return reply({}, 403)
   if (request.url.endsWith('/abort')) prepared.state = 'aborted'
   else if (request.url.endsWith('/commit')) {
+    commits++
     if (prepared.state !== 'prepared') return reply({}, 409)
     if (process.env.DINKSTER_FIXTURE_COMMIT === 'lost-response') {
       prepared.state = 'committing'
@@ -54,6 +66,7 @@ const server = createServer(async (request, response) => {
       return reply({}, 503)
     }
     prepared.state = process.env.DINKSTER_FIXTURE_COMMIT === 'failed' ? 'failed' : 'stopped'
+    if (process.env.DINKSTER_FIXTURE_COMMIT?.startsWith('dropped-')) return request.socket.destroy()
     if (process.env.DINKSTER_FIXTURE_COMMIT === 'malformed-stopped') prepared.stopped = [{ root: '/project', engine: 'cpu', instance: 'engine-instance', pid: 0 }]
   }
   else return reply({}, 404)
@@ -137,5 +150,21 @@ describe('owned Home Desktop restart session', () => {
     const owner = await home()
     await owner.update(randomUUID(), 'a'.repeat(64), async (commit) => { await commit() })
     expect(await owner.status()).toBeUndefined()
+  })
+
+  it.each(['dropped-owned', 'dropped-replacement'])('uses only fresh read-only status after a dropped commit connection: %s', async (mode) => {
+    vi.stubEnv('DINKSTER_FIXTURE_COMMIT', mode)
+    const owner = await home()
+    await expect(owner.update(randomUUID(), 'a'.repeat(64), async (commit) => { await commit() })).rejects.toThrow(
+      mode === 'dropped-owned' ? 'connection was lost' : 'identity changed')
+    const requests = await (await fetch(`${owner.url}/fixture/requests`)).json() as { method: string; path: string; port: number }[]
+    const commits = requests.filter((request) => request.path.endsWith('/commit'))
+    expect(commits).toHaveLength(1)
+    const recovery = requests.slice(requests.indexOf(commits[0]!) + 1)
+    expect(recovery.map((request) => [request.method, request.path.split('?')[0]])).toEqual([
+      ['GET', '/supervisor/status'], ...(mode === 'dropped-owned' ? [['GET', '/supervisor/desktop-update/status']] : []),
+    ])
+    expect(recovery.every((request) => request.port !== commits[0]!.port)).toBe(true)
+    expect(await owner.status()).toMatchObject({ state: 'ready' })
   })
 })

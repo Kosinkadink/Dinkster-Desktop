@@ -133,14 +133,27 @@ native-button inset in fullscreen without broadening page CSP or IPC policy.
 ## Publishing installers
 
 The owner opens a version PR changing `packages/desktop/package.json`.
-The desk applies the `Release` label when publication is wanted. After fresh
-LOW verification and green checks, the owner lands the PR by squash. A merged
-PR without the label or without a version change releases nothing.
+The desk applies the `Release` label before merging when publication is wanted.
+After fresh LOW verification and green checks, the owner must squash-merge
+the same-repository PR into `main` using the usual owner account. A release
+push must add one commit whose only parent is the previous `main` tip. Merge
+commits and multi-commit rebases fail this check. A one-commit rebase can
+have the same shape as a squash; always select squash. Do not merge with a
+workflow's `GITHUB_TOKEN`: GitHub suppresses the resulting `push` workflow.
 
-**Release from version PR** tags the squash commit as `desktop-vX.Y.Z` and
-dispatches **Publish Desktop release** at that existing tag. It refuses to
-move an existing tag to another commit. The publisher refuses unrelated
-prefixes, version/source mismatches and existing releases before building.
+**Release from version PR** checks the pushed SHA against the merged PR and
+its merge event with read-only access. It checks the `Release` label history
+at merge, not current labels. Apply the label in advance: changes in the same
+second as the merge are ambiguous and block release. A later label cannot
+authorize an earlier merge. Without the label or a change to the package
+version, no write job runs.
+
+Only the job that creates `desktop-vX.Y.Z` or `desktop-vX.Y.Z-rc.N` at that
+exact commit dispatches **Publish Desktop release**. An existing tag at the
+same commit skips dispatch; a different commit fails. If dispatch fails after
+creation, use desk recovery rather than rerunning the tag job. The publisher
+refuses unrelated prefixes, version/source mismatches and existing releases
+before building.
 It creates no refs and uses `gh release create --verify-tag`, never `--target`.
 The desk can dispatch the publisher for recovery; owners do not dispatch or
 rerun release workflows during validation.

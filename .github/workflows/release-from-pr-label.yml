@@ -1,26 +1,45 @@
 name: Release from version PR
 
 on:
-  pull_request_target:
-    types: [closed]
+  push:
+    branches: [main]
 
 permissions:
-  contents: write
-  actions: write
+  contents: read
   pull-requests: read
 
 concurrency:
-  group: desktop-version-pr-${{ github.event.pull_request.number }}
+  group: desktop-version-pr-${{ github.sha }}
   cancel-in-progress: false
 
 jobs:
+  eligibility:
+    if: github.repository == 'Kosinkadink/Dinkster-Desktop'
+    runs-on: ${{ fromJSON(vars.CI_RUNNERS).linux }}
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          clean: true
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26.15.1
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/tag-desktop.mjs check
+
   tag:
-    if: >-
-      github.repository == 'Kosinkadink/Dinkster-Desktop' &&
-      github.event.pull_request.merged == true &&
-      github.event.pull_request.base.ref == 'main' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      contains(github.event.pull_request.labels.*.name, 'Release')
+    needs: eligibility
+    if: needs.eligibility.outputs.tag != ''
+    permissions:
+      contents: write
+      actions: write
     runs-on: ${{ fromJSON(vars.CI_RUNNERS).linux }}
     timeout-minutes: 5
     steps:
@@ -28,7 +47,7 @@ jobs:
         with:
           clean: true
           persist-credentials: false
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 2
       - uses: actions/setup-node@v6
         with:
@@ -36,4 +55,5 @@ jobs:
       - name: Tag the changed version and dispatch publication
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/tag-desktop.mjs
+          RELEASE_TAG: ${{ needs.eligibility.outputs.tag }}
+        run: node scripts/tag-desktop.mjs tag

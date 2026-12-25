@@ -15,12 +15,13 @@ export interface ShellUpdaterTarget extends UpdateFeedTarget {
 }
 
 export interface ShellUpdateStatus {
-  readonly state: 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'current' | 'installing' | 'blocked' | 'failed'
+  readonly state: 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'current' | 'installing' | 'blocked' | 'failed' | 'health-required'
   readonly detail: string
   readonly version?: string
   readonly releaseNotes?: string
   readonly downloadedBytes?: number
   readonly totalBytes?: number
+  readonly healthAttempt?: string
 }
 
 export interface ShellUpdaterOptions {
@@ -31,6 +32,7 @@ export interface ShellUpdaterOptions {
   readonly packaged: boolean
   readonly installedMacApp?: string
   readonly installedExecutable: string
+  readonly installedCommit?: string
   readonly offerPolicy?: DesktopOfferPolicy
   readonly diagnostic?: (message: string) => void
   readonly onStatus?: (status: ShellUpdateStatus) => void
@@ -41,6 +43,7 @@ export class ShellUpdater {
   private startPromise: Promise<ShellUpdateStatus> | undefined
   private checkPromise: Promise<ShellUpdateStatus> | undefined
   private installing = false
+  private awaitingHealth = false
   private readonly policy: DesktopOfferPolicy
   private readonly store: DesktopUpdateStore
 
@@ -85,7 +88,12 @@ export class ShellUpdater {
         if (recovery.state === 'recovery') return this.setStatus('failed', recovery.detail)
         if (recovery.state === 'ready') return this.setStatus('ready', `Dinkster ${recovery.update.offer.version} is verified locally. Restart coordination is required before installation.`,
           { version: recovery.update.offer.version, releaseNotes: recovery.update.offer.notes, downloadedBytes: recovery.update.offer.size, totalBytes: recovery.update.offer.size })
-        if (recovery.state === 'health-required') return this.setStatus('available', 'The updated Desktop still needs Home, editor and project health confirmation')
+        if (recovery.state === 'health-required') {
+          this.awaitingHealth = true
+          if (recovery.update.offer.commit !== this.options.installedCommit) return this.setStatus('failed', 'The running Desktop build differs from its staged handoff; use a trusted installer to repair it')
+          return this.setStatus('health-required', 'Open a project to confirm Home, editor and workspace health',
+            { version: recovery.update.offer.version, healthAttempt: recovery.attempt })
+        }
         return this.status
       }
       return this.setStatus('failed', 'Update recovery state could not be read. Dinkster opened without installing an update.')
@@ -102,6 +110,7 @@ export class ShellUpdater {
   private async checkOnce(): Promise<ShellUpdateStatus> {
     await this.start()
     if (!this.options.packaged) return this.status
+    if (this.awaitingHealth) return this.status
     const retained = this.status
     this.setStatus('checking', 'Checking for a Dinkster update')
     if (this.options.installedMacApp) {
@@ -145,6 +154,8 @@ export class ShellUpdater {
   }
 
   async install(action?: (update: LocalDesktopUpdate, recordHandoff: () => Promise<void>) => Promise<void>): Promise<ShellUpdateStatus> {
+    await this.start()
+    if (this.awaitingHealth) return this.status
     if (this.installing) return this.status
     this.installing = true
     try {
@@ -159,6 +170,23 @@ export class ShellUpdater {
     } catch (error) {
       return this.setStatus('blocked', error instanceof Error ? error.message : 'Desktop restart was blocked; Dinkster will keep running')
     } finally { this.installing = false }
+  }
+
+  async reportHealth(attempt: string, revalidate: () => Promise<void>): Promise<void> {
+    await this.start()
+    await this.checkPromise
+    if (this.installing || this.status.state !== 'health-required'
+      || this.status.healthAttempt !== attempt) throw new Error('Desktop health attempt is not pending')
+    const recovery = await this.store.reconcile()
+    if (recovery.state !== 'health-required' || recovery.attempt !== attempt
+      || recovery.update.offer.commit !== this.options.installedCommit) throw new Error('Desktop health does not match the running build')
+    await this.store.confirmHealthy(recovery.update.digest, attempt, revalidate)
+    this.awaitingHealth = false
+    const next = await this.store.reconcile()
+    if (next.state === 'ready') this.setStatus('ready', `Dinkster ${next.update.offer.version} is verified locally. Restart coordination is required before installation.`,
+      { version: next.update.offer.version, releaseNotes: next.update.offer.notes, downloadedBytes: next.update.offer.size, totalBytes: next.update.offer.size })
+    else if (next.state === 'recovery') this.setStatus('failed', next.detail)
+    else this.setStatus('current', 'Desktop, Home, editor and project health confirmed')
   }
 
   private setStatus(state: ShellUpdateStatus['state'], detail: string, metadata: Omit<ShellUpdateStatus, 'state' | 'detail'> = {}): ShellUpdateStatus {

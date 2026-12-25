@@ -26,6 +26,7 @@ const bridge: DesktopBridge = {
   info: () => ipcRenderer.invoke('desktop:info') as Promise<DesktopInfo>,
   checkForUpdates: () => ipcRenderer.invoke('desktop:check-for-updates') as Promise<void>,
   installUpdate: () => ipcRenderer.invoke('desktop:install-update') as Promise<void>,
+  reportUpdateHealth: (report) => ipcRenderer.invoke('desktop:report-update-health', report) as Promise<void>,
   replyUpdateRestart: (reply) => ipcRenderer.invoke('desktop:update-restart-reply', reply) as Promise<void>,
   onUpdateRestart: (listener) => {
     const receive = (_event: Electron.IpcRendererEvent, request: DesktopUpdateRestartRequest) => listener(request)

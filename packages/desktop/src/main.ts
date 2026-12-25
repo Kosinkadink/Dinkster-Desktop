@@ -69,10 +69,16 @@ const lifecycleQueue = new LifecycleQueue()
 const windowQueue = new LifecycleQueue()
 const layoutPersistenceQueue = new LifecycleQueue()
 const shellLog = new RotatingLog(join(dataDirectory, 'logs', 'desktop.log'))
+let installedCommit: string | undefined
+try {
+  const identity = JSON.parse(readFileSync(join(app.getAppPath(), 'dist', 'build-identity.json'), 'utf8')) as { commit?: unknown }
+  if (typeof identity.commit === 'string' && /^[a-f0-9]{40}$/.test(identity.commit)) installedCommit = identity.commit
+} catch { /* An unstamped build cannot confirm an installed update. */ }
 const shellUpdater = new ShellUpdater({
   target: autoUpdater, dataDirectory, currentVersion: app.getVersion(),
   updateFeed: process.env['DINKSTER_UPDATE_FEED_URL'], packaged: app.isPackaged,
   installedExecutable: app.getPath('exe'),
+  ...(installedCommit ? { installedCommit } : {}),
   ...(process.platform === 'darwin' && app.isPackaged ? { installedMacApp: resolve(dirname(app.getPath('exe')), '..', '..') } : {}),
   diagnostic: (message) => { void shellLog.append(message) },
   onStatus: () => { void sendInfo().catch(logFailure) },
@@ -501,6 +507,36 @@ function routeDeepLink(link: DesktopDeepLink): Promise<void> {
 
 ipcMain.handle('desktop:locale', (event) => { trustedIpc(event); return app.getLocale() })
 ipcMain.handle('desktop:info', (event) => { trustedIpc(event); return desktopInfo() })
+ipcMain.handle('desktop:report-update-health', (event, report: unknown) => {
+  trustedIpc(event)
+  const value = report as { protocol?: unknown; attempt?: unknown; projectId?: unknown } | null
+  const id = senderWindowId(event)
+  const document = documents.get(id)
+  const href = event.senderFrame!.url
+  const owner = homeIdentity
+  if (!value || value.protocol !== 1 || typeof value.attempt !== 'string'
+    || !/^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(value.attempt)
+    || !validProjectId(value.projectId)) throw new Error('Invalid Desktop health report')
+  const project = value.projectId
+  const revalidate = async (): Promise<void> => {
+    trustedIpc(event)
+    const projects = new URL(href).searchParams.getAll('dinksterProject')
+    if (documents.get(id) !== document || event.senderFrame!.url !== href
+      || projects.length !== 1 || projects[0] !== project || windowProject(id) !== project) throw new Error('Desktop health requires the current opened project document')
+    const status = await home.ownedStatus(project)
+    trustedIpc(event)
+    if (documents.get(id) !== document || event.senderFrame!.url !== href || windowProject(id) !== project
+      || status.state !== 'ready' || !owner || homeIdentity !== owner || status.instance !== owner.instance
+      || status.supervisor.pid !== owner.supervisor.pid || !status.homeId
+      || status.execution?.project?.id !== project || !Number.isSafeInteger(status.execution.project.revision)
+      || status.execution.project.revision < 1) throw new Error('Desktop health requires the owned live Home project authority')
+  }
+  const attempt = value.attempt
+  return serializeLifecycle(async () => {
+    await revalidate()
+    await shellUpdater.reportHealth(attempt, revalidate)
+  })
+})
 ipcMain.handle('desktop:window-context', (event) => { trustedIpc(event); return windowContext(senderWindowId(event)) })
 ipcMain.handle('desktop:window-layout', (event) => { trustedIpc(event); return publicWindowLayout(windowProject(senderWindowId(event))) })
 ipcMain.handle('desktop:open-workflow-window', (event, workflowId: unknown, x: unknown, y: unknown) => windowQueue.run(async () => {

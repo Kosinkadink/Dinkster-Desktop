@@ -51,7 +51,7 @@ const tools = app.isPackaged ? {
   sha256: toolsRelease.manifest.sha256,
   release: `https://releases.dinkster.org/tools/${toolsRelease.label}`,
 }
-const home = new HomeProcess({ frontend: appDirectory, dataDirectory, tools })
+const home = new HomeProcess({ frontend: appDirectory, dataDirectory, tools, desktopVersion: app.getVersion() })
 let homeIdentity: HomeStatus | undefined
 const wslHost = new WslHost(dataDirectory, tools)
 if (app.isPackaged && process.platform === 'win32') {

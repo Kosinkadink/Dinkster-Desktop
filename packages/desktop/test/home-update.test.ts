@@ -15,6 +15,7 @@ const args = process.argv
 const argument = (key) => args[args.indexOf(key) + 1]
 const instance = argument('--instance')
 const owner = process.env.DINKSTER_DESKTOP_UPDATE_OWNER
+if (process.env.DINKSTER_DESKTOP_VERSION !== '0.2.10') process.exit(3)
 if (!/^[a-f0-9-]{36}$/.test(owner) || owner === instance) process.exit(2)
 let prepared
 const server = createServer(async (request, response) => {
@@ -85,7 +86,7 @@ async function home(): Promise<HomeProcess> {
   if (!address || typeof address === 'string') throw new Error('Missing test port')
   await new Promise<void>((resolve) => probe.close(() => resolve()))
   const owner = new HomeProcess({ port: address.port, frontend: join(root, 'frontend'), dataDirectory: root,
-    python: process.execPath, tools: { manifest: '', sha256: '', release: '' } })
+    desktopVersion: '0.2.10', python: process.execPath, tools: { manifest: '', sha256: '', release: '' } })
   homes.push(owner)
   await owner.start()
   return owner
@@ -94,6 +95,7 @@ async function home(): Promise<HomeProcess> {
 describe('owned Home Desktop restart session', () => {
   it('rejects public identity alone, authorizes on the owned socket and proves actual child exit', async () => {
     vi.stubEnv('DINKSTER_DESKTOP_UPDATE_OWNER', 'inherited-value-must-not-authorize')
+    vi.stubEnv('DINKSTER_DESKTOP_VERSION', '99.0.0')
     const owner = await home()
     const status = await owner.status()
     const response = await fetch(`${owner.url}/supervisor/desktop-update/prepare`, { method: 'POST',

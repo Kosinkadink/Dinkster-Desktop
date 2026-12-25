@@ -45,6 +45,7 @@ export class HomeProcess {
     readonly frontend: string
     readonly dataDirectory: string
     readonly tools: EnvironmentToolsInput
+    readonly desktopVersion: string
     readonly python?: string
   }) {
     const port = options.port ?? 3638
@@ -135,6 +136,7 @@ export class HomeProcess {
     try {
       const environment = { ...process.env }
       environment['DINKSTER_DESKTOP_UPDATE_OWNER'] = updateOwner
+      environment['DINKSTER_DESKTOP_VERSION'] = this.options.desktopVersion
       if (process.platform === 'win32') environment['DINKSTER_DESKTOP_WSL_CONTEXT'] = join(this.options.dataDirectory, 'wsl-context.json')
       const hostPath = Object.entries(environment).find(([name]) => name.toLowerCase() === 'path')?.[1]
       for (const name of Object.keys(environment)) if (name.toLowerCase() === 'path' || /^PYTHON/i.test(name)) delete environment[name]

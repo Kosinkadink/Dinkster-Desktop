@@ -9,6 +9,7 @@ import { setTimeout } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { HomeProcess } from '../../desktop/dist/home-process.js'
 import { WslHost, wslWindowsPath } from '../../desktop/dist/wsl.js'
+import desktop from '../../desktop/package.json' with { type: 'json' }
 
 assert.equal(process.platform, 'win32', 'Run on Windows, not inside WSL')
 assert(process.env.DINKSTER_WSL_ARTIFACTS, 'Set an owned evidence directory')
@@ -89,7 +90,13 @@ const port = listener.address().port
 await new Promise((done, fail) =>
   listener.close((error) => (error ? fail(error) : done())),
 )
-const home = new HomeProcess({ frontend, dataDirectory: data, tools, port })
+const home = new HomeProcess({
+  frontend,
+  dataDirectory: data,
+  tools,
+  port,
+  desktopVersion: desktop.version,
+})
 const root = host.projectRoot('home-setup')
 const query = (path, fields) => `${path}?${new URLSearchParams(fields)}`
 async function request(path, method = 'GET', body, expected = 200) {

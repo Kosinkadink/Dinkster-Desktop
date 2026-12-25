@@ -288,7 +288,7 @@ export class HomeProcess {
           }
           if (result['epoch'] !== authority!.epoch || result['state'] !== 'stopped'
             || !Array.isArray(result['stopped']) || (result['blockers'] as unknown[]).length) throw new Error('Home did not prove every owned engine stopped; inspect recovery before retrying')
-          if (connectionLost) throw new Error('Home stopped its engines but its update connection was lost. No installer started; manual Home recovery is required.')
+          if (connectionLost) throw new Error('Home stopped its engines but its update connection was lost. No installer started. Try restarting the update again.')
           const response = await this.json('/supervisor/shutdown', 'POST', agent, undefined, owner.updateOwner)
           if (!response.ok || (response.value as { status?: string } | null)?.status !== 'stopped') throw new Error('Home refused its final owned shutdown')
           const deadline = Date.now() + 15_000

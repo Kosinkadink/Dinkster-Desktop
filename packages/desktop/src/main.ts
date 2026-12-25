@@ -69,6 +69,7 @@ const shellUpdater = new ShellUpdater({
   target: autoUpdater, dataDirectory, currentVersion: app.getVersion(),
   updateFeed: process.env['DINKSTER_UPDATE_FEED_URL'], packaged: app.isPackaged,
   diagnostic: (message) => { void shellLog.append(message) },
+  onStatus: () => { void sendInfo().catch(logFailure) },
 })
 let windowLayout: WindowLayout = defaultWindowLayout()
 let layoutWriteTimer: ReturnType<typeof setTimeout> | undefined
@@ -586,8 +587,8 @@ ipcMain.handle('desktop:retire-connection-profile', async (event, profileId: unk
   await credentialStore.retire(profileId)
   applyCredentialHeaders()
 })
-ipcMain.handle('desktop:check-for-updates', async (event) => { trustedIpc(event); await sendInfo(); return shellUpdater.manualStatus() })
-ipcMain.handle('desktop:install-update', (event) => { trustedIpc(event); return shellUpdater.manualStatus() })
+ipcMain.handle('desktop:check-for-updates', async (event) => { trustedIpc(event); await shellUpdater.check() })
+ipcMain.handle('desktop:install-update', (event) => { trustedIpc(event); shellUpdater.install() })
 ipcMain.handle('desktop:wsl-status', (event) => { trustedIpc(event); return wslHost.status() })
 ipcMain.handle('desktop:wsl-prepare', (event) => serializeLifecycle(async () => { trustedIpc(event); return wslHost.startPrepare(senderWindowId(event)) }))
 // Settle queued starts and the native picker before confirming that no job exists.
@@ -742,14 +743,17 @@ if (primaryInstance) app.whenReady().then(async () => {
   lifecycleDiagnostic('startup-ready')
   lifecycleLease = await acquireLifecycleLease(dataDirectory)
   await shellLog.append(JSON.stringify({ event: 'desktop-startup', version: app.getVersion(), pid: process.pid }))
-  const shellUpdate = process.platform === 'darwin' ? undefined : await shellUpdater.start()
-  if (shellUpdate?.state === 'installing') return
+  await shellUpdater.start()
   nativeTheme.on('updated', () => { for (const managed of windows.values()) managed.setBackgroundColor(windowBackground()) })
   credentialStore = await CredentialStore.open(join(dataDirectory, 'credentials.json'), desktopCredentialCipher())
   applyCredentialHeaders()
   lifecycleDiagnostic('windows-loading')
   await createWindows()
   lifecycleDiagnostic('windows-loaded')
+  void shellUpdater.check().catch(logFailure)
+  const updateTimer = setInterval(() => { void shellUpdater.check().catch(logFailure) }, 30 * 60_000)
+  updateTimer.unref()
+  app.once('will-quit', () => clearInterval(updateTimer))
   tray = new Tray(trayIcon())
   tray.setToolTip(desktopTitle(services))
   const navigation: Electron.MenuItemConstructorOptions[] = [

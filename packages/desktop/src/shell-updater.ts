@@ -1,30 +1,21 @@
 import { copyFile, mkdir, readFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
+import { gt, valid } from 'semver'
 import { writeFileAtomic } from './atomic-file.js'
 import { configureUpdateFeed, type UpdateFeedTarget } from './update-feed.js'
-
-const MARKER_VERSION = 1
-const MAX_INSTALL_ATTEMPTS = 3
 
 export interface ShellUpdaterTarget extends UpdateFeedTarget {
   autoDownload: boolean
   autoInstallOnAppQuit: boolean
+  disableWebInstaller: boolean
+  disableDifferentialDownload: boolean
   checkForUpdates(): Promise<{ readonly isUpdateAvailable: boolean; readonly updateInfo?: { readonly version: string } } | null>
   downloadUpdate(): Promise<readonly string[]>
-  quitAndInstall(isSilent?: boolean, isForceRunAfter?: boolean): void
 }
 
 export interface ShellUpdateStatus {
-  readonly state: 'idle' | 'checking' | 'ready' | 'current' | 'installing' | 'failed'
+  readonly state: 'idle' | 'checking' | 'available' | 'ready' | 'current' | 'installing' | 'failed'
   readonly detail: string
-}
-
-interface AttemptMarker {
-  readonly version: number
-  readonly pending?: {
-    readonly version: string
-    readonly attempts: number
-  }
 }
 
 export interface ShellUpdaterOptions {
@@ -34,124 +25,88 @@ export interface ShellUpdaterOptions {
   readonly updateFeed: string | undefined
   readonly packaged: boolean
   readonly diagnostic?: (message: string) => void
-}
-
-function markerPath(dataDirectory: string): string {
-  return join(dataDirectory, 'updates', 'shell-attempts.json')
-}
-
-function decodeMarker(value: unknown): AttemptMarker | undefined {
-  if (!value || typeof value !== 'object') return undefined
-  const marker = value as Record<string, unknown>
-  if (marker['version'] !== MARKER_VERSION) return undefined
-  const pendingValue = marker['pending']
-  if (pendingValue === undefined) return { version: MARKER_VERSION }
-  if (!pendingValue || typeof pendingValue !== 'object') return undefined
-  const pending = pendingValue as Record<string, unknown>
-  const version = pending['version']
-  const attempts = pending['attempts']
-  if (typeof version !== 'string' || !version || typeof attempts !== 'number' || !Number.isInteger(attempts) || attempts < 0) {
-    return undefined
-  }
-  return { version: MARKER_VERSION, pending: { version, attempts } }
-}
-
-async function readMarker(path: string): Promise<AttemptMarker | 'corrupt'> {
-  try {
-    const decoded = decodeMarker(JSON.parse(await readFile(path, 'utf8')))
-    return decoded ?? 'corrupt'
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { version: MARKER_VERSION }
-    return 'corrupt'
-  }
+  readonly onStatus?: (status: ShellUpdateStatus) => void
 }
 
 export class ShellUpdater {
   private statusValue: ShellUpdateStatus = { state: 'idle', detail: 'Updates have not been checked' }
-  private readonly marker: string
   private startPromise: Promise<ShellUpdateStatus> | undefined
+  private checkPromise: Promise<ShellUpdateStatus> | undefined
 
   constructor(private readonly options: ShellUpdaterOptions) {
-    this.marker = markerPath(options.dataDirectory)
     options.target.autoDownload = false
     options.target.autoInstallOnAppQuit = false
+    options.target.disableWebInstaller = true
+    options.target.disableDifferentialDownload = true
   }
 
   get status(): ShellUpdateStatus {
     return this.statusValue
   }
 
-  /** The renderer can observe this status but cannot initiate an update. */
-  manualStatus(): ShellUpdateStatus {
-    return this.status
-  }
-
-  async start(): Promise<ShellUpdateStatus> {
+  start(): Promise<ShellUpdateStatus> {
     this.startPromise ??= this.startOnce()
     return this.startPromise
   }
 
+  /** Reconcile local state only. Discovery never delays opening Home. */
   private async startOnce(): Promise<ShellUpdateStatus> {
     if (!this.options.packaged) return this.setStatus('current', 'Update checks are available in installed builds')
-    const marker = await readMarker(this.marker)
-    if (marker === 'corrupt') return this.setStatus('failed', 'Update retry state is invalid; installation is blocked')
-
-    const pending = marker.pending
-    if (pending?.version === this.options.currentVersion) {
-      await this.writeMarker({ version: MARKER_VERSION })
+    try {
+      const marker = JSON.parse(await readFile(join(this.options.dataDirectory, 'updates', 'shell-attempts.json'), 'utf8')) as unknown
+      if (!marker || typeof marker !== 'object') throw new Error('Invalid update state')
+      // The old marker identifies a version, not a verified local installer.
+      // Preserve it for repair; never use it to authorize another handoff.
+      return this.setStatus('failed', 'A previous update needs review. Dinkster opened without installing it.')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return this.status
+      return this.setStatus('failed', 'Update recovery state could not be read. Dinkster opened without installing an update.')
     }
+  }
 
+  check(): Promise<ShellUpdateStatus> {
+    if (this.checkPromise) return this.checkPromise
+    this.checkPromise = this.checkOnce().finally(() => { this.checkPromise = undefined })
+    return this.checkPromise
+  }
+
+  private async checkOnce(): Promise<ShellUpdateStatus> {
+    await this.start()
+    if (!this.options.packaged) return this.status
+    this.setStatus('checking', 'Checking for a Dinkster update')
     try {
       await configureUpdateFeed(this.options.target, this.options.updateFeed, this.options.currentVersion, this.options.diagnostic)
-    } catch {
-      return this.setStatus('failed', 'Unable to configure the Dinkster update feed')
-    }
-
-    return this.downloadStartupUpdate(pending)
-  }
-
-  private async downloadStartupUpdate(previous: AttemptMarker['pending']): Promise<ShellUpdateStatus> {
-    this.setStatus('checking', 'Checking for a Dinkster update')
-    let result: { readonly isUpdateAvailable: boolean; readonly updateInfo?: { readonly version: string } } | null
-    try {
-      result = await this.options.target.checkForUpdates()
-    } catch {
-      return this.setStatus('failed', 'Unable to check for a Dinkster update')
-    }
-    const version = result?.updateInfo?.version
-    if (!result?.isUpdateAvailable || !version || version === this.options.currentVersion) return this.setStatus('current', 'Dinkster is up to date')
-    if (previous?.version === version && previous.attempts >= MAX_INSTALL_ATTEMPTS) {
-      return this.setStatus('failed', `Dinkster ${version} failed to install three times`)
-    }
-    try {
-      const installers = await this.options.target.downloadUpdate()
-      await this.retainInstallers(version, installers)
-      if (previous?.version === version) {
-        const next = { version, attempts: previous.attempts + 1 }
-        await this.writeMarker({ version: MARKER_VERSION, pending: next })
-        this.setStatus('installing', `Installing Dinkster ${version} on this startup`)
-        this.options.target.quitAndInstall(false, true)
-        return this.status
+      const result = await this.options.target.checkForUpdates()
+      const version = result?.updateInfo?.version
+      if (!result?.isUpdateAvailable) return this.setStatus('current', 'Dinkster is up to date')
+      if (!version || !valid(version) || !gt(version, this.options.currentVersion)
+        || !/^\d+\.\d+\.\d+(?:-rc\.\d+)?$/.test(version)
+        || /-rc\.\d+$/.test(version) !== /-rc\.\d+$/.test(this.options.currentVersion)) {
+        return this.setStatus('failed', 'The update does not belong to this app channel or is not newer')
       }
-      await this.writeMarker({ version: MARKER_VERSION, pending: { version, attempts: 0 } })
-      return this.setStatus('ready', `Dinkster ${version} is ready to install on the next startup`)
+      this.setStatus('available', `Downloading Dinkster ${version}`)
+      const installers = await this.options.target.downloadUpdate()
+      if (installers.length !== 1) throw new Error('Expected one complete installer')
+      const installer = installers[0]!
+      const directory = join(this.options.dataDirectory, 'updates', 'downloads', version)
+      await mkdir(directory, { recursive: true })
+      await copyFile(installer, join(directory, basename(installer)))
+      await writeFileAtomic(join(directory, 'download.json'), `${JSON.stringify({ version, installer: basename(installer) })}\n`)
+      // Feed checksums and an updater event are not independent release trust.
+      // Only a signed offer and offline platform validation may create a queue.
+      return this.setStatus('available', `Dinkster ${version} was downloaded. Release verification is required before installation.`)
     } catch {
-      return this.setStatus('failed', 'Unable to download a Dinkster update')
+      return this.setStatus('failed', 'Unable to check or download a Dinkster update. Retry when connected.')
     }
   }
 
-  private async writeMarker(marker: AttemptMarker): Promise<void> {
-    await writeFileAtomic(this.marker, `${JSON.stringify(marker)}\n`)
-  }
-
-  private async retainInstallers(version: string, installers: readonly string[]): Promise<void> {
-    const directory = join(this.options.dataDirectory, 'updates', 'installers', version)
-    await mkdir(directory, { recursive: true })
-    await Promise.all(installers.map((installer) => copyFile(installer, join(directory, basename(installer)))))
+  install(): ShellUpdateStatus {
+    return this.setStatus('failed', 'No independently verified update is queued. Dinkster will keep running.')
   }
 
   private setStatus(state: ShellUpdateStatus['state'], detail: string): ShellUpdateStatus {
     this.statusValue = { state, detail }
+    this.options.onStatus?.(this.statusValue)
     return this.status
   }
 }

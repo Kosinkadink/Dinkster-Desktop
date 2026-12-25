@@ -1,43 +1,153 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { execFileSync, spawn } from 'node:child_process'
-import { closeSync, createReadStream, openSync } from 'node:fs'
-import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
+import { createReadStream } from 'node:fs'
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { Transform } from 'node:stream'
-import { _electron as electron, expect } from '@playwright/test'
+import { pathToFileURL } from 'node:url'
+import { _electron as electron, chromium, expect } from '@playwright/test'
 
-// Supply real packaged builds, not a development Electron process or a fake updater.
-const executable = resolve(process.env.DINKSTER_UPDATE_OLD_EXECUTABLE ?? '')
-const feed = resolve(process.env.DINKSTER_UPDATE_RELEASE ?? '')
-const root = resolve(process.env.DINKSTER_UPDATE_PROOF_ROOT ?? '')
-const expected = process.env.DINKSTER_UPDATE_EXPECTED_VERSION
-const corrupt = process.env.DINKSTER_UPDATE_CORRUPT === '1'
-const unavailable = process.env.DINKSTER_UPDATE_EXPECT_UNAVAILABLE === '1'
-const signatureRefusal =
-  process.env.DINKSTER_UPDATE_EXPECT_SIGNATURE_REFUSAL === '1'
-const publicFeed = process.env.DINKSTER_UPDATE_PUBLIC_FEED === '1'
-assert(
-  !publicFeed || !(corrupt || unavailable || signatureRefusal),
-  'Negative controls require the isolated feed',
-)
-if (process.platform === 'win32') {
+// Only disposable installed fixtures and a private loopback feed are accepted.
+for (const name of [
+  'DINKSTER_UPDATE_OLD_EXECUTABLE',
+  'DINKSTER_UPDATE_RELEASE',
+  'DINKSTER_UPDATE_PROOF_ROOT',
+])
+  assert(process.env[name], `Set ${name}`)
+assert(['linux', 'win32'].includes(process.platform))
+if (process.platform === 'win32')
   assert(
     process.env.GITHUB_ACTIONS === 'true' &&
       process.env.RUNNER_ENVIRONMENT === 'github-hosted',
-    'Windows installed-update verification requires a disposable GitHub-hosted runner',
+    'NSIS successors require a disposable hosted user',
   )
-}
+const executable = resolve(process.env.DINKSTER_UPDATE_OLD_EXECUTABLE)
+const feed = resolve(process.env.DINKSTER_UPDATE_RELEASE)
+const root = resolve(process.env.DINKSTER_UPDATE_PROOF_ROOT)
+const fixture = JSON.parse(await readFile(join(feed, 'fixture.json'), 'utf8'))
+assert.equal(fixture.format, 'dinkster.desktop-fixture/1')
+assert.equal(fixture.platform, process.platform)
+assert.equal(fixture.versions.length, 3)
+assert.equal(new Set(fixture.versions).size, 3)
+assert(/^[a-f0-9]{40}$/.test(fixture.commit))
 assert(
-  expected &&
-    process.env.DINKSTER_UPDATE_OLD_EXECUTABLE &&
-    process.env.DINKSTER_UPDATE_RELEASE &&
-    process.env.DINKSTER_UPDATE_PROOF_ROOT,
-  'Set DINKSTER_UPDATE_OLD_EXECUTABLE, DINKSTER_UPDATE_RELEASE, DINKSTER_UPDATE_PROOF_ROOT and DINKSTER_UPDATE_EXPECTED_VERSION',
+  Number.isInteger(fixture.feedPort) &&
+    fixture.feedPort > 0 &&
+    fixture.feedPort < 65536,
 )
+assert(
+  Number.isInteger(fixture.debugPort) &&
+    fixture.debugPort > 0 &&
+    fixture.debugPort < 65536,
+)
+assert(
+  Number.isInteger(fixture.homePort) &&
+    fixture.homePort > 0 &&
+    fixture.homePort < 65536,
+)
+const positive = process.env.DINKSTER_UPDATE_POSITIVE === '1'
+let driver
+if (positive) {
+  assert(
+    process.env.DINKSTER_UPDATE_UI_DRIVER,
+    'Positive upgrades require an integrated Frontend driver that opens a real project and uses the restart UI',
+  )
+  driver = await import(
+    pathToFileURL(resolve(process.env.DINKSTER_UPDATE_UI_DRIVER)).href
+  )
+  assert.equal(typeof driver.openProject, 'function')
+  assert.equal(typeof driver.restart, 'function')
+}
 await mkdir(root)
-const homeUrl = 'http://127.0.0.1:3638'
+const platform = process.platform === 'win32' ? 'windows' : 'linux'
+const offerName = `desktop-stable-${platform}-x64.json`
+const requests = []
+const results = []
+let completed = false
+let active = 'offline'
+let online = false
+const server = createServer(async (request, response) => {
+  const name = new URL(request.url, 'http://127.0.0.1').pathname.slice(1)
+  const entry = { name, scenario: active, online, status: 503 }
+  requests.push(entry)
+  try {
+    if (!online) return response.writeHead(503).end()
+    assert.equal(basename(name), name)
+    const path = join(feed, name === offerName ? `${active}.json` : name)
+    const size = (await stat(path)).size
+    entry.status = 200
+    response.writeHead(200, { 'content-length': size })
+    const stream = createReadStream(path)
+    stream.on('error', () => response.destroy())
+    response.on('close', () => stream.destroy())
+    if (active === 'corrupt-bytes' && name !== offerName) {
+      let first = true
+      stream
+        .pipe(
+          new Transform({
+            transform(chunk, _encoding, done) {
+              if (first) {
+                chunk[0] ^= 1
+                first = false
+              }
+              done(null, chunk)
+            },
+          }),
+        )
+        .pipe(response)
+    } else stream.pipe(response)
+  } catch {
+    entry.status = 404
+    response.writeHead(404).end()
+  }
+})
+await new Promise((done, reject) => {
+  server.once('error', reject)
+  server.listen(fixture.feedPort, '127.0.0.1', done)
+})
+const baseEnv = Object.fromEntries(
+  Object.entries(process.env).filter(
+    ([name, value]) =>
+      value !== undefined &&
+      !/TOKEN|SECRET|PASSWORD|CREDENTIAL|ELECTRON_RUN_AS_NODE|^DINKSTER_|^UV_|^PYTHON|^VIRTUAL_ENV$|^GIT_/i.test(
+        name,
+      ),
+  ),
+)
+let app
+let browser
+let env
+let data
+let page
+const homeUrl = `http://127.0.0.1:${fixture.homePort}`
+let homePid
+let homeInstance
+let directory
+const readJournal = async () => {
+  try {
+    return JSON.parse(
+      await readFile(
+        join(data, 'updates', `stable-${platform}-x64`, 'journal.json'),
+        'utf8',
+      ),
+    )
+  } catch (error) {
+    if (error.code === 'ENOENT') return undefined
+    throw error
+  }
+}
+const update = () =>
+  page.evaluate(async () => (await window.dinksterDesktop.info()).update)
 async function homeStopped() {
   try {
     await fetch(`${homeUrl}/supervisor/status`, {
@@ -50,649 +160,323 @@ async function homeStopped() {
     throw error
   }
 }
-assert.equal(
-  await homeStopped(),
-  true,
-  'Leave an existing Home on port 3638 alone',
-)
-const requests = []
-const server = createServer(async (request, response) => {
-  const name = decodeURIComponent(
-    new URL(request.url, 'http://localhost').pathname.slice(1),
-  )
-  const outcome = {
-    name,
-    url: `http://127.0.0.1:${server.address().port}/${encodeURIComponent(name)}`,
-    range: request.headers.range ?? null,
-    status: null,
-  }
-  requests.push(outcome)
-  response.on('finish', () => {
-    outcome.status = response.statusCode
-  })
-  if (basename(name) !== name) {
-    response.writeHead(404).end()
-    return
-  }
+function processExited(pid) {
   try {
-    const path = join(feed, name)
-    const size = (await stat(path)).size
-    const range = corrupt
-      ? null
-      : /^bytes=(\d+)-(\d*)$/.exec(request.headers.range ?? '')
-    const start = range ? Number(range[1]) : 0
-    const end = range && range[2] ? Number(range[2]) : size - 1
-    response.writeHead(range ? 206 : 200, {
-      'content-length': end - start + 1,
-      'accept-ranges': 'bytes',
-      ...(range ? { 'content-range': `bytes ${start}-${end}/${size}` } : {}),
-    })
-    const source = createReadStream(path, { start, end })
-    if (corrupt && !name.endsWith('.yml')) {
-      let changed = false
-      source
-        .pipe(
-          new Transform({
-            transform(chunk, _encoding, done) {
-              if (!changed) {
-                chunk[0] ^= 1
-                changed = true
-              }
-              done(null, chunk)
-            },
-          }),
-        )
-        .pipe(response)
-    } else source.pipe(response)
-  } catch {
-    response.writeHead(404).end()
+    process.kill(pid, 0)
+    return false
+  } catch (error) {
+    if (error.code === 'ESRCH') return true
+    throw error
   }
-})
-const env = Object.fromEntries(
-  Object.entries(process.env).filter(
-    ([name, value]) =>
-      value !== undefined &&
-      !/TOKEN|SECRET|PASSWORD|CREDENTIAL|ELECTRON_RUN_AS_NODE|^DINKSTER_|^UV_|^PYTHON|^VIRTUAL_ENV$|^GIT_/i.test(
-        name,
-      ),
-  ),
-)
-env.DINKSTER_DESKTOP_DATA = join(root, 'data')
-env.HOME = env.USERPROFILE = join(root, 'home')
-env.DINKSTER_HOME = join(env.HOME, '.dinkster')
-env.DINKSTER_ACCELERATOR = 'cpu'
-env.CUDA_VISIBLE_DEVICES = ''
-env.XDG_DATA_HOME = join(root, 'xdg-data')
-env.XDG_CONFIG_HOME = join(root, 'config')
-env.XDG_CACHE_HOME = join(root, 'cache')
-env.APPDATA = join(root, 'roaming')
-env.LOCALAPPDATA = join(root, 'local')
-if (process.platform === 'win32') {
-  // NSIS relaunches through the Windows shell, which does not inherit overrides.
-  // Use only the disposable hosted user's normal paths for the entire update.
-  env.APPDATA = process.env.APPDATA
-  env.LOCALAPPDATA = process.env.LOCALAPPDATA
-  env.HOME = env.USERPROFILE = process.env.USERPROFILE
-  // The installer successor must use the same default Home without overrides.
-  env.DINKSTER_HOME = join(env.USERPROFILE, '.dinkster')
-  env.DINKSTER_DESKTOP_DATA = join(env.LOCALAPPDATA, 'Dinkster Desktop')
-  assert.equal(
-    await stat(env.DINKSTER_DESKTOP_DATA).then(
-      () => true,
-      (error) => {
-        if (error.code === 'ENOENT') return false
-        throw error
-      },
-    ),
-    false,
-    'The hosted user must not have existing Desktop data',
-  )
 }
-await mkdir(env.DINKSTER_HOME, { recursive: process.platform !== 'win32' })
-await writeFile(
-  join(env.DINKSTER_HOME, 'model-settings.json'),
-  JSON.stringify({ version: 1, downloadLocation: null, locations: [] }),
-)
-env.APPIMAGE_EXTRACT_AND_RUN = '1'
-env.TEMP = env.TMP = join(root, 'temp')
-env.TMPDIR = env.TEMP
-await mkdir(env.TEMP)
-const launch = (path = executable, recordNetwork = false) =>
-  electron.launch({
-    executablePath: path,
-    args: [
-      '--no-sandbox',
-      ...(recordNetwork ? [`--log-net-log=${join(root, 'network.json')}`] : []),
-    ],
+async function close() {
+  if (!app && !browser) return
+  if (app) {
+    const closed = app.waitForEvent('close', { timeout: 30_000 })
+    await app.evaluate(({ app }) => app.quit()).catch(() => undefined)
+    await closed
+    app = undefined
+  } else {
+    // Native renderer close, not a signal or a browser-disconnect shortcut.
+    const closed = browser.waitForEvent('disconnected', { timeout: 30_000 })
+    for (const context of browser.contexts())
+      for (const window of context.pages())
+        await window.evaluate(() => window.close()).catch(() => undefined)
+    await closed
+    browser = undefined
+  }
+  await expect.poll(homeStopped, { timeout: 30_000 }).toBe(true)
+  if (homePid !== undefined)
+    await expect
+      .poll(() => processExited(homePid), { timeout: 30_000 })
+      .toBe(true)
+  await assert.rejects(readFile(join(data, 'engine', 'lifecycle.lock')), {
+    code: 'ENOENT',
+  })
+}
+async function launch(version) {
+  homePid = undefined
+  app = await electron.launch({
+    executablePath: executable,
+    args: ['--no-sandbox'],
     env,
     timeout: 120_000,
   })
-const sentinel = join(env.DINKSTER_DESKTOP_DATA, 'update-retains-user-data.txt')
-await mkdir(env.DINKSTER_DESKTOP_DATA, { recursive: true })
-await writeFile(sentinel, 'retained user data\n')
-await new Promise((done) => server.listen(0, '127.0.0.1', done))
-if (!publicFeed)
-  env.DINKSTER_UPDATE_FEED_URL = `http://127.0.0.1:${server.address().port}`
-let app
-let installerDriver
-let before
-let successor
-const lock = join(env.DINKSTER_DESKTOP_DATA, 'engine', 'lifecycle.lock')
-const homes = []
-async function sharedHome() {
-  assert.equal(await app.evaluate(({ app }) => app.getName()), 'Dinkster')
-  const page = await app.firstWindow({ timeout: 120_000 })
-  await expect(page).toHaveURL(
-    new RegExp(`^${homeUrl.replaceAll('.', '\\.')}[/?]`),
-  )
-  await expect(page.locator('.dinkster-window-toolbar-host')).toHaveAttribute(
-    'data-desktop-chrome',
-    '',
-  )
-  const response = await page.request.get(`${homeUrl}/supervisor/status`)
-  assert.equal(response.status(), 200)
-  const status = await response.json()
-  assert.equal(status.role, 'home')
-  assert.equal(status.state, 'stopped')
-  assert(Number.isSafeInteger(status.supervisor.pid))
-  assert.equal(typeof status.instance, 'string')
-  assert(status.instance.length > 0)
-  homes.push(status)
-  return page
-}
-const ownedProcesses = new Map()
-const processExits = []
-function trackToolsProcesses(requireHome = false) {
-  if (process.platform !== 'win32') return []
-  const processes = JSON.parse(
-    execFileSync(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-Command',
-        `$ErrorActionPreference = 'Stop'
-ConvertTo-Json -InputObject @(Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,ExecutablePath,CommandLine,@{Name='Created';Expression={$_.CreationDate.ToUniversalTime().ToString('o')}}) -Compress`,
-      ],
-      { env, encoding: 'utf8', timeout: 10_000 },
-    ).trim(),
-  )
-  const identity = (entry) => `${entry.ProcessId}:${entry.Created}`
-  const tools = `${join(env.DINKSTER_DESKTOP_DATA, 'home-tools').toLowerCase()}\\`
-  const home = homes.at(-1)
-  const isHome = (entry) =>
-    entry.ProcessId === home?.supervisor.pid &&
-    entry.CommandLine?.includes(home.instance)
-  if (requireHome && home)
-    assert(
-      processes.some(isHome),
-      `Cannot track the live Home process ${home.supervisor.pid} (${home.instance}) before shutdown`,
-    )
-  // The harness exclusively created this data root. Path ownership also finds
-  // detached tools whose parent has already exited; PID alone is not identity.
-  for (const entry of processes) {
-    if (entry.ExecutablePath?.toLowerCase().startsWith(tools) || isHome(entry))
-      ownedProcesses.set(identity(entry), entry)
-  }
-  // Remember descendants before requesting shutdown, even if they execute
-  // outside home-tools. Do not attach a child to a reused parent PID.
-  let added
-  do {
-    added = false
-    for (const entry of processes) {
-      if (ownedProcesses.has(identity(entry))) continue
-      if (
-        processes.some(
-          (parent) =>
-            parent.ProcessId === entry.ParentProcessId &&
-            ownedProcesses.has(identity(parent)) &&
-            parent.Created <= entry.Created,
-        )
-      ) {
-        ownedProcesses.set(identity(entry), entry)
-        added = true
-      }
-    }
-  } while (added)
-  return processes.filter((entry) => ownedProcesses.has(identity(entry)))
-}
-async function toolsExited(phase) {
-  if (process.platform !== 'win32') return
-  const started = Date.now()
-  const proof = { phase, remaining: [], elapsedMs: 0 }
-  processExits.push(proof)
-  try {
-    for (;;) {
-      proof.remaining = trackToolsProcesses()
-      proof.elapsedMs = Date.now() - started
-      if (!proof.remaining.length) break
-      assert(
-        proof.elapsedMs < 30_000,
-        `Owned Home/tools processes did not exit after ${phase}: ${JSON.stringify(proof.remaining)}`,
-      )
-      await new Promise((done) => setTimeout(done, 100))
-    }
-  } catch (error) {
-    proof.error = String(error)
-    throw error
-  } finally {
-    await writeFile(
-      join(root, 'process-exits.json'),
-      JSON.stringify(
-        { tracked: [...ownedProcesses.values()], waits: processExits },
-        null,
-        2,
-      ),
-    )
-  }
-}
-async function quit() {
-  trackToolsProcesses(true)
-  const closed = app.waitForEvent('close', { timeout: 30_000 })
-  await app.evaluate(({ app }) => app.quit()).catch(() => undefined)
-  await closed
-  app = undefined
-  await expect.poll(homeStopped, { timeout: 30_000 }).toBe(true)
-  await toolsExited('Desktop quit')
-}
-async function closeSuccessor(owner) {
-  assert.deepEqual(JSON.parse(await readFile(lock, 'utf8')), owner)
-  trackToolsProcesses(true)
-  // Use the native window-close path, not SIGTERM, so detached Home stops too.
-  if (process.platform === 'win32') {
-    execFileSync(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-Command',
-        `$ErrorActionPreference = 'Stop'
-$process = Get-Process -Id ${owner.pid}
-$deadline = [DateTime]::UtcNow.AddSeconds(30)
-do {
-  $process.Refresh()
-  if ($process.HasExited) { throw 'Successor exited before its native window opened' }
-  if ($process.MainWindowHandle -ne 0) { break }
-  Start-Sleep -Milliseconds 100
-} while ([DateTime]::UtcNow -lt $deadline)
-if (-not $process.CloseMainWindow()) { throw 'Successor has no closeable native window' }`,
-      ],
-      { env, timeout: 35_000 },
-    )
-  } else {
-    let ids
-    await expect
-      .poll(
-        () => {
-          ids = execFileSync('wmctrl', ['-lp'], {
-            env,
-            encoding: 'utf8',
-            timeout: 10_000,
-          })
-            .trim()
-            .split('\n')
-            .map((line) => line.trim().split(/\s+/))
-            .filter((fields) => fields[2] === String(owner.pid))
-            .map((fields) => fields[0])
-          return ids.length
-        },
-        { timeout: 30_000 },
-      )
-      .toBe(1)
-    execFileSync('wmctrl', ['-ic', ids[0]], { env, timeout: 10_000 })
-  }
-  const stopped = Date.now() + 30_000
-  for (;;) {
-    try {
-      process.kill(owner.pid, 0)
-    } catch {
-      break
-    }
-    assert(Date.now() < stopped, 'Successor did not stop')
-    await new Promise((done) => setTimeout(done, 100))
-  }
-  await expect.poll(homeStopped, { timeout: 30_000 }).toBe(true)
-  await toolsExited('successor native close')
-  await assert.rejects(readFile(lock), { code: 'ENOENT' })
-}
-try {
-  app = await launch(executable, publicFeed)
-  before = await app.evaluate(({ app }) => ({
+  const runtime = await app.evaluate(({ app }) => ({
     packaged: app.isPackaged,
     version: app.getVersion(),
-    pid: process.pid,
   }))
-  assert(before.packaged)
-  assert.notEqual(before.version, expected)
-  const page = await sharedHome()
-  const channel = before.version.includes('-rc.') ? 'rc' : 'latest'
-  const manifest = `${channel}${process.platform === 'linux' ? '-linux' : ''}.yml`
-  if (!publicFeed)
-    assert(
-      requests.some((request) => request.name === manifest),
-      'Startup must request its own channel manifest',
-    )
-  assert(
-    requests
-      .filter((request) => request.name.endsWith('.yml'))
-      .every((request) => request.name === manifest),
-    'Startup must not consult the other channel',
+  assert.deepEqual(runtime, { packaged: true, version })
+  page = await app.firstWindow({ timeout: 120_000 })
+  await expect(page).toHaveURL(
+    new RegExp(`^${homeUrl.replaceAll('.', '\\.')}[/?]`),
+    { timeout: 120_000 },
   )
-  const marker = join(
-    env.DINKSTER_DESKTOP_DATA,
-    'updates',
-    'shell-attempts.json',
-  )
-  if (corrupt || unavailable || signatureRefusal) {
-    const startupRequests = requests.slice()
-    // Shared Home cannot initiate an update. Startup finishes before it opens;
-    // confirm the same real feed via the main-process updater.
-    const update = await app.evaluate(async ({ app }, download) => {
-      const require = process
-        .getBuiltinModule('node:module')
-        .createRequire(`${app.getAppPath()}/package.json`)
-      const { autoUpdater } = require('electron-updater')
-      const result = await autoUpdater.checkForUpdates()
-      let refusalCode
-      if (download) {
-        try {
-          await autoUpdater.downloadUpdate()
-        } catch (error) {
-          refusalCode = error.code
-        }
-      }
-      return {
-        version: result?.updateInfo.version,
-        available: result?.isUpdateAvailable,
-        refusalCode,
-      }
-    }, !unavailable)
-    assert.equal(
-      update.version,
-      expected,
-      'The real feed must parse successfully',
-    )
-    assert.equal(
-      update.available,
-      !unavailable,
-      'Only the newer version may be offered',
-    )
-    if (!unavailable)
-      assert.equal(
-        update.refusalCode,
-        signatureRefusal
-          ? 'ERR_UPDATER_INVALID_SIGNATURE'
-          : 'ERR_CHECKSUM_MISMATCH',
-        'The installed updater must refuse the actual integrity or publisher violation',
-      )
-    assert.equal(await readFile(sentinel, 'utf8'), 'retained user data\n')
-    const pending = await readFile(marker, 'utf8')
-      .then(JSON.parse)
-      .catch((error) => {
-        if (error.code === 'ENOENT') return undefined
-        throw error
-      })
-    assert.equal(pending?.pending, undefined)
-    assert(
-      startupRequests.some((request) => request.name.endsWith('.yml')),
-      'The feed must have been checked during startup',
-    )
-    const downloaded = startupRequests.some((request) =>
-      /\.(AppImage|exe)$/.test(request.name),
-    )
-    assert.equal(
-      downloaded,
-      !unavailable,
-      unavailable
-        ? 'A downgrade must not download an installer'
-        : 'The refused installer must have been downloaded during startup',
-    )
-    assert.equal(
-      await app.evaluate(({ app }) => app.getVersion()),
-      before.version,
-    )
-    await writeFile(
-      join(root, 'result.json'),
-      JSON.stringify(
-        {
-          before,
-          corruptDownloadRejected: corrupt,
-          downgradeRejected: unavailable,
-          signatureRejected: signatureRefusal,
-          userDataRetained: true,
-          update,
-          startupRequests,
-          requests,
-          homes,
-        },
-        null,
-        2,
-      ),
-    )
-    console.log(
-      `Rejected ${corrupt ? 'corrupt update' : signatureRefusal ? 'unsigned update' : 'downgrade'}; installed version remains ${before.version}`,
-    )
-  } else {
-    assert.deepEqual(JSON.parse(await readFile(marker, 'utf8')).pending, {
-      version: expected,
-      attempts: 0,
-    })
-    await page.screenshot({ path: join(root, 'download-ready.png') })
-    await quit()
-    if (publicFeed) {
-      const network = await readFile(join(root, 'network.json'), 'utf8')
-      assert(
-        network.includes(
-          'https://github.com/Kosinkadink/Dinkster-Desktop/releases/',
-        ),
-        'The default public release feed must be requested',
-      )
-      assert(
-        network.includes(manifest),
-        'The public feed must request its own channel manifest',
-      )
-      assert.equal(
-        requests.length,
-        0,
-        'A public-feed update must not use the loopback feed',
-      )
-    }
-    // Do not attach Playwright to the installing process: its replacement does
-    // not carry the inspector endpoint and can start before attachment finishes.
-    if (process.platform === 'win32') {
-      installerDriver = spawn(
-        'powershell.exe',
-        [
-          '-NoProfile',
-          '-File',
-          join(import.meta.dirname, 'advance-update-installer.ps1'),
-          '-Root',
-          root,
-        ],
-        { env, stdio: 'ignore' },
-      )
-    }
-    const output = openSync(join(root, 'installing-output.txt'), 'w')
-    const installing = spawn(executable, ['--no-sandbox'], {
-      env,
-      stdio: ['ignore', output, output],
-    })
-    closeSync(output)
-    installing.on('error', (error) => {
-      console.error(error)
-      process.exitCode = 1
-    })
-    const deadline = Date.now() + 120_000
-    let owner
-    for (;;) {
-      try {
-        const candidate = JSON.parse(await readFile(lock, 'utf8'))
-        process.kill(candidate.pid, 0)
-        const pending = JSON.parse(await readFile(marker, 'utf8')).pending
-        if (!pending && candidate.pid !== before.pid) {
-          owner = candidate
-          successor = candidate
-          break
-        }
-      } catch {}
-      if (Date.now() >= deadline)
-        throw new Error(
-          'The installed successor did not start and clear its pending version',
-        )
-      await new Promise((done) => setTimeout(done, 100))
-    }
-    assert.equal(await readFile(sentinel, 'utf8'), 'retained user data\n')
-    const files = await readdir(join(executable, '..'))
-    const artifact =
-      process.platform === 'linux'
-        ? join(
-            executable,
-            '..',
-            files.find(
-              (name) => name.endsWith('.AppImage') && name.includes(expected),
-            ) ?? basename(executable),
-          )
-        : executable
-    assert((await stat(artifact)).mode & 0o111 || process.platform === 'win32')
-    const sha256 = createHash('sha256')
-      .update(await readFile(artifact))
-      .digest('hex')
-    if (process.platform === 'linux') {
-      assert.equal(
-        sha256,
-        createHash('sha256')
-          .update(await readFile(join(feed, basename(artifact))))
-          .digest('hex'),
-      )
-    }
-    let successorHome
-    await expect
-      .poll(
-        async () => {
-          try {
-            const response = await fetch(`${homeUrl}/supervisor/status`, {
-              signal: AbortSignal.timeout(2000),
-            })
-            assert(response.ok)
-            successorHome = await response.json()
-            return (
-              successorHome.role === 'home' && successorHome.state === 'stopped'
-            )
-          } catch {
-            return false
-          }
-        },
-        { timeout: 120_000 },
-      )
-      .toBe(true)
-    if (homes.length) assert.notEqual(successorHome.instance, homes[0].instance)
-    assert(Number.isSafeInteger(successorHome.supervisor.pid))
-    assert.equal(typeof successorHome.instance, 'string')
-    assert(successorHome.instance.length > 0)
-    homes.push(successorHome)
-    await closeSuccessor(owner)
-    successor = undefined
-    // Reopen independently to verify the installed runtime, not just its marker.
-    app = await launch(artifact)
-    assert.equal(await app.evaluate(({ app }) => app.getVersion()), expected)
-    const updatedPage = await sharedHome()
-    assert.notEqual(homes.at(-1).instance, successorHome.instance)
-    await updatedPage.screenshot({ path: join(root, 'updated.png') })
-    await writeFile(
-      join(root, 'result.json'),
-      JSON.stringify(
-        {
-          before,
-          expectedVersion: expected,
-          runtimeVersionVerified: true,
-          successorPid: owner.pid,
-          successorClosedNatively: true,
-          successorHomeStopped: true,
-          successorLeaseReleased: true,
-          userDataRetained: true,
-          pendingClearedBySuccessor: true,
-          installedArtifact: artifact,
-          sha256,
-          requests,
-          homes,
-          desktopLog: await readFile(
-            join(env.DINKSTER_DESKTOP_DATA, 'logs', 'desktop.log'),
-            'utf8',
-          ),
-          installerProcesses:
-            process.platform === 'win32'
-              ? await readFile(
-                  join(root, 'installer-processes.json'),
-                  'utf8',
-                ).catch(String)
-              : undefined,
-        },
-        null,
-        2,
-      ),
-    )
-    console.log(
-      `Installed update ${before.version} -> ${expected}; successor ${owner.pid}; user data retained`,
-    )
-  }
-} catch (error) {
-  const diagnostics = {
-    error: String(error),
-    before,
-    expectedVersion: expected,
-    requests,
-  }
-  for (const [name, path] of Object.entries({
-    marker: join(env.DINKSTER_DESKTOP_DATA, 'updates', 'shell-attempts.json'),
-    lifecycle: join(env.DINKSTER_DESKTOP_DATA, 'engine', 'lifecycle.lock'),
-    desktopLog: join(env.DINKSTER_DESKTOP_DATA, 'logs', 'desktop.log'),
-    installerProcesses: join(root, 'installer-processes.json'),
-  })) {
-    diagnostics[name] = await readFile(path, 'utf8').catch(String)
+  await page.waitForFunction(() => !!window.dinksterDesktop)
+  const response = await page.request.get(`${homeUrl}/supervisor/status`)
+  assert.equal(response.status(), 200)
+  const home = await response.json()
+  assert.equal(home.role, 'home')
+  assert(Number.isSafeInteger(home.supervisor.pid))
+  assert.equal(typeof home.instance, 'string')
+  assert(home.instance)
+  homePid = home.supervisor.pid
+  homeInstance = home.instance
+}
+async function scenario(name, body) {
+  active = name
+  online = false
+  directory = join(root, name)
+  await mkdir(directory)
+  // Chromium's Unix singleton socket must fit below the kernel path limit.
+  const temporary = await mkdtemp(join(tmpdir(), 'du-'))
+  env = {
+    ...baseEnv,
+    DINKSTER_UPDATE_FEED_URL: `http://127.0.0.1:${server.address().port}`,
+    DINKSTER_DESKTOP_DATA: join(directory, 'data'),
+    HOME: join(directory, 'home'),
+    USERPROFILE: join(directory, 'home'),
+    XDG_DATA_HOME: join(directory, 'xdg-data'),
+    XDG_CONFIG_HOME: join(directory, 'config'),
+    XDG_CACHE_HOME: join(directory, 'cache'),
+    APPDATA: join(directory, 'roaming'),
+    LOCALAPPDATA: join(directory, 'local'),
+    DINKSTER_ACCELERATOR: 'cpu',
+    CUDA_VISIBLE_DEVICES: '',
+    APPIMAGE_EXTRACT_AND_RUN: '1',
+    TEMP: temporary,
+    TMP: temporary,
+    TMPDIR: temporary,
   }
   if (process.platform === 'win32') {
-    try {
-      diagnostics.processes = execFileSync(
-        'powershell.exe',
-        [
-          '-NoProfile',
-          '-Command',
-          `
-Add-Type -AssemblyName System.Windows.Forms,System.Drawing,UIAutomationClient
-$bounds = [Windows.Forms.SystemInformation]::VirtualScreen
-$image = New-Object Drawing.Bitmap $bounds.Width,$bounds.Height
-$graphics = [Drawing.Graphics]::FromImage($image)
-$graphics.CopyFromScreen($bounds.Location,[Drawing.Point]::Empty,$bounds.Size)
-$image.Save((Join-Path $env:DINKSTER_DIAGNOSTIC_ROOT 'installer-failed.png'))
-$graphics.Dispose()
-$image.Dispose()
-$processes = @(Get-Process | Where-Object { $_.ProcessName -like '*dinkster*' -or $_.MainWindowTitle -like 'Dinkster*' })
-foreach ($process in $processes) {
-  if ($process.MainWindowHandle -eq 0) { continue }
-  $window = [Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
-  $window.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name } | Add-Content (Join-Path $env:DINKSTER_DIAGNOSTIC_ROOT 'installer-controls.txt')
-}
-$processes | Select-Object Id,ProcessName,Path,MainWindowTitle | ConvertTo-Json
-`,
-        ],
-        {
-          env: { ...env, DINKSTER_DIAGNOSTIC_ROOT: root },
-          encoding: 'utf8',
-          timeout: 10_000,
-        },
-      )
-    } catch (diagnosticError) {
-      diagnostics.processes = String(diagnosticError)
+    env.APPDATA = process.env.APPDATA
+    env.LOCALAPPDATA = process.env.LOCALAPPDATA
+    env.HOME = env.USERPROFILE = process.env.USERPROFILE
+    env.DINKSTER_DESKTOP_DATA = join(env.LOCALAPPDATA, 'Dinkster Desktop')
+  }
+  env.DINKSTER_HOME = join(env.HOME, '.dinkster')
+  data = env.DINKSTER_DESKTOP_DATA
+  // Refuse existing user data; only these exclusively created roots may move.
+  await mkdir(data, { recursive: process.platform !== 'win32' })
+  await mkdir(env.DINKSTER_HOME, { recursive: process.platform !== 'win32' })
+  await writeFile(join(data, 'update-retains-user-data.txt'), 'retained\n')
+  assert(await homeStopped(), 'Leave an existing Home alone')
+  try {
+    await launch(fixture.versions[0])
+    await body()
+    assert.equal(
+      await readFile(join(data, 'update-retains-user-data.txt'), 'utf8'),
+      'retained\n',
+    )
+  } finally {
+    await close()
+    await rm(temporary, { recursive: true, force: true })
+    if (process.platform === 'win32') {
+      // Keep evidence instead of deleting data; these roots were absent above.
+      await rename(data, join(directory, 'retained-desktop-data'))
+      await rename(env.DINKSTER_HOME, join(directory, 'retained-home'))
     }
   }
+}
+try {
+  for (const name of [
+    'bad-signature',
+    'unknown-key',
+    'wrong-channel',
+    'downgrade',
+    'incompatible',
+    'corrupt-bytes',
+    ...(process.platform === 'win32' && !positive ? ['unsigned-platform'] : []),
+  ]) {
+    await scenario(name, async () => {
+      // A failed feed must not delay opening the actual Home document.
+      await page.evaluate(() => window.dinksterDesktop.checkForUpdates())
+      assert.equal((await update()).state, 'failed')
+      assert.equal((await readJournal())?.attempt, undefined)
+      online = true
+      const firstRequest = requests.length
+      await page.evaluate(() => window.dinksterDesktop.checkForUpdates())
+      assert.equal((await update()).state, 'failed', name)
+      assert.equal((await readJournal())?.queued, undefined, name)
+      assert.equal((await readJournal())?.attempt, undefined, name)
+      const seen = requests.slice(firstRequest)
+      assert(
+        seen.some((entry) => entry.name === offerName && entry.status === 200),
+      )
+      if (!['corrupt-bytes', 'unsigned-platform'].includes(name))
+        assert(seen.every((entry) => entry.name === offerName))
+      else {
+        assert(
+          seen.some(
+            (entry) =>
+              entry.name === fixture.archives[1].name && entry.status === 200,
+          ),
+        )
+        assert.equal(
+          (await readJournal()).highest.release,
+          2,
+          'The valid offer must authenticate before rejecting archive bytes or native publisher',
+        )
+      }
+      assert.equal(
+        await app.evaluate(({ app }) => app.getVersion()),
+        fixture.versions[0],
+      )
+      results.push({ name, refused: true, homePid, status: await update() })
+    })
+  }
+  if (process.platform === 'linux')
+    await scenario('staged-offline', async () => {
+      active = 'upgrade-b'
+      online = true
+      await page.evaluate(() => window.dinksterDesktop.checkForUpdates())
+      assert.equal((await update()).state, 'ready')
+      const staged = await readJournal()
+      assert.equal(staged.queued.version, fixture.versions[1])
+      assert.equal(staged.attempt, undefined)
+      await close()
+      online = false
+      await launch(fixture.versions[0])
+      await page.evaluate(() => window.dinksterDesktop.checkForUpdates())
+      assert.equal((await update()).state, 'ready')
+      assert.deepEqual(await readJournal(), staged)
+      results.push({
+        name: 'staged-offline',
+        verifiedBytesRetained: true,
+        runtimeVersion: fixture.versions[0],
+        automaticHandoff: false,
+      })
+    })
+  if (positive)
+    await scenario('two-upgrades', async () => {
+      for (const [index, version] of fixture.versions.slice(1).entries()) {
+        active = index === 0 ? 'upgrade-b' : 'upgrade-c'
+        online = true
+        await page.evaluate(() => window.dinksterDesktop.checkForUpdates())
+        await expect
+          .poll(async () => (await update()).state, { timeout: 120_000 })
+          .toBe('ready')
+        assert.equal((await update()).version, version)
+        const staged = await readJournal()
+        assert.equal(staged.queued.version, version)
+        assert.equal(staged.attempt, undefined)
+        await close()
+        online = false
+        // Reopening offline must retain verified readiness and not install.
+        await launch(fixture.versions[index])
+        await expect.poll(async () => (await update()).state).toBe('ready')
+        assert.equal((await readJournal()).attempt, undefined)
+        await driver.openProject({ page, root: directory, version })
+        const oldHome = homePid
+        const oldInstance = homeInstance
+        const closed = app.waitForEvent('close', { timeout: 120_000 })
+        // This hook clicks the integrated Frontend restart UI. It must not
+        // fabricate restart replies, health reports or durable journal state.
+        await driver.restart({ page, root: directory, version })
+        await closed
+        app = undefined
+        await expect
+          .poll(() => processExited(oldHome), { timeout: 30_000 })
+          .toBe(true)
+        // A replacement does not inherit Playwright's main-process inspector.
+        // The fixture-only loopback CDP endpoint attaches to its real renderer.
+        const endpoint = `http://127.0.0.1:${fixture.debugPort}`
+        await expect
+          .poll(
+            async () => {
+              try {
+                return (await fetch(`${endpoint}/json/version`)).ok
+              } catch {
+                return false
+              }
+            },
+            { timeout: 120_000 },
+          )
+          .toBe(true)
+        browser = await chromium.connectOverCDP(endpoint)
+        await expect
+          .poll(
+            () =>
+              browser
+                .contexts()
+                .flatMap((context) => context.pages())
+                .some((window) => window.url().startsWith(homeUrl)),
+            { timeout: 120_000 },
+          )
+          .toBe(true)
+        page = browser
+          .contexts()
+          .flatMap((context) => context.pages())
+          .find((window) => window.url().startsWith(homeUrl))
+        await page.waitForFunction(() => !!window.dinksterDesktop)
+        assert.equal(
+          await page.evaluate(
+            async () => (await window.dinksterDesktop.info()).appVersion,
+          ),
+          version,
+        )
+        const installedJournal = await readJournal()
+        assert.equal(
+          (installedJournal.attempt ?? installedJournal.healthy).version,
+          version,
+        )
+        await driver.openProject({ page, root: directory, version })
+        await expect
+          .poll(async () => (await readJournal())?.healthy?.version, {
+            timeout: 120_000,
+          })
+          .toBe(version)
+        assert.equal((await readJournal()).attempt, undefined)
+        const status = await page.request.get(`${homeUrl}/supervisor/status`)
+        const home = await status.json()
+        assert.notEqual(home.supervisor.pid, oldHome)
+        assert.notEqual(home.instance, oldInstance)
+        homePid = home.supervisor.pid
+        homeInstance = home.instance
+        if (process.platform === 'linux') {
+          const digest = createHash('sha256')
+            .update(await readFile(executable))
+            .digest('hex')
+          assert.equal(digest, fixture.archives[index + 1].sha256)
+        }
+        results.push({ name: active, version, healthy: true, homePid })
+        if (index === 0) {
+          await close()
+          await launch(version)
+        }
+      }
+    })
+  completed = true
+} catch (error) {
   await writeFile(
     join(root, 'failure.json'),
-    JSON.stringify(diagnostics, null, 2),
+    JSON.stringify(
+      { error: String(error), active, requests, results },
+      null,
+      2,
+    ),
   )
   throw error
 } finally {
-  installerDriver?.kill()
   try {
-    if (app) await quit()
-    if (successor) await closeSuccessor(successor)
+    await close()
+    await writeFile(
+      join(root, 'result.json'),
+      JSON.stringify(
+        {
+          fixture,
+          positive,
+          completed,
+          twoHealthyUpgrades: completed && positive,
+          results,
+          requests,
+          nativePublisherQualification:
+            completed && (process.platform !== 'win32' || positive),
+        },
+        null,
+        2,
+      ),
+    )
   } finally {
     server.closeAllConnections()
     await new Promise((done) => server.close(done))

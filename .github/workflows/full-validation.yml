@@ -19,7 +19,7 @@ on:
       - 'packages/e2e/scripts/acceptance-candidate.mjs'
       - 'packages/e2e/scripts/forward-mirror.mjs'
       - 'packages/e2e/scripts/verify-shell-update.mjs'
-      - 'packages/e2e/scripts/advance-update-installer.ps1'
+      - 'packages/e2e/scripts/build-update-fixtures.mjs'
       - 'scripts/**'
       - 'pnpm-lock.yaml'
       - 'package.json'
@@ -126,7 +126,7 @@ jobs:
                 stable=true ;;
             esac
             case "$path" in
-              .github/workflows/windows-update.yml|.github/workflows/full-validation.yml|pnpm-lock.yaml|package.json|pnpm-workspace.yaml|packages/desktop/src/shell-updater.ts|packages/desktop/src/update-feed.ts|packages/desktop/package.json|packages/desktop/electron-builder*.mjs|packages/desktop/scripts/verify-update-feed.mjs|packages/e2e/scripts/verify-shell-update.mjs|packages/e2e/scripts/advance-update-installer.ps1)
+              .github/workflows/windows-update.yml|.github/workflows/full-validation.yml|pnpm-lock.yaml|package.json|pnpm-workspace.yaml|packages/desktop/src/*update*.ts|packages/desktop/src/desktop-offer.ts|packages/desktop/package.json|packages/desktop/electron-builder*.mjs|packages/desktop/scripts/verify-update-feed.mjs|packages/e2e/scripts/verify-shell-update.mjs|packages/e2e/scripts/build-update-fixtures.mjs)
                 updater=true ;;
             esac
             case "$path" in

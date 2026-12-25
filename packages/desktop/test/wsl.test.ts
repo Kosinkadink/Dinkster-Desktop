@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -25,6 +25,7 @@ vi.mock('node:fs/promises', async (original) => {
   const mapped = Object.fromEntries(['copyFile', 'lstat', 'mkdir', 'mkdtemp', 'readFile', 'readdir', 'rename', 'rm', 'stat', 'writeFile']
     .map((name) => [name, (...args: unknown[]) => Reflect.apply(actual[name as keyof typeof actual] as Function, actual, args.map((arg) => guestDisk.map(arg)))]))
   return { ...actual, ...mapped,
+    rename: vi.fn(mapped.rename!),
     mkdtemp: async (path: string) => {
       const local = await actual.mkdtemp(guestDisk.map(path) as string)
       return path.startsWith('\\\\') ? guestDisk.prefix + local.slice(guestDisk.root.length).replaceAll('/', '\\') : local
@@ -214,8 +215,17 @@ describe('private WSL readiness', () => {
       expect(chmod).toHaveLength(1)
       expect(chmod[0]![1]).toEqual(expect.arrayContaining(['-i', '--user', 'dinkster',
         'chmod -R u+rwX "$1"; chmod u+x "$1"/bin/*', context.python.slice(0, -'/bin/python3'.length)]))
+      const path = join(root, 'wsl-context.json')
+      await writeFile(path, 'previous context')
+      const denied = Object.assign(new Error('Access denied'), { code: 'EPERM' })
+      vi.mocked(rename).mockRejectedValueOnce(denied)
+      expect(await Promise.allSettled([service.configureHome(), service.configureHome()])).toEqual([
+        { status: 'rejected', reason: denied }, { status: 'rejected', reason: denied },
+      ])
+      expect(await readFile(path, 'utf8')).toBe('previous context')
+      expect((await readdir(root)).some((name) => name.endsWith('.pending'))).toBe(false)
       await service.configureHome()
-      expect(JSON.parse(await readFile(join(root, 'wsl-context.json'), 'utf8'))).toEqual(context)
+      expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(context)
       expect((await readdir(root)).some((name) => name.endsWith('.pending'))).toBe(false)
     } finally { await rm(root, { recursive: true, force: true }) }
   })

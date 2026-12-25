@@ -1,4 +1,4 @@
-import { createHash, generateKeyPairSync } from 'node:crypto'
+import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { activateAppImageSwap, prepareAppImageSwap, restoreAppImageSwap, verifyAppImage } from '../src/appimage-update.js'
 import { canonicalDesktopJson, DESKTOP_OFFER_KEYS, desktopKeyId, signDesktopOffer, verifyDesktopOffer, type DesktopOffer, type DesktopOfferPolicy } from '../src/desktop-offer.js'
 import { DesktopUpdateStore } from '../src/desktop-update-store.js'
+import { stableLauncherOffer } from '../src/launcher-tools.js'
 import { openLocalUpdateFeed } from '../src/local-update-feed.js'
 import { ShellUpdater } from '../src/shell-updater.js'
 
@@ -17,6 +18,27 @@ const { privateKey, publicKey } = generateKeyPairSync('ed25519')
 const publicHex = publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('hex')
 const keyId = desktopKeyId(publicHex)
 const keys = { [keyId]: publicHex }
+it('only offers newer compatible Stable launcher tools under the independent channel signature', () => {
+  const current = '2026-12-24-0.0.19-5afabb7d'
+  function channel(version: string, name = 'stable') {
+    const label = `2026-12-24-${version}-aaaaaaaa`
+    const release = `https://releases.dinkster.org/tools/${label}`
+    const signed = { format: 'dinkster.channel/1', channel: name, minimumDesktopVersion: '0.2.9',
+      tools: { label, release, manifest: `${release}/tools-manifest.json`, sha256: 'a'.repeat(64) } }
+    const signature = sign(null, Buffer.from(canonicalDesktopJson(signed)), privateKey).toString('base64')
+    return canonicalDesktopJson({ signed, signatures: [{ keyId, signature }] })
+  }
+  const data = channel('0.0.20')
+  expect(stableLauncherOffer(data, '0.2.9', current, keys)?.version).toBe('0.0.20')
+  expect(stableLauncherOffer(channel('0.0.19.post1'), '0.2.9', current, keys)?.version).toBe('0.0.19.post1')
+  expect(stableLauncherOffer(channel('0.0.19'), '0.2.9', current, keys)).toBeUndefined()
+  expect(stableLauncherOffer(channel('0.0.9'), '0.2.9', current, keys)).toBeUndefined()
+  expect(() => stableLauncherOffer(data, '0.2.9', current)).toThrow(/signature/)
+  expect(() => stableLauncherOffer(data.replaceAll('0.0.20', '0.0.21'), '0.2.9', current, keys)).toThrow(/signature/)
+  expect(() => stableLauncherOffer(data, '0.2.8', current, keys)).toThrow(/Incompatible/)
+  expect(() => stableLauncherOffer(channel('0.0.20', 'nightly'), '0.2.9', current, keys)).toThrow(/Incompatible/)
+})
+
 const directories: string[] = []
 afterEach(async () => Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true }))))
 

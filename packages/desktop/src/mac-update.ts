@@ -47,7 +47,6 @@ export async function verifyMacApp(path: string, version: string, expectedTeam?:
   const details = await signature(root, baseRequirement, true)
   const team = /^TeamIdentifier=([A-Z0-9]{10})$/m.exec(details)?.[1]
   if (!team || (expectedTeam !== undefined && team !== expectedTeam)) throw new Error('The Mac update publisher differs from the installed app')
-  const requirement = `${developerId} and certificate leaf[subject.OU] = "${team}"`
   await signature(root, `${baseRequirement} and certificate leaf[subject.OU] = "${team}"`, true)
   const info = JSON.parse(await run('/usr/bin/plutil', ['-convert', 'json', '-o', '-', join(root, 'Contents', 'Info.plist')])) as Record<string, unknown>
   if (info['CFBundleIdentifier'] !== identifier || info['CFBundleDisplayName'] !== 'Dinkster'
@@ -58,6 +57,30 @@ export async function verifyMacApp(path: string, version: string, expectedTeam?:
   if (mainHeader.length !== 8 || mainHeader.readUInt32LE(0) !== 0xfeedfacf || mainHeader.readUInt32LE(4) !== 0x0100000c) {
     throw new Error('The Mac update executable must be arm64')
   }
+  await verifyMacTree(root, team)
+  // Gatekeeper can find an unstapled ticket online. Distribution checks also
+  // reject a missing staple, using the stock macOS 14+ system policy tool.
+  const policy = await run('/usr/bin/syspolicy_check', ['distribution', root])
+  if (!policy.includes('App passed all pre-distribution checks and is ready for distribution.')) {
+    throw new Error('The Mac update did not pass stapled-ticket and distribution checks')
+  }
+  await run('/usr/sbin/spctl', ['--assess', '--type', 'execute', root])
+  return team
+}
+
+export async function verifyMacTools(root: string, installed: string, version: string): Promise<void> {
+  const team = await verifyMacApp(installed, version)
+  await verifyMacTree(root, team)
+  for (const binary of ['python3', 'uv', 'uvx']) {
+    const path = join(root, 'python', 'bin', binary)
+    await signature(path, `${developerId} and certificate leaf[subject.OU] = "${team}"`)
+    await run('/usr/sbin/spctl', ['--assess', '--type', 'execute', path])
+  }
+}
+
+async function verifyMacTree(root: string, team: string): Promise<void> {
+  if (!/^[A-Z0-9]{10}$/.test(team)) throw new Error('Invalid trusted Apple team')
+  const requirement = `${developerId} and certificate leaf[subject.OU] = "${team}"`
   const pending = [root]
   while (pending.length) {
     const directory = pending.pop()!
@@ -75,12 +98,4 @@ export async function verifyMacApp(path: string, version: string, expectedTeam?:
       } else throw new Error('The Mac bundle contains an unsupported file')
     }
   }
-  // Gatekeeper can find an unstapled ticket online. Distribution checks also
-  // reject a missing staple, using the stock macOS 14+ system policy tool.
-  const policy = await run('/usr/bin/syspolicy_check', ['distribution', root])
-  if (!policy.includes('App passed all pre-distribution checks and is ready for distribution.')) {
-    throw new Error('The Mac update did not pass stapled-ticket and distribution checks')
-  }
-  await run('/usr/sbin/spctl', ['--assess', '--type', 'execute', root])
-  return team
 }

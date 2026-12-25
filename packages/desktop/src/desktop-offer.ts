@@ -113,8 +113,7 @@ export function signDesktopOffer(payload: DesktopOffer, privateKey: KeyObject): 
 }
 
 /** Verify received fields, never a reconstructed payload with schema defaults. */
-export function verifyDesktopOffer(data: string, policy: DesktopOfferPolicy, allowCurrent = false): DesktopOffer {
-  if (Buffer.byteLength(data) > 128 * 1024) throw new Error('Desktop offer exceeds its size limit')
+export function verifySignedEnvelope(data: string, keys: DesktopOfferPolicy['keys']) {
   const envelope = object(JSON.parse(data), ['signed', 'signatures'])
   if (canonicalDesktopJson(envelope) !== data) throw new Error('Desktop envelope must use canonical ASCII JSON')
   if (!Array.isArray(envelope['signatures']) || !envelope['signatures'].length) throw new Error('Desktop offer requires signatures')
@@ -130,14 +129,20 @@ export function verifyDesktopOffer(data: string, policy: DesktopOfferPolicy, all
     seen.add(keyId)
     const signature = Buffer.from(encoded, 'base64')
     if (signature.length !== 64 || signature.toString('base64') !== encoded) throw new Error('Desktop signature requires canonical Ed25519 base64')
-    const publicHex = policy.keys[keyId]
+    const publicHex = keys[keyId]
     if (publicHex === undefined) continue
     if (desktopKeyId(publicHex) !== keyId) throw new Error('Desktop pinned key identity differs')
     const publicKey = createPublicKey({ key: Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), Buffer.from(publicHex, 'hex')]), type: 'spki', format: 'der' })
     if (verify(null, message, publicKey, signature)) authenticated.add(keyId)
   }
   if (!authenticated.size) throw new Error('No independently trusted Desktop signature')
-  const offer = validateOffer(envelope['signed'])
+  return { signed: envelope['signed'], authenticated }
+}
+
+export function verifyDesktopOffer(data: string, policy: DesktopOfferPolicy, allowCurrent = false): DesktopOffer {
+  if (Buffer.byteLength(data) > 128 * 1024) throw new Error('Desktop offer exceeds its size limit')
+  const { signed, authenticated } = verifySignedEnvelope(data, policy.keys)
+  const offer = validateOffer(signed)
   if (offer.platform !== policy.platform || offer.arch !== policy.arch
     || offer.channel !== (policy.currentVersion.includes('-rc.') ? 'rc' : 'stable')) throw new Error('Desktop offer channel or platform differs')
   const current = allowCurrent && offer.version === policy.currentVersion

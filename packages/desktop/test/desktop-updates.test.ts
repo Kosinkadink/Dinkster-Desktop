@@ -58,7 +58,7 @@ function appImage(label: string): Buffer {
 
 function offer(release = 20, version = '2.0.0', bytes = appImage(version)): DesktopOffer {
   return { format: 'dinkster.desktop/1', repository: 'Kosinkadink/Dinkster-Desktop', commit: 'a'.repeat(40),
-    release, channel: 'stable', version, platform: 'linux', arch: 'x64', archive: `Dinkster-${version}-linux-x64.AppImage`,
+    release, channel: 'stable', version, platform: 'linux', arch: 'x64', archive: `Dinkster-${version}-linux-x86_64.AppImage`,
     size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), notes: 'Retain projects and settings',
     publisher: { kind: 'signed-offer', identity: keyId },
     compatibility: { minimumDesktop: '1.0.0', maximumDesktopExclusive: '4.0.0', homeProtocol: 1, desktopState: 1,
@@ -125,7 +125,7 @@ describe('independently signed Desktop offers', () => {
     for (const overrides of [{ currentVersion: '2.0.0' }, { currentVersion: '0.9.9' }, { currentVersion: '1.5.0-rc.1' }, { platform: 'windows' as const }, { arch: 'arm64' as const }]) {
       expect(() => verifyDesktopOffer(envelope, { ...policy(), ...overrides })).toThrow()
     }
-    expect(() => verifyDesktopOffer(signDesktopOffer({ ...offer(), version: '5.0.0', archive: 'Dinkster-5.0.0-linux-x64.AppImage' }, privateKey), policy('4.0.0'))).toThrow('intermediate compatible')
+    expect(() => verifyDesktopOffer(signDesktopOffer({ ...offer(), version: '5.0.0', archive: 'Dinkster-5.0.0-linux-x86_64.AppImage' }, privateKey), policy('4.0.0'))).toThrow('intermediate compatible')
     expect(() => signDesktopOffer({ ...offer(), compatibility: { ...offer().compatibility, homeProtocol: 2 as 1 } }, privateKey)).toThrow('compatibility')
   })
 })
@@ -274,7 +274,7 @@ describe.skipIf(process.platform !== 'linux')('AppImage atomic replacement', () 
     const server = createServer((request, response) => {
       requests.push(request.url!)
       if (request.url === '/desktop-stable-linux-x64.json') response.end(envelope)
-      else if (request.url === '/Dinkster-2.0.0-linux-x64.AppImage') response.end(appImage('2.0.0'))
+      else if (request.url === '/Dinkster-2.0.0-linux-x86_64.AppImage') response.end(appImage('2.0.0'))
       else response.writeHead(404).end()
     })
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -292,7 +292,7 @@ describe.skipIf(process.platform !== 'linux')('AppImage atomic replacement', () 
       expect(requests).toEqual(['/desktop-stable-linux-x64.json'])
       envelope = signDesktopOffer(offer(), privateKey)
       await expect(shell.check()).resolves.toMatchObject({ state: 'ready' })
-      expect(requests.at(-1)).toBe('/Dinkster-2.0.0-linux-x64.AppImage')
+      expect(requests.at(-1)).toBe('/Dinkster-2.0.0-linux-x86_64.AppImage')
       expect((await shell.install()).state).toBe('blocked')
     } finally {
       server.closeAllConnections()

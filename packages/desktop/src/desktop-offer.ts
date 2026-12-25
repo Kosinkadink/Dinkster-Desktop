@@ -75,7 +75,7 @@ function validateOffer(value: unknown): DesktopOffer {
     || typeof row['notes'] !== 'string' || row['notes'].length > 65536) throw new Error('Invalid Desktop release identity')
   const names: Record<string, string> = {
     'windows/x64': `Dinkster-${row['version']}-Setup.exe`,
-    'linux/x64': `Dinkster-${row['version']}-linux-x64.AppImage`,
+    'linux/x64': `Dinkster-${row['version']}-linux-x86_64.AppImage`,
     'macos/arm64': `Dinkster-${row['version']}-macos-arm64.zip`,
   }
   if (!names[`${row['platform']}/${row['arch']}`] || row['archive'] !== names[`${row['platform']}/${row['arch']}`]) throw new Error('Invalid Desktop platform or archive')

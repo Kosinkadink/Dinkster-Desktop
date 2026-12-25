@@ -3,11 +3,12 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import pin from '../src/environment-tools-release.json' with { type: 'json' }
 import { download, verifyFile } from '../src/io.ts'
-import { validateToolsManifest } from '../src/environment-tools.ts'
+import { nativeArchitecture, validateToolsManifest } from '../src/environment-tools.ts'
 
 const directory = fileURLToPath(new URL('../resources/tools/', import.meta.url))
 const os = { win32: 'windows', linux: 'linux', darwin: 'macos' }[process.platform]
-const arch = { x64: 'x86_64', arm64: 'arm64' }[process.arch]
+const arch = nativeArchitecture()
+if (arch === 'arm64' && process.arch !== 'arm64') throw new Error('Use native ARM64 Node to package Desktop')
 const artifact = pin.artifacts.find((row) => row.name === `dinkster-tools-${os}-${arch}.zip`)
 if (!artifact) throw new Error(`No pinned environment tools for ${process.platform}/${process.arch}`)
 const artifacts = [artifact]

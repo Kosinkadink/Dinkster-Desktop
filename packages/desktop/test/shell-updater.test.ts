@@ -50,6 +50,19 @@ function updater(targetValue: ShellUpdaterTarget, directory: string, currentVers
 }
 
 describe('shell updater', () => {
+  it('blocks x64 installers before download under Windows ARM64 emulation', async () => {
+    const directory = await dataDirectory()
+    const client = target('2.0.0')
+    client.checkForUpdates.mockResolvedValue({ isUpdateAvailable: true, updateInfo: { version: '2.0.0', files: [{ url: 'Dinkster-Desktop-2.0.0-Setup.exe' }] } })
+    vi.stubGlobal('process', { ...process, arch: 'x64', platform: 'win32', env: { ...process.env, PROCESSOR_ARCHITEW6432: 'ARM64' } })
+    try {
+      await expect(updater(client, directory).start()).resolves.toMatchObject({ state: 'failed', detail: expect.stringContaining('ARM64') })
+      expect(client.downloadUpdate).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('checks only at startup, downloads manually, and waits for the next startup to install', async () => {
     const directory = await dataDirectory()
     const firstTarget = target('2.0.0')

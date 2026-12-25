@@ -1,6 +1,7 @@
 import { copyFile, mkdir, readFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { writeFileAtomic } from './atomic-file.js'
+import { nativeArchitecture } from './environment-tools.js'
 import { configureUpdateFeed, type UpdateFeedTarget } from './update-feed.js'
 
 const MARKER_VERSION = 1
@@ -9,7 +10,7 @@ const MAX_INSTALL_ATTEMPTS = 3
 export interface ShellUpdaterTarget extends UpdateFeedTarget {
   autoDownload: boolean
   autoInstallOnAppQuit: boolean
-  checkForUpdates(): Promise<{ readonly isUpdateAvailable: boolean; readonly updateInfo?: { readonly version: string } } | null>
+  checkForUpdates(): Promise<{ readonly isUpdateAvailable: boolean; readonly updateInfo?: { readonly version: string; readonly files?: readonly { readonly url: string }[] } } | null>
   downloadUpdate(): Promise<readonly string[]>
   quitAndInstall(isSilent?: boolean, isForceRunAfter?: boolean): void
 }
@@ -112,7 +113,7 @@ export class ShellUpdater {
 
   private async downloadStartupUpdate(previous: AttemptMarker['pending']): Promise<ShellUpdateStatus> {
     this.setStatus('checking', 'Checking for a Dinkster Desktop update')
-    let result: { readonly isUpdateAvailable: boolean; readonly updateInfo?: { readonly version: string } } | null
+    let result: Awaited<ReturnType<ShellUpdaterTarget['checkForUpdates']>>
     try {
       result = await this.options.target.checkForUpdates()
     } catch {
@@ -120,6 +121,13 @@ export class ShellUpdater {
     }
     const version = result?.updateInfo?.version
     if (!result?.isUpdateAvailable || !version || version === this.options.currentVersion) return this.setStatus('current', 'Dinkster Desktop is up to date')
+    if (process.platform !== 'darwin' && nativeArchitecture() === 'arm64') {
+      const suffix = process.platform === 'win32' ? 'windows-arm64.exe' : 'linux-arm64.AppImage'
+      const files = result.updateInfo?.files
+      if (files?.length !== 1 || files[0]?.url !== `Dinkster-Desktop-${version}-${suffix}`) {
+        return this.setStatus('failed', 'The update feed has no unique native ARM64 installer')
+      }
+    }
     if (previous?.version === version && previous.attempts >= MAX_INSTALL_ATTEMPTS) {
       return this.setStatus('failed', `Dinkster Desktop ${version} failed to install three times`)
     }

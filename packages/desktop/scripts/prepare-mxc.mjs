@@ -14,6 +14,8 @@ const directory = resolve(import.meta.dirname, '../resources/sandbox')
 const output = resolve(directory, 'wxc-exec.exe')
 
 if (process.platform !== 'win32') throw new Error('The MXC executor is prepared only for Windows packaging')
+const triple = { x64: 'x86_64-pc-windows-msvc', arm64: 'aarch64-pc-windows-msvc' }[process.arch]
+if (!triple) throw new Error('Unsupported MXC build architecture')
 
 const temporary = await mkdtemp(resolve(tmpdir(), 'dinkster-mxc-'))
 try {
@@ -29,13 +31,13 @@ try {
   assert.match(await readFile(resolve(source, 'LICENSE.md'), 'utf8'), /^[ \t]*MIT License\r?\n/m, 'MXC source license')
   assert.match(await readFile(resolve(source, 'src/rust-toolchain.toml'), 'utf8'), /channel\s*=\s*"1\.93"/, 'MXC Rust toolchain')
 
-  await execute('cargo', ['build', '--locked', '--release', '-p', 'wxc', '--target', 'x86_64-pc-windows-msvc'], {
+  await execute('cargo', ['build', '--locked', '--release', '-p', 'wxc', '--target', triple], {
     cwd: resolve(source, 'src'),
     env: { ...process.env, CARGO_TARGET_DIR: target, MXC_TELEMETRY_COMPONENT_PATH: '' },
   })
 
   await mkdir(directory, { recursive: true })
-  await copyFile(resolve(target, 'x86_64-pc-windows-msvc/release/wxc-exec.exe'), output)
+  await copyFile(resolve(target, triple, 'release/wxc-exec.exe'), output)
   await writeMxcBuild(output, resolve(directory, 'mxc-build.json'))
   console.log(`Prepared ${output} from MXC ${commit} with MXC_TELEMETRY_COMPONENT_PATH explicitly empty`)
 } finally {

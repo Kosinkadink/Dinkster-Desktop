@@ -1,4 +1,5 @@
 import { rcompare } from 'semver'
+import { nativeArchitecture } from './environment-tools.js'
 
 const releases = 'https://github.com/Kosinkadink/Dinkster-Desktop/releases'
 export const DEFAULT_UPDATE_FEED = `${releases}/latest/download`
@@ -56,7 +57,8 @@ async function releaseCandidateFeed(diagnostic?: (message: string) => void): Pro
 
 export async function configureUpdateFeed(target: UpdateFeedTarget, raw: string | undefined, version: string, diagnostic?: (message: string) => void): Promise<string> {
   const rc = /^\d+\.\d+\.\d+-rc\.\d+$/.test(version)
-  const channel = rc ? 'rc' : 'latest'
+  const suffix = process.platform === 'win32' && nativeArchitecture() === 'arm64' ? '-arm64' : ''
+  const channel = (rc ? 'rc' : 'latest') + suffix
   const url = raw?.trim() || !rc ? configuredUpdateFeed(raw) : await releaseCandidateFeed(diagnostic)
   target.channel = channel
   target.allowPrerelease = rc

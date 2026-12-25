@@ -8,7 +8,8 @@ import { load } from 'js-yaml'
 
 export async function verifyUpdateFeed(releaseDirectory, version, platform = process.platform) {
   const channel = version.split('-')[1]?.split('.')[0] ?? 'latest'
-  const suffix = { win32: '', darwin: '-mac', linux: '-linux' }[platform]
+  const arch = process.arch === 'arm64' ? '-arm64' : ''
+  const suffix = { win32: arch, darwin: '-mac', linux: `-linux${arch}` }[platform]
   if (suffix === undefined) throw new Error(`Unsupported update platform: ${platform}`)
   const manifestName = `${channel}${suffix}.yml`
   const manifestPath = resolve(releaseDirectory, manifestName)

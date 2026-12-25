@@ -22,7 +22,11 @@ def require(condition, reason):
 
 def run(*args, stdin=None):
     # Child diagnostics may include identity information. Never forward them.
-    result = subprocess.run(args, input=stdin, capture_output=True, env=child_env)
+    try:
+        result = subprocess.run(args, input=stdin, capture_output=True, env=child_env,
+                                timeout=25 if args[0] == 'codesign' else None)
+    except subprocess.TimeoutExpired:
+        raise ValueError('codesign timeout') from None
     if result.returncode:
         operation = args[0]
         if operation == 'codesign':
@@ -116,9 +120,8 @@ def probe(work, app):
     with signing_keychain(work, p12, password) as keychain:
         import shlex
         original = shlex.split(run('security', 'list-keychains', '-d', 'user'))
-        run('sudo', '-n', 'security', 'add-trusted-cert', '-d', '-p', 'codeSign', '-r', 'trustRoot', cert)
         try:
-            matches = re.findall('[A-F0-9]{40}', run('security', 'find-identity', '-v', '-p', 'codesigning', keychain))
+            matches = re.findall('[A-F0-9]{40}', run('security', 'find-identity', '-p', 'codesigning', keychain).split('Valid identities only')[0])
             require(len(matches) == 1, 'Disposable identity not valid')
             target = work / 'probe'
             with zipfile.ZipFile(app / 'Contents/Resources/tools/dinkster-tools-macos-arm64.zip') as archive:
@@ -139,7 +142,6 @@ def probe(work, app):
                         print(variant, stamp, exc)
         finally:
             run('security', 'list-keychains', '-d', 'user', '-s', *original)
-            run('sudo', '-n', 'security', 'remove-trusted-cert', '-d', cert)
 
 
 def sign(path, flags, entitlements=None):

@@ -1,0 +1,130 @@
+import { randomUUID } from 'node:crypto'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { HomeProcess } from '../src/home-process.js'
+
+// Exercise real child exit, retained HTTP sockets and secret headers without
+// acquiring released tools or relying on a live Home installation.
+const fixture = vi.hoisted(() => ({ source: `
+import { createServer } from 'node:http'
+import { randomUUID } from 'node:crypto'
+const args = process.argv
+const argument = (key) => args[args.indexOf(key) + 1]
+const instance = argument('--instance')
+const owner = process.env.DINKSTER_DESKTOP_UPDATE_OWNER
+if (!/^[a-f0-9-]{36}$/.test(owner) || owner === instance) process.exit(2)
+let prepared
+const server = createServer(async (request, response) => {
+  const chunks = []
+  for await (const chunk of request) chunks.push(chunk)
+  const body = chunks.length ? JSON.parse(Buffer.concat(chunks)) : {}
+  const reply = (value, code = 200) => response.writeHead(code, { 'Content-Type': 'application/json' }).end(JSON.stringify(value))
+  const status = { protocol: 1, role: 'home', instance, supervisor: { pid: process.pid }, state: 'ready' }
+  if (request.url === '/supervisor/status') return reply(status)
+  if (request.url === '/supervisor/shutdown') {
+    if (request.headers['x-dinkster-desktop-owner'] !== undefined && (!prepared || prepared.state !== 'stopped' || request.headers['x-dinkster-desktop-owner'] !== owner)) return reply({}, 403)
+    reply({ status: 'stopped' })
+    server.close(() => process.exit(0))
+    server.closeIdleConnections()
+    return
+  }
+  if (request.headers['x-dinkster-desktop-owner'] !== owner) return reply({}, 403)
+  if (request.url.startsWith('/supervisor/desktop-update/status?')) {
+    if (!prepared || new URL(request.url, 'http://127.0.0.1').searchParams.get('attempt') !== prepared.attempt) return reply({}, 403)
+    const { token, ...value } = prepared
+    return reply(value)
+  }
+  const common = { protocol: 1, attempt: body.attempt, homeInstance: instance, supervisorPid: process.pid, blockers: [], epoch: 7, stopped: [] }
+  if (request.url.endsWith('/prepare')) {
+    if (prepared && prepared.state !== 'aborted') return reply({}, 409)
+    prepared = { ...common, state: 'prepared', token: randomUUID(), expiresAt: new Date(Date.now() + 120000).toISOString() }
+    return reply(prepared)
+  }
+  if (!prepared || body.attempt !== prepared.attempt || body.token !== prepared.token || body.epoch !== prepared.epoch) return reply({}, 403)
+  if (request.url.endsWith('/abort')) prepared.state = 'aborted'
+  else if (request.url.endsWith('/commit')) {
+    if (prepared.state !== 'prepared') return reply({}, 409)
+    if (process.env.DINKSTER_FIXTURE_COMMIT === 'lost-response') {
+      prepared.state = 'committing'
+      setTimeout(() => { prepared.state = 'stopped' }, 50)
+      return reply({}, 503)
+    }
+    prepared.state = process.env.DINKSTER_FIXTURE_COMMIT === 'failed' ? 'failed' : 'stopped'
+  }
+  else return reply({}, 404)
+  reply({ ...common, state: prepared.state })
+})
+server.listen(Number(argument('--port')), '127.0.0.1')
+` }))
+vi.mock('node:child_process', async (original) => {
+  const actual = await original<typeof import('node:child_process')>()
+  return { ...actual, spawn: (_python: string, args: string[], options: import('node:child_process').SpawnOptions) =>
+    actual.spawn(process.execPath, ['--input-type=module', '-e', fixture.source, '--', ...args], options) }
+})
+
+const roots: string[] = []
+const homes: HomeProcess[] = []
+afterEach(async () => {
+  for (const home of homes.splice(0)) await home.stop()
+  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
+  vi.unstubAllEnvs()
+})
+
+async function home(): Promise<HomeProcess> {
+  const root = await mkdtemp(join(tmpdir(), 'dinkster-home-update-'))
+  roots.push(root)
+  await mkdir(join(root, 'frontend'))
+  const probe = createServer()
+  await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve))
+  const address = probe.address()
+  if (!address || typeof address === 'string') throw new Error('Missing test port')
+  await new Promise<void>((resolve) => probe.close(() => resolve()))
+  const owner = new HomeProcess({ port: address.port, frontend: join(root, 'frontend'), dataDirectory: root,
+    python: process.execPath, tools: { manifest: '', sha256: '', release: '' } })
+  homes.push(owner)
+  await owner.start()
+  return owner
+}
+
+describe('owned Home Desktop restart session', () => {
+  it('rejects public identity alone, authorizes on the owned socket and proves actual child exit', async () => {
+    vi.stubEnv('DINKSTER_DESKTOP_UPDATE_OWNER', 'inherited-value-must-not-authorize')
+    const owner = await home()
+    const status = await owner.status()
+    const response = await fetch(`${owner.url}/supervisor/desktop-update/prepare`, { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ protocol: 1, attempt: randomUUID(),
+        offerSha256: 'a'.repeat(64), desktopPid: process.pid, homeInstance: status!.instance }) })
+    expect(response.status).toBe(403)
+    await owner.update(randomUUID(), 'a'.repeat(64), async (commit) => {
+      await new Promise((resolve) => setTimeout(resolve, 1200))
+      await commit()
+    })
+    expect(await owner.status()).toBeUndefined()
+  })
+
+  it('aborts a refused renderer barrier without stopping Home and allows another explicit attempt', async () => {
+    const owner = await home()
+    const before = await owner.status()
+    await expect(owner.update(randomUUID(), 'a'.repeat(64), async () => { throw new Error('Unsaved detached document') })).rejects.toThrow('Unsaved detached')
+    expect((await owner.status())?.instance).toBe(before!.instance)
+    await owner.update(randomUUID(), 'a'.repeat(64), async (commit) => { await commit() })
+    expect(await owner.status()).toBeUndefined()
+  })
+
+  it('refuses partial engine-stop results and leaves the live Home available for recovery', async () => {
+    vi.stubEnv('DINKSTER_FIXTURE_COMMIT', 'failed')
+    const owner = await home()
+    await expect(owner.update(randomUUID(), 'a'.repeat(64), async (commit) => { await commit() })).rejects.toThrow('did not prove')
+    expect(await owner.status()).toMatchObject({ state: 'ready' })
+  })
+
+  it('resolves a lost commit response through authenticated status without repeating commit', async () => {
+    vi.stubEnv('DINKSTER_FIXTURE_COMMIT', 'lost-response')
+    const owner = await home()
+    await owner.update(randomUUID(), 'a'.repeat(64), async (commit) => { await commit() })
+    expect(await owner.status()).toBeUndefined()
+  })
+})

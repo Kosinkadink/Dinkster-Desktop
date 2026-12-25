@@ -8,6 +8,7 @@ import type {
   DesktopFileImportProgress,
   DesktopFileImportResult,
   DesktopInfo,
+  DesktopUpdateRestartRequest,
   DesktopWindowContext,
   DesktopWindowLayout,
 } from './types.js'
@@ -25,6 +26,12 @@ const bridge: DesktopBridge = {
   info: () => ipcRenderer.invoke('desktop:info') as Promise<DesktopInfo>,
   checkForUpdates: () => ipcRenderer.invoke('desktop:check-for-updates') as Promise<void>,
   installUpdate: () => ipcRenderer.invoke('desktop:install-update') as Promise<void>,
+  replyUpdateRestart: (reply) => ipcRenderer.invoke('desktop:update-restart-reply', reply) as Promise<void>,
+  onUpdateRestart: (listener) => {
+    const receive = (_event: Electron.IpcRendererEvent, request: DesktopUpdateRestartRequest) => listener(request)
+    ipcRenderer.on('desktop:update-restart', receive)
+    return () => ipcRenderer.removeListener('desktop:update-restart', receive)
+  },
   fileCapabilities: (backendUrl) => ipcRenderer.invoke('desktop:file-capabilities', backendUrl) as Promise<DesktopFileCapabilities>,
   chooseDirectory: (backendUrl) => ipcRenderer.invoke('desktop:choose-directory', backendUrl) as Promise<string | undefined>,
   revealFile: (backendUrl, asset, location) => ipcRenderer.invoke('desktop:reveal-file', backendUrl, asset, location) as Promise<{ mode: 'selected' | 'folder' }>,

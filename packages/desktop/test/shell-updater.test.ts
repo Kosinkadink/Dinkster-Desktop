@@ -13,15 +13,16 @@ async function directory(): Promise<string> {
   return path
 }
 
-function target(checkForUpdates: ShellUpdaterTarget['checkForUpdates'], downloadUpdate: ShellUpdaterTarget['downloadUpdate']): ShellUpdaterTarget {
+function target(): ShellUpdaterTarget {
   return { channel: null, allowPrerelease: false, allowDowngrade: false, autoDownload: true,
     autoInstallOnAppQuit: true, disableWebInstaller: false, disableDifferentialDownload: false,
-    setFeedURL() {}, checkForUpdates, downloadUpdate }
+    setFeedURL() {} }
 }
 
 function updater(value: ShellUpdaterTarget, dataDirectory: string): ShellUpdater {
   return new ShellUpdater({ target: value, dataDirectory, currentVersion: '1.0.0',
-    updateFeed: 'https://updates.example.test/desktop', packaged: true })
+    offerPolicy: { keys: {}, currentVersion: '1.0.0', platform: 'linux', arch: 'x64' },
+    updateFeed: 'https://updates.example.test/desktop', packaged: true, installedExecutable: process.execPath })
 }
 
 describe('shell updater', () => {
@@ -30,50 +31,33 @@ describe('shell updater', () => {
     const updates = join(root, 'updates')
     await mkdir(updates)
     const marker = join(updates, 'shell-attempts.json')
-    const stalled = target(() => new Promise(() => {}), async () => { throw new Error('Unexpected download') })
+    const stalled = target()
     await expect(updater(stalled, root).start()).resolves.toMatchObject({ state: 'idle' })
     for (const text of ['{broken', JSON.stringify({ version: 1, pending: { version: '2.0.0', attempts: 1 } })]) {
       await writeFile(marker, text)
       const shell = updater(stalled, root)
       await expect(shell.start()).resolves.toMatchObject({ state: 'failed' })
-      expect(shell.install().state).toBe('failed')
+      expect((await shell.install()).state).toBe('blocked')
       expect(await readFile(marker, 'utf8')).toBe(text)
     }
   })
 
-  it('retains a background download without treating unsigned feed metadata as permission to install', async () => {
+  it('refuses discovery without Desktop signing authority rather than accepting unsigned feed metadata', async () => {
     const root = await directory()
-    const installer = join(root, 'installer.exe')
-    await writeFile(installer, 'candidate')
-    const shell = updater(target(async () => ({ isUpdateAvailable: true, updateInfo: { version: '2.0.0' } }), async () => [installer]), root)
-    await expect(shell.check()).resolves.toMatchObject({ state: 'available' })
-    expect(await readFile(join(root, 'updates', 'downloads', '2.0.0', 'installer.exe'), 'utf8')).toBe('candidate')
-    expect(shell.install()).toMatchObject({ state: 'failed' })
+    const shell = updater(target(), root)
+    await expect(shell.check()).resolves.toMatchObject({ state: 'failed', detail: expect.stringContaining('No Desktop release signing authority') })
+    await expect(shell.install()).resolves.toMatchObject({ state: 'blocked' })
     await expect(readFile(join(root, 'updates', 'shell-attempts.json'))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
   it('opens a damaged Mac install but refuses update discovery without an installed trust anchor', async () => {
     const root = await directory()
-    let feedRequests = 0
-    const value = target(async () => { feedRequests += 1; return null }, async () => [])
+    const value = target()
     const shell = new ShellUpdater({ target: value, dataDirectory: root, currentVersion: '1.0.0',
       updateFeed: 'https://updates.example.test/desktop', packaged: true,
-      installedMacApp: join(root, 'Missing.app') })
+      installedMacApp: join(root, 'Missing.app'), installedExecutable: process.execPath })
     await expect(shell.start()).resolves.toMatchObject({ state: 'idle' })
     await expect(shell.check()).resolves.toMatchObject({ state: 'failed', detail: expect.stringContaining('trusted installer') })
-    expect(feedRequests).toBe(0)
-    expect(shell.install().state).toBe('failed')
-  })
-
-  it('refuses old, invalid and cross-channel offers before consuming their installers', async () => {
-    for (const version of ['0.9.9', '1.0.0', '2.0.0-rc.1', '2.0.0-beta.1', '../../escape']) {
-      const root = await directory()
-      const shell = updater(target(async () => ({ isUpdateAvailable: true, updateInfo: { version } }), async () => {
-        throw new Error('Rejected offers must not download')
-      }), root)
-      const status = await shell.check()
-      expect(status.state).toBe('failed')
-      expect(status.detail).toContain('channel or is not newer')
-    }
+    expect((await shell.install()).state).toBe('blocked')
   })
 })

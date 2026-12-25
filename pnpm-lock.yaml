@@ -28,6 +28,9 @@ importers:
       semver:
         specifier: ^7.8.5
         version: 7.8.5
+      yauzl:
+        specifier: 3.4.0
+        version: 3.4.0
     devDependencies:
       '@types/node':
         specifier: ^22.10.0
@@ -35,6 +38,9 @@ importers:
       '@types/semver':
         specifier: ^7.8.0
         version: 7.8.0
+      '@types/yauzl':
+        specifier: 2.10.3
+        version: 2.10.3
       electron:
         specifier: ^45.8.2
         version: 45.8.2(supports-color@7.2.0)
@@ -3498,7 +3504,6 @@ snapshots:
   '@types/yauzl@2.10.3':
     dependencies:
       '@types/node': 22.20.4
-    optional: true
 
   '@vitest/expect@3.2.7':
     dependencies:

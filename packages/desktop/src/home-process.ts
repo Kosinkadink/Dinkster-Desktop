@@ -37,7 +37,7 @@ export interface HomeStatus {
 
 export class HomeProcess {
   readonly url: string
-  private started: { child: ChildProcess; pid: number; instance: string } | undefined
+  private started: { child: ChildProcess; pid: number; instance: string; updateOwner: string } | undefined
   private readonly queue = new LifecycleQueue()
 
   constructor(private readonly options: {
@@ -52,10 +52,13 @@ export class HomeProcess {
     this.url = `http://127.0.0.1:${port}`
   }
 
-  private json(path: string, method: 'GET' | 'POST', agent?: Agent): Promise<{ ok: boolean; value: unknown; socket: Socket }> {
+  private json(path: string, method: 'GET' | 'POST', agent?: Agent, body?: unknown, updateOwner?: string): Promise<{ ok: boolean; value: unknown; socket: Socket }> {
     return new Promise((resolve, reject) => {
       const pending = request(new URL(path, this.url), {
-        method, agent: agent ?? false,
+        method, agent: agent ?? false, headers: {
+          ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+          ...(updateOwner === undefined ? {} : { 'X-Dinkster-Desktop-Owner': updateOwner }),
+        },
         signal: AbortSignal.timeout(method === 'GET' ? 2000 : 300_000),
       }, (response) => {
         const socket = response.socket
@@ -68,7 +71,7 @@ export class HomeProcess {
         })
       })
       pending.on('error', reject)
-      pending.end()
+      pending.end(body === undefined ? undefined : JSON.stringify(body))
     })
   }
 
@@ -126,10 +129,12 @@ export class HomeProcess {
     await mkdir(this.options.dataDirectory, { recursive: true })
     const log = await open(join(this.options.dataDirectory, 'home.log'), 'a')
     const instance = randomUUID()
+    const updateOwner = randomUUID()
     let failure: Error | undefined
     let child: ChildProcess | undefined
     try {
       const environment = { ...process.env }
+      environment['DINKSTER_DESKTOP_UPDATE_OWNER'] = updateOwner
       if (process.platform === 'win32') environment['DINKSTER_DESKTOP_WSL_CONTEXT'] = join(this.options.dataDirectory, 'wsl-context.json')
       const hostPath = Object.entries(environment).find(([name]) => name.toLowerCase() === 'path')?.[1]
       for (const name of Object.keys(environment)) if (name.toLowerCase() === 'path' || /^PYTHON/i.test(name)) delete environment[name]
@@ -147,7 +152,7 @@ export class HomeProcess {
         const status = await this.status()
         if (status) {
           if (status.instance === instance && status.supervisor.pid === child.pid) {
-            this.started = { child, pid: status.supervisor.pid, instance }
+            this.started = { child, pid: status.supervisor.pid, instance, updateOwner }
           } else child.kill()
           return status
         }
@@ -167,6 +172,91 @@ export class HomeProcess {
 
   stop(): Promise<void> {
     return this.queue.run(() => this.stopProcess())
+  }
+
+  /** Retain the verified owned connection throughout prepare, commit and exit. */
+  update(attempt: string, offerSha256: string, action: (commitAndStop: () => Promise<void>) => Promise<void>): Promise<void> {
+    return this.queue.run(async () => {
+      const owner = this.started
+      if (!owner) throw new Error('An adopted Home cannot participate in Desktop restart')
+      const agent = new Agent({ keepAlive: true, maxSockets: 1 })
+      let authority: { protocol: 1; attempt: string; token: string; epoch: number } | undefined
+      let committed = false
+      let heartbeat: ReturnType<typeof globalThis.setInterval> | undefined
+      let heartbeatPending: Promise<void> | undefined
+      let heartbeatFailure: unknown
+      const stopHeartbeat = async (): Promise<void> => {
+        if (heartbeat) clearInterval(heartbeat)
+        heartbeat = undefined
+        await heartbeatPending
+      }
+      try {
+        await this.readStatus(agent, undefined, owner)
+        agent.createConnection = (_options, callback) => {
+          callback?.(new Error('The owned Home update connection closed'), new Socket())
+          return undefined
+        }
+        const check = (response: { ok: boolean; value: unknown; socket: Socket }): Record<string, unknown> => {
+          requireOwnedConnection(owner.child, response.socket)
+          const row = response.value as Record<string, unknown> | null
+          if (!response.ok || this.started !== owner || !row || row['protocol'] !== 1 || row['attempt'] !== attempt
+            || row['homeInstance'] !== owner.instance || row['supervisorPid'] !== owner.pid
+            || !Number.isSafeInteger(row['epoch']) || !Array.isArray(row['blockers'])
+            || row['blockers'].some((value) => typeof value !== 'string')) throw new Error('Home update identity or protocol differs')
+          return row
+        }
+        const prepared = check(await this.json('/supervisor/desktop-update/prepare', 'POST', agent,
+          { protocol: 1, attempt, offerSha256, desktopPid: process.pid, homeInstance: owner.instance }, owner.updateOwner))
+        if (prepared['state'] !== 'prepared' || typeof prepared['token'] !== 'string' || !prepared['token']
+          || prepared['blockers'] instanceof Array && prepared['blockers'].length
+          || typeof prepared['expiresAt'] !== 'string' || Date.parse(prepared['expiresAt']) <= Date.now()
+          || !Number.isFinite(Date.parse(String(prepared['expiresAt'])))) throw new Error('Home is busy or cannot freeze all update writers')
+        authority = { protocol: 1, attempt, token: prepared['token'], epoch: Number(prepared['epoch']) }
+        // Keep the owned socket alive while the user decides or saves. Never
+        // reconnect to a port whose original owner may have disappeared.
+        heartbeat = globalThis.setInterval(() => {
+          if (heartbeatPending) return
+          heartbeatPending = this.json(`/supervisor/desktop-update/status?${new URLSearchParams({ attempt })}`, 'GET', agent, undefined, owner.updateOwner)
+            .then((response) => {
+              const row = check(response)
+              if (row['epoch'] !== authority!.epoch || row['state'] !== 'prepared') throw new Error('Home update preparation changed while documents were saving')
+            }).catch((error: unknown) => { heartbeatFailure = error }).finally(() => { heartbeatPending = undefined })
+        }, 1000)
+        await action(async () => {
+          await stopHeartbeat()
+          if (heartbeatFailure) throw new Error('The owned Home update session was lost before commit')
+          if (committed || Date.parse(String(prepared['expiresAt'])) <= Date.now()) throw new Error('Home update preparation expired or was consumed')
+          committed = true
+          let result: Record<string, unknown>
+          try { result = check(await this.json('/supervisor/desktop-update/commit', 'POST', agent, authority, owner.updateOwner)) }
+          catch { result = check(await this.json(`/supervisor/desktop-update/status?${new URLSearchParams({ attempt })}`, 'GET', agent, undefined, owner.updateOwner)) }
+          const stopDeadline = Date.now() + 300_000
+          while (result['epoch'] === authority!.epoch && result['state'] === 'committing' && Date.now() < stopDeadline) {
+            await setTimeout(250)
+            result = check(await this.json(`/supervisor/desktop-update/status?${new URLSearchParams({ attempt })}`, 'GET', agent, undefined, owner.updateOwner))
+          }
+          if (result['epoch'] !== authority!.epoch || result['state'] !== 'stopped'
+            || !Array.isArray(result['stopped']) || (result['blockers'] as unknown[]).length) throw new Error('Home did not prove every owned engine stopped; inspect recovery before retrying')
+          const response = await this.json('/supervisor/shutdown', 'POST', agent, undefined, owner.updateOwner)
+          if (!response.ok || (response.value as { status?: string } | null)?.status !== 'stopped') throw new Error('Home refused its final owned shutdown')
+          const deadline = Date.now() + 15_000
+          while (owner.child.exitCode === null && owner.child.signalCode === null && Date.now() < deadline) await setTimeout(25)
+          if (owner.child.exitCode === null && owner.child.signalCode === null) throw new Error('The owned Home child did not exit')
+          this.started = undefined
+        })
+      } finally {
+        try {
+          await stopHeartbeat()
+          if (authority && !committed) {
+            const response = await this.json('/supervisor/desktop-update/abort', 'POST', agent, authority, owner.updateOwner)
+            const value = response.value as Record<string, unknown> | null
+            if (!response.ok || value?.['state'] !== 'aborted' || value['attempt'] !== attempt
+              || value['epoch'] !== authority.epoch || value['homeInstance'] !== owner.instance
+              || value['supervisorPid'] !== owner.pid) throw new Error('Home update abort could not be confirmed')
+          }
+        } finally { agent.destroy() }
+      }
+    })
   }
 
   private async stopProcess(): Promise<void> {

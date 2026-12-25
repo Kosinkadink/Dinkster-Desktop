@@ -1,7 +1,7 @@
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, safeStorage, screen, session, shell, Tray } from 'electron'
+import { app, autoUpdater as macUpdater, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, safeStorage, screen, session, shell, Tray } from 'electron'
 import updater from 'electron-updater'
 import { applicationIcon, showAbout, trayIcon, windowBackground } from './branding.js'
 import { defaultDataDirectory, desktopStorageBytes, redactDiagnosticText } from './desktop-manager.js'
@@ -16,6 +16,9 @@ import { deepLinkFromArgv, parseDeepLink } from './deep-link.js'
 import { RotatingLog } from './rotating-log.js'
 import { desktopTitle, parseDesktopServices } from './services.js'
 import { ShellUpdater } from './shell-updater.js'
+import { UpdateRestartBarrier, type UpdateWindowParticipant } from './update-restart.js'
+import { prepareWindowsUpdate, prepareMacUpdate } from './native-update.js'
+import { activateAppImageSwap, prepareAppImageSwap } from './appimage-update.js'
 import { WslHost } from './wsl.js'
 import toolsRelease from './environment-tools-release.json' with { type: 'json' }
 import { denyRendererPermissions, secureWebPreferences } from './security.js'
@@ -57,6 +60,7 @@ if (app.isPackaged && process.platform === 'win32') {
 const chrome = readWindowChrome(join(appDirectory, 'site'))
 const windows = new Map<string, BrowserWindow>()
 const documents = new Map<string, { origin: string }>()
+let restartBarrier: UpdateRestartBarrier | undefined
 const frontendOrigins = new Set([new URL(home.url).origin])
 const redockingWindows = new Set<string>()
 const pendingDeepLinks = new Map<string, DesktopDeepLink[]>()
@@ -68,6 +72,7 @@ const shellLog = new RotatingLog(join(dataDirectory, 'logs', 'desktop.log'))
 const shellUpdater = new ShellUpdater({
   target: autoUpdater, dataDirectory, currentVersion: app.getVersion(),
   updateFeed: process.env['DINKSTER_UPDATE_FEED_URL'], packaged: app.isPackaged,
+  installedExecutable: app.getPath('exe'),
   ...(process.platform === 'darwin' && app.isPackaged ? { installedMacApp: resolve(dirname(app.getPath('exe')), '..', '..') } : {}),
   diagnostic: (message) => { void shellLog.append(message) },
   onStatus: () => { void sendInfo().catch(logFailure) },
@@ -318,11 +323,13 @@ async function createManagedWindow(id: string): Promise<BrowserWindow> {
   })
   installWindowChrome(managed, chrome, undefined, services)
   managed.on('page-title-updated', (event) => event.preventDefault())
+  restartBarrier?.invalidate('A Desktop window opened during restart')
   windows.set(id, managed)
   documents.set(id, { origin: new URL(home.url).origin })
   denyRendererPermissions(managed.webContents.session)
   managed.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   const bindDocument = (address: string): void => {
+    restartBarrier?.invalidate('A Desktop document changed during restart')
     const origin = new URL(address).origin
     if (!frontendOrigins.has(origin)) return
     documents.set(id, { origin })
@@ -336,8 +343,11 @@ async function createManagedWindow(id: string): Promise<BrowserWindow> {
     }
   }
   managed.webContents.on('did-start-navigation', (_event, _url, _inPlace, mainFrame) => {
+    if (mainFrame) restartBarrier?.invalidate('A Desktop window navigated during restart')
     if (mainFrame) documents.delete(id)
   })
+  managed.webContents.on('render-process-gone', () => restartBarrier?.invalidate('A Desktop renderer stopped during restart'))
+  managed.on('closed', () => restartBarrier?.invalidate('A Desktop window disappeared during restart'))
   managed.webContents.on('did-navigate', (_event, address) => bindDocument(address))
   managed.webContents.on('did-navigate-in-page', (_event, address, mainFrame) => { if (mainFrame) bindDocument(address) })
   managed.webContents.on('will-navigate', (event, address) => {
@@ -371,6 +381,11 @@ async function createManagedWindow(id: string): Promise<BrowserWindow> {
   managed.once('closed', () => wslHost.cancelOwner(id))
   managed.on('close', (event) => {
     if (quitting) return
+    if (restartBarrier) {
+      event.preventDefault()
+      restartBarrier.invalidate('A Desktop window was closed during restart')
+      return
+    }
     if (id === 'primary') {
       event.preventDefault()
       if (keepRunning) managed.hide()
@@ -589,14 +604,85 @@ ipcMain.handle('desktop:retire-connection-profile', async (event, profileId: unk
   applyCredentialHeaders()
 })
 ipcMain.handle('desktop:check-for-updates', async (event) => { trustedIpc(event); await shellUpdater.check() })
-ipcMain.handle('desktop:install-update', (event) => { trustedIpc(event); shellUpdater.install() })
+ipcMain.handle('desktop:install-update', (event) => serializeLifecycle(() => windowQueue.run(async () => {
+  trustedIpc(event)
+  await shellUpdater.install(async (update, recordHandoff) => {
+    const participants: UpdateWindowParticipant[] = [...windows].map(([id, window]) => {
+      if (window.isDestroyed()) throw new Error('A Desktop window closed before restart')
+      const document = documents.get(id)
+      const href = window.webContents.mainFrame.url
+      if (!document || window.isDestroyed() || !frontendOrigins.has(new URL(href).origin)) throw new Error('Every Desktop window must finish loading before restart')
+      return { id, document, href,
+        current: () => windows.get(id) === window && !window.isDestroyed()
+          && documents.get(id) === document && window.webContents.mainFrame.url === href,
+        send: (request: import('./types.js').DesktopUpdateRestartRequest) => window.webContents.send('desktop:update-restart', request) }
+    })
+    const barrier = new UpdateRestartBarrier(participants, senderWindowId(event), { digest: update.digest, version: update.offer.version })
+    restartBarrier = barrier
+    let homeStopped = false
+    try {
+      await home.update(barrier.attempt, update.digest, async (commitAndStop) => {
+        wslHost.assertUpdateIdle()
+        await barrier.prepare()
+        await persistWindowLayout()
+        barrier.assertCurrent()
+        wslHost.assertUpdateIdle()
+        let swap: string | undefined
+        if (process.platform === 'linux') {
+          const installed = process.env['APPIMAGE']
+          if (!installed) throw new Error('In-app Linux updates require an installed writable AppImage')
+          swap = await prepareAppImageSwap(update, installed)
+        } else if (process.platform === 'win32') {
+          if (!(autoUpdater instanceof updater.NsisUpdater)) throw new Error('Windows updates require the installed NSIS updater')
+          await prepareWindowsUpdate(update, autoUpdater)
+        } else if (process.platform !== 'darwin') throw new Error('This platform cannot install Desktop updates')
+        barrier.assertCurrent()
+        await recordHandoff()
+        barrier.assertCurrent()
+        await commitAndStop()
+        homeStopped = true
+        wslHost.assertUpdateIdle()
+        await wslHost.close()
+        barrier.assertCurrent()
+        // Squirrel may begin applying bytes after native readiness. It is only
+        // allowed to see the offer after the durable, committed stop barrier.
+        if (process.platform === 'darwin') await prepareMacUpdate(update, macUpdater)
+        if (swap) {
+          const executable = await activateAppImageSwap(swap)
+          app.relaunch({ execPath: executable })
+        }
+        quitting = true
+        await lifecycleLease?.release()
+        lifecycleLease = undefined
+        if (process.platform === 'darwin') macUpdater.quitAndInstall()
+        else if (process.platform === 'win32') autoUpdater.quitAndInstall(false, true)
+        else app.exit(0)
+      })
+    } catch (error) {
+      quitting = false
+      barrier.abort()
+      lifecycleLease ??= await acquireLifecycleLease(dataDirectory)
+      if (homeStopped) homeIdentity = await home.start()
+      throw error
+    } finally { restartBarrier = undefined }
+  })
+})))
+ipcMain.handle('desktop:update-restart-reply', (event, reply: unknown) => {
+  trustedIpc(event)
+  if (!restartBarrier) throw new Error('No Desktop restart is pending')
+  const id = senderWindowId(event)
+  restartBarrier.reply(id, documents.get(id), event.senderFrame!.url, reply)
+})
 ipcMain.handle('desktop:wsl-status', (event) => { trustedIpc(event); return wslHost.status() })
 ipcMain.handle('desktop:wsl-prepare', (event) => serializeLifecycle(async () => { trustedIpc(event); return wslHost.startPrepare(senderWindowId(event)) }))
 // Settle queued starts and the native picker before confirming that no job exists.
-ipcMain.handle('desktop:wsl-active-job', (event) => serializeLifecycle(async () => {
+ipcMain.handle('desktop:wsl-active-job', (event) => {
+  if (restartBarrier) { trustedIpc(event); return wslHost.activeJob(senderWindowId(event)) }
+  return serializeLifecycle(async () => {
   trustedIpc(event)
   return wslHost.activeJob(senderWindowId(event))
-}))
+  })
+})
 ipcMain.handle('desktop:wsl-job', (event, id: unknown) => {
   trustedIpc(event)
   if (typeof id !== 'string') throw new Error('Invalid WSL job id')
@@ -607,14 +693,14 @@ ipcMain.handle('desktop:wsl-cancel-job', (event, id: unknown) => {
   if (typeof id !== 'string') throw new Error('Invalid WSL job id')
   return wslHost.cancelJob(senderWindowId(event), id)
 })
-ipcMain.handle('desktop:wsl-project-root', async (event, id: unknown) => {
+ipcMain.handle('desktop:wsl-project-root', (event, id: unknown) => serializeLifecycle(async () => {
   trustedIpc(event)
   if (!validProjectId(id)) throw new Error('Invalid WSL project id')
   const status = await wslHost.status()
   if (!status.ready) throw new Error(status.detail)
   await wslHost.configureHome()
   return wslHost.projectRoot(id)
-})
+}))
 ipcMain.handle('desktop:wsl-copy-models', (event) => serializeLifecycle(async () => {
   trustedIpc(event)
   const result = await dialog.showOpenDialog(windows.get(senderWindowId(event))!, { title: 'Copy a Windows model folder to the private WSL disk', properties: ['openDirectory'] })
@@ -744,7 +830,6 @@ if (primaryInstance) app.whenReady().then(async () => {
   lifecycleDiagnostic('startup-ready')
   lifecycleLease = await acquireLifecycleLease(dataDirectory)
   await shellLog.append(JSON.stringify({ event: 'desktop-startup', version: app.getVersion(), pid: process.pid }))
-  await shellUpdater.start()
   nativeTheme.on('updated', () => { for (const managed of windows.values()) managed.setBackgroundColor(windowBackground()) })
   credentialStore = await CredentialStore.open(join(dataDirectory, 'credentials.json'), desktopCredentialCipher())
   applyCredentialHeaders()

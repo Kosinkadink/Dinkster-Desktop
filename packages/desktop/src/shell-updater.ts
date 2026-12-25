@@ -1,22 +1,26 @@
-import { copyFile, mkdir, readFile } from 'node:fs/promises'
-import { basename, join } from 'node:path'
-import { gt, valid } from 'semver'
-import { writeFileAtomic } from './atomic-file.js'
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { join } from 'node:path'
 import { configureUpdateFeed, type UpdateFeedTarget } from './update-feed.js'
 import { verifyMacApp } from './mac-update.js'
+import { DESKTOP_OFFER_KEYS, type DesktopOfferPolicy } from './desktop-offer.js'
+import { DesktopUpdateStore, type LocalDesktopUpdate } from './desktop-update-store.js'
+import { download } from './io.js'
+import { verifyPlatformUpdate } from './platform-update.js'
 
 export interface ShellUpdaterTarget extends UpdateFeedTarget {
   autoDownload: boolean
   autoInstallOnAppQuit: boolean
   disableWebInstaller: boolean
   disableDifferentialDownload: boolean
-  checkForUpdates(): Promise<{ readonly isUpdateAvailable: boolean; readonly updateInfo?: { readonly version: string } } | null>
-  downloadUpdate(): Promise<readonly string[]>
 }
 
 export interface ShellUpdateStatus {
-  readonly state: 'idle' | 'checking' | 'available' | 'ready' | 'current' | 'installing' | 'failed'
+  readonly state: 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'current' | 'installing' | 'blocked' | 'failed'
   readonly detail: string
+  readonly version?: string
+  readonly releaseNotes?: string
+  readonly downloadedBytes?: number
+  readonly totalBytes?: number
 }
 
 export interface ShellUpdaterOptions {
@@ -26,6 +30,8 @@ export interface ShellUpdaterOptions {
   readonly updateFeed: string | undefined
   readonly packaged: boolean
   readonly installedMacApp?: string
+  readonly installedExecutable: string
+  readonly offerPolicy?: DesktopOfferPolicy
   readonly diagnostic?: (message: string) => void
   readonly onStatus?: (status: ShellUpdateStatus) => void
 }
@@ -34,12 +40,23 @@ export class ShellUpdater {
   private statusValue: ShellUpdateStatus = { state: 'idle', detail: 'Updates have not been checked' }
   private startPromise: Promise<ShellUpdateStatus> | undefined
   private checkPromise: Promise<ShellUpdateStatus> | undefined
+  private installing = false
+  private readonly policy: DesktopOfferPolicy
+  private readonly store: DesktopUpdateStore
 
   constructor(private readonly options: ShellUpdaterOptions) {
     options.target.autoDownload = false
     options.target.autoInstallOnAppQuit = false
     options.target.disableWebInstaller = true
     options.target.disableDifferentialDownload = true
+    this.policy = options.offerPolicy ?? {
+      keys: DESKTOP_OFFER_KEYS, currentVersion: options.currentVersion,
+      platform: ({ win32: 'windows', darwin: 'macos', linux: 'linux' } as const)[process.platform as 'win32' | 'darwin' | 'linux'],
+      arch: process.arch as 'x64' | 'arm64',
+    }
+    this.store = new DesktopUpdateStore({ dataDirectory: options.dataDirectory, policy: this.policy,
+      verifyPlatform: (update) => verifyPlatformUpdate(update, { executable: options.installedExecutable, version: options.currentVersion,
+        ...(options.installedMacApp ? { macApp: options.installedMacApp } : {}) }) })
   }
 
   get status(): ShellUpdateStatus {
@@ -61,12 +78,22 @@ export class ShellUpdater {
       // Preserve it for repair; never use it to authorize another handoff.
       return this.setStatus('failed', 'A previous update needs review. Dinkster opened without installing it.')
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return this.status
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        // Reconciliation checks signatures and bytes without platform trust
+        // calls that may contact authorities. Handoff rechecks native trust.
+        const recovery = await this.store.reconcile()
+        if (recovery.state === 'recovery') return this.setStatus('failed', recovery.detail)
+        if (recovery.state === 'ready') return this.setStatus('ready', `Dinkster ${recovery.update.offer.version} is verified locally. Restart coordination is required before installation.`,
+          { version: recovery.update.offer.version, releaseNotes: recovery.update.offer.notes, downloadedBytes: recovery.update.offer.size, totalBytes: recovery.update.offer.size })
+        if (recovery.state === 'health-required') return this.setStatus('available', 'The updated Desktop still needs Home, editor and project health confirmation')
+        return this.status
+      }
       return this.setStatus('failed', 'Update recovery state could not be read. Dinkster opened without installing an update.')
     }
   }
 
   check(): Promise<ShellUpdateStatus> {
+    if (this.installing) return Promise.resolve(this.status)
     if (this.checkPromise) return this.checkPromise
     this.checkPromise = this.checkOnce().finally(() => { this.checkPromise = undefined })
     return this.checkPromise
@@ -75,6 +102,7 @@ export class ShellUpdater {
   private async checkOnce(): Promise<ShellUpdateStatus> {
     await this.start()
     if (!this.options.packaged) return this.status
+    const retained = this.status
     this.setStatus('checking', 'Checking for a Dinkster update')
     if (this.options.installedMacApp) {
       try { await verifyMacApp(this.options.installedMacApp, this.options.currentVersion) }
@@ -82,38 +110,59 @@ export class ShellUpdater {
         return this.setStatus('failed', 'Mac updates require a verified Developer ID app with a stapled notarization ticket. Use a trusted installer to repair this app.')
       }
     }
+    if (!Object.keys(this.policy.keys).length) return this.setStatus('failed', 'No Desktop release signing authority is provisioned for this build. Use a trusted installer.')
+    let discovery: string | undefined
     try {
-      await configureUpdateFeed(this.options.target, this.options.updateFeed, this.options.currentVersion, this.options.diagnostic)
-      const result = await this.options.target.checkForUpdates()
-      const version = result?.updateInfo?.version
-      if (!result?.isUpdateAvailable) return this.setStatus('current', 'Dinkster is up to date')
-      if (!version || !valid(version) || !gt(version, this.options.currentVersion)
-        || !/^\d+\.\d+\.\d+(?:-rc\.\d+)?$/.test(version)
-        || /-rc\.\d+$/.test(version) !== /-rc\.\d+$/.test(this.options.currentVersion)) {
-        return this.setStatus('failed', 'The update does not belong to this app channel or is not newer')
-      }
-      this.setStatus('available', `Downloading Dinkster ${version}`)
-      const installers = await this.options.target.downloadUpdate()
-      if (installers.length !== 1) throw new Error('Expected one complete installer')
-      const installer = installers[0]!
-      const directory = join(this.options.dataDirectory, 'updates', 'downloads', version)
-      await mkdir(directory, { recursive: true })
-      await copyFile(installer, join(directory, basename(installer)))
-      await writeFileAtomic(join(directory, 'download.json'), `${JSON.stringify({ version, installer: basename(installer) })}\n`)
-      // Feed checksums and an updater event are not independent release trust.
-      // Only a signed offer and offline platform validation may create a queue.
-      return this.setStatus('available', `Dinkster ${version} was downloaded. Release verification is required before installation.`)
+      const feed = await configureUpdateFeed(this.options.target, this.options.updateFeed, this.options.currentVersion, this.options.diagnostic)
+      await mkdir(join(this.options.dataDirectory, 'updates'), { recursive: true })
+      discovery = await mkdtemp(join(this.options.dataDirectory, 'updates', 'discovery-'))
+      const offerFile = join(discovery, 'offer.json')
+      const channel = this.policy.currentVersion.includes('-rc.') ? 'rc' : 'stable'
+      await download(`${feed}/desktop-${channel}-${this.policy.platform}-${this.policy.arch}.json`, offerFile, AbortSignal.timeout(60_000), 128 * 1024)
+      const envelope = await readFile(offerFile, 'utf8')
+      const offered = await this.store.discover(envelope)
+      if (offered.version === this.options.currentVersion) return this.setStatus('current', 'Dinkster is up to date')
+      const update = await this.store.stage(envelope, async (path, offer) => {
+        const detail = `Downloading Dinkster ${offer.version}`
+        let reportedAt = Date.now()
+        this.setStatus('downloading', detail, { version: offer.version, releaseNotes: offer.notes, downloadedBytes: 0, totalBytes: offer.size })
+        await download(`${feed}/${offer.archive}`, path, AbortSignal.timeout(10 * 60_000), offer.size,
+          (received) => {
+            if (received !== offer.size && Date.now() - reportedAt < 250) return
+            reportedAt = Date.now()
+            this.setStatus('downloading', detail, { version: offer.version, releaseNotes: offer.notes, downloadedBytes: received, totalBytes: offer.size })
+          })
+      })
+      return this.setStatus('ready', `Dinkster ${update.offer.version} is verified locally. Restart coordination is required before installation.`,
+        { version: update.offer.version, releaseNotes: update.offer.notes, downloadedBytes: update.offer.size, totalBytes: update.offer.size })
     } catch {
-      return this.setStatus('failed', 'Unable to check or download a Dinkster update. Retry when connected.')
-    }
+      if (retained.state === 'ready' && (await this.store.reconcile()).state === 'ready') {
+        const { state: _state, detail: _detail, ...metadata } = retained
+        return this.setStatus('ready', 'The verified local update is still ready. Unable to discover a newer release; retry later.', metadata)
+      }
+      return this.setStatus('failed', 'Unable to verify a signed Desktop offer or its complete update. Dinkster will keep running; retry or use a trusted installer.')
+    } finally { if (discovery) await rm(discovery, { recursive: true, force: true }) }
   }
 
-  install(): ShellUpdateStatus {
-    return this.setStatus('failed', 'No independently verified update is queued. Dinkster will keep running.')
+  async install(action?: (update: LocalDesktopUpdate, recordHandoff: () => Promise<void>) => Promise<void>): Promise<ShellUpdateStatus> {
+    if (this.installing) return this.status
+    this.installing = true
+    try {
+      await this.checkPromise
+      if (!this.options.packaged || !action) throw new Error('Desktop restart requires every window and owned process to agree. Dinkster will keep running.')
+      const recovery = await this.store.reconcile(true)
+      if (recovery.state !== 'ready') throw new Error('No complete verified Desktop update is ready; check for updates or repair the installation')
+      this.setStatus('installing', 'Preparing every Desktop window and owned process for restart',
+        { version: recovery.update.offer.version, releaseNotes: recovery.update.offer.notes })
+      await action(recovery.update, async () => { await this.store.beginHandoff(recovery.update.digest, true) })
+      return this.status
+    } catch (error) {
+      return this.setStatus('blocked', error instanceof Error ? error.message : 'Desktop restart was blocked; Dinkster will keep running')
+    } finally { this.installing = false }
   }
 
-  private setStatus(state: ShellUpdateStatus['state'], detail: string): ShellUpdateStatus {
-    this.statusValue = { state, detail }
+  private setStatus(state: ShellUpdateStatus['state'], detail: string, metadata: Omit<ShellUpdateStatus, 'state' | 'detail'> = {}): ShellUpdateStatus {
+    this.statusValue = { state, detail, ...metadata }
     this.options.onStatus?.(this.statusValue)
     return this.status
   }

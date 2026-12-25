@@ -1,9 +1,28 @@
 import type { WslJob, WslStatus } from './wsl.js'
+import type { ShellUpdateStatus } from './shell-updater.js'
 
 export interface DesktopInfo {
   readonly appVersion: string
   readonly storageBytes: number
-  readonly update: { readonly state: 'idle' | 'checking' | 'available' | 'ready' | 'current' | 'installing' | 'failed'; readonly detail: string }
+  readonly update: ShellUpdateStatus
+}
+
+export interface DesktopUpdateRestartRequest {
+  readonly protocol: 1
+  readonly attempt: string
+  readonly phase: 'prepare' | 'confirm' | 'save' | 'commit' | 'abort'
+  readonly offerSha256: string
+  readonly version: string
+  readonly deadline: string
+}
+
+export interface DesktopUpdateRestartReply {
+  readonly protocol: 1
+  readonly attempt: string
+  readonly phase: 'prepare' | 'confirm' | 'save' | 'commit'
+  readonly documentRevision: string
+  readonly result: 'ready' | 'dirty' | 'blocked' | 'saved' | 'save-all' | 'later'
+  readonly reason?: string
 }
 
 export type DesktopPanelPlacement = 'dock' | 'rail' | 'bottom'
@@ -130,6 +149,8 @@ export interface DesktopBridge {
   connectionCredentials(): Promise<DesktopConnectionCredentials>
   takeDeepLinks(): Promise<readonly DesktopDeepLink[]>
   onInfo(listener: (info: DesktopInfo) => void): () => void
+  onUpdateRestart(listener: (request: DesktopUpdateRestartRequest) => void): () => void
+  replyUpdateRestart(reply: DesktopUpdateRestartReply): Promise<void>
   onWindowLayout(listener: (layout: DesktopWindowLayout) => void): () => void
   onDeepLinkPending(listener: () => void): () => void
 }

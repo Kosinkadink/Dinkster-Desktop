@@ -7,6 +7,7 @@ import os
 import plistlib
 import re
 import secrets
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -23,9 +24,23 @@ def require(condition, reason):
 def run(*args, stdin=None):
     # Child diagnostics may include identity information. Never forward them.
     result = subprocess.run(args, input=stdin, capture_output=True, env=child_env)
-    if result.returncode and mode == 'adhoc':
-        sys.stderr.buffer.write(result.stderr)
-    require(not result.returncode, f'{args[0]} failed: {args[1]}')
+    if result.returncode and args[0] == 'codesign':
+        operation = 'sign' if '--sign' in args else 'verify' if '--verify' in args else 'inspect'
+        diagnostic = result.stderr.lower()
+        categories = {
+            b'unable to build chain': 'certificate chain unavailable',
+            b'cssmerr_tp_not_trusted': 'untrusted certificate',
+            b'user interaction is not allowed': 'keychain interaction denied',
+            b'errsecinteractionnotallowed': 'keychain interaction denied',
+            b'no identity found': 'identity unavailable',
+            b'timestamp': 'timestamp service',
+            b'errsecinternalcomponent': 'internal Security framework error',
+            b'resource fork': 'unsupported file metadata',
+            b'permission denied': 'permission denied',
+        }
+        reason = next((label for marker, label in categories.items() if marker in diagnostic), 'unclassified')
+        raise ValueError(f'codesign {operation} failed (exit {result.returncode}): {reason}')
+    require(not result.returncode, f'{args[0]} failed (exit {result.returncode})')
     return (result.stdout or result.stderr).decode()
 
 
@@ -59,8 +74,10 @@ def identity(work, team):
         # Interactive mode reads a single command from a pipe, never process argv.
         run('security', '-i', stdin=(command + '\n').encode())
 
+    original = shlex.split(run('security', 'list-keychains', '-d', 'user'))
     try:
         security(f'create-keychain -p {unlock} {keychain}')
+        run('security', 'list-keychains', '-d', 'user', '-s', keychain, *original)
         security(f'unlock-keychain -p {unlock} {keychain}')
         security(f'import {p12} -k {keychain} -P {password} -T /usr/bin/codesign')
         security(f'set-key-partition-list -S apple-tool:,apple: -s -k {unlock} {keychain}')
@@ -75,8 +92,11 @@ def identity(work, team):
             print('::warning::Renew Developer ID Application within 30 days')
         yield ['--keychain', keychain, '--sign', fingerprint, '--timestamp'], name
     finally:
-        if keychain.exists():
-            run('security', 'delete-keychain', keychain)
+        try:
+            run('security', 'list-keychains', '-d', 'user', '-s', *original)
+        finally:
+            if keychain.exists():
+                run('security', 'delete-keychain', keychain)
 
 
 def sign(path, flags, entitlements=None):

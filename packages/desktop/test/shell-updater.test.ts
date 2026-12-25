@@ -52,6 +52,19 @@ describe('shell updater', () => {
     await expect(readFile(join(root, 'updates', 'shell-attempts.json'))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
+  it('opens a damaged Mac install but refuses update discovery without an installed trust anchor', async () => {
+    const root = await directory()
+    let feedRequests = 0
+    const value = target(async () => { feedRequests += 1; return null }, async () => [])
+    const shell = new ShellUpdater({ target: value, dataDirectory: root, currentVersion: '1.0.0',
+      updateFeed: 'https://updates.example.test/desktop', packaged: true,
+      installedMacApp: join(root, 'Missing.app') })
+    await expect(shell.start()).resolves.toMatchObject({ state: 'idle' })
+    await expect(shell.check()).resolves.toMatchObject({ state: 'failed', detail: expect.stringContaining('trusted installer') })
+    expect(feedRequests).toBe(0)
+    expect(shell.install().state).toBe('failed')
+  })
+
   it('refuses old, invalid and cross-channel offers before consuming their installers', async () => {
     for (const version of ['0.9.9', '1.0.0', '2.0.0-rc.1', '2.0.0-beta.1', '../../escape']) {
       const root = await directory()

@@ -3,6 +3,7 @@ import { basename, join } from 'node:path'
 import { gt, valid } from 'semver'
 import { writeFileAtomic } from './atomic-file.js'
 import { configureUpdateFeed, type UpdateFeedTarget } from './update-feed.js'
+import { verifyMacApp } from './mac-update.js'
 
 export interface ShellUpdaterTarget extends UpdateFeedTarget {
   autoDownload: boolean
@@ -24,6 +25,7 @@ export interface ShellUpdaterOptions {
   readonly currentVersion: string
   readonly updateFeed: string | undefined
   readonly packaged: boolean
+  readonly installedMacApp?: string
   readonly diagnostic?: (message: string) => void
   readonly onStatus?: (status: ShellUpdateStatus) => void
 }
@@ -74,6 +76,12 @@ export class ShellUpdater {
     await this.start()
     if (!this.options.packaged) return this.status
     this.setStatus('checking', 'Checking for a Dinkster update')
+    if (this.options.installedMacApp) {
+      try { await verifyMacApp(this.options.installedMacApp, this.options.currentVersion) }
+      catch {
+        return this.setStatus('failed', 'Mac updates require a verified Developer ID app with a stapled notarization ticket. Use a trusted installer to repair this app.')
+      }
+    }
     try {
       await configureUpdateFeed(this.options.target, this.options.updateFeed, this.options.currentVersion, this.options.diagnostic)
       const result = await this.options.target.checkForUpdates()

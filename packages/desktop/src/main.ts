@@ -1,4 +1,4 @@
-import { isAbsolute, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, safeStorage, screen, session, shell, Tray } from 'electron'
@@ -68,6 +68,7 @@ const shellLog = new RotatingLog(join(dataDirectory, 'logs', 'desktop.log'))
 const shellUpdater = new ShellUpdater({
   target: autoUpdater, dataDirectory, currentVersion: app.getVersion(),
   updateFeed: process.env['DINKSTER_UPDATE_FEED_URL'], packaged: app.isPackaged,
+  ...(process.platform === 'darwin' && app.isPackaged ? { installedMacApp: resolve(dirname(app.getPath('exe')), '..', '..') } : {}),
   diagnostic: (message) => { void shellLog.append(message) },
   onStatus: () => { void sendInfo().catch(logFailure) },
 })

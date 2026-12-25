@@ -16,6 +16,12 @@ export interface DesktopUpdateRestartRequest {
   readonly deadline: string
 }
 
+export interface DesktopUpdateHealthReport {
+  readonly protocol: 1
+  readonly attempt: string
+  readonly projectId: string
+}
+
 export interface DesktopUpdateRestartReply {
   readonly protocol: 1
   readonly attempt: string
@@ -149,6 +155,7 @@ export interface DesktopBridge {
   connectionCredentials(): Promise<DesktopConnectionCredentials>
   takeDeepLinks(): Promise<readonly DesktopDeepLink[]>
   onInfo(listener: (info: DesktopInfo) => void): () => void
+  reportUpdateHealth(report: DesktopUpdateHealthReport): Promise<void>
   onUpdateRestart(listener: (request: DesktopUpdateRestartRequest) => void): () => void
   replyUpdateRestart(reply: DesktopUpdateRestartReply): Promise<void>
   onWindowLayout(listener: (layout: DesktopWindowLayout) => void): () => void

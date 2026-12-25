@@ -33,7 +33,8 @@ export interface LocalDesktopUpdate {
 
 export type DesktopRecovery =
   | { readonly state: 'empty' }
-  | { readonly state: 'ready' | 'health-required'; readonly update: LocalDesktopUpdate }
+  | { readonly state: 'ready'; readonly update: LocalDesktopUpdate }
+  | { readonly state: 'health-required'; readonly update: LocalDesktopUpdate; readonly attempt: string }
   | { readonly state: 'recovery'; readonly detail: string }
 
 /** One writer under Desktop's instance lock and lifecycle lease; no network. */
@@ -161,7 +162,7 @@ export class DesktopUpdateStore {
       try {
         const journal = await this.readJournal()
         if (journal.attempt?.version === this.options.policy.currentVersion) {
-          return { state: 'health-required', update: await this.verifyLocal(journal.attempt) }
+          return { state: 'health-required', update: await this.verifyLocal(journal.attempt), attempt: journal.attempt.id }
         }
         if (!journal.queued) return journal.attempt
           ? { state: 'recovery', detail: 'An interrupted Desktop handoff needs explicit Retry or Repair' } : { state: 'empty' }
@@ -169,7 +170,7 @@ export class DesktopUpdateStore {
         const update = await this.verifyLocal(journal.queued)
         if (this.options.policy.currentVersion === update.offer.version) {
           if (journal.attempt?.digest !== update.digest) return { state: 'recovery', detail: 'The running Desktop has no matching handoff record' }
-          return { state: 'health-required', update }
+          return { state: 'health-required', update, attempt: journal.attempt.id }
         }
         if (this.options.policy.currentVersion !== journal.queued.fromVersion || (journal.attempt && !explicitRetry)) return { state: 'recovery', detail: 'A previous Desktop handoff did not finish; use explicit Retry or Repair' }
         return { state: 'ready', update }
@@ -196,14 +197,15 @@ export class DesktopUpdateStore {
     })
   }
 
-  confirmHealthy(digest: string): Promise<void> {
+  confirmHealthy(digest: string, attempt: string, revalidate: () => Promise<void>): Promise<void> {
     return this.writer.run(async () => {
       const journal = await this.readJournal()
       const attempted = journal.attempt
-      if (!attempted || attempted.digest !== digest
+      if (!attempted || attempted.digest !== digest || attempted.id !== attempt
         || this.options.policy.currentVersion !== attempted.version) throw new Error('Desktop health does not match the attempted running release')
       await this.options.verifyPlatform(await this.verifyLocal(attempted))
       // The caller must prove Home, editor and a project open before confirming.
+      await revalidate()
       const { queued: _queued, attempt: _attempt, ...retained } = journal
       await this.writeJournal({ ...retained, healthy: attempted,
         ...(journal.queued && journal.queued.digest !== digest ? { queued: journal.queued } : {}) })

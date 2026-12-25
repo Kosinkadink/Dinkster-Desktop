@@ -10,7 +10,7 @@
   "repository": "https://github.com/Kosinkadink/Dinkster-Desktop.git",
   "main": "dist/entry.js",
   "scripts": {
-    "build": "node scripts/clean-output.mjs dist && tsc -p tsconfig.json && esbuild src/preload.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist/preload.cjs",
+    "build": "node scripts/clean-output.mjs dist && tsc -p tsconfig.json && esbuild src/preload.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist/preload.cjs && node scripts/write-build-identity.mjs",
     "build:all": "pnpm --dir ../.. prepare:frontend && pnpm build",
     "prepare:tools": "node --import tsx scripts/prepare-tools.mjs",
     "prepare:mxc": "node scripts/prepare-mxc.mjs",

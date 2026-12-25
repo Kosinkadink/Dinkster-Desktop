@@ -513,6 +513,7 @@ ipcMain.handle('desktop:report-update-health', (event, report: unknown) => {
   const id = senderWindowId(event)
   const document = documents.get(id)
   const href = event.senderFrame!.url
+  const owner = homeIdentity
   if (!value || value.protocol !== 1 || typeof value.attempt !== 'string'
     || !/^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(value.attempt)
     || !validProjectId(value.projectId)) throw new Error('Invalid Desktop health report')
@@ -525,8 +526,8 @@ ipcMain.handle('desktop:report-update-health', (event, report: unknown) => {
     const status = await home.ownedStatus(project)
     trustedIpc(event)
     if (documents.get(id) !== document || event.senderFrame!.url !== href || windowProject(id) !== project
-      || status.state !== 'ready' || !homeIdentity || status.instance !== homeIdentity.instance
-      || status.supervisor.pid !== homeIdentity.supervisor.pid || !status.homeId
+      || status.state !== 'ready' || !owner || homeIdentity !== owner || status.instance !== owner.instance
+      || status.supervisor.pid !== owner.supervisor.pid || !status.homeId
       || status.execution?.project?.id !== project || !Number.isSafeInteger(status.execution.project.revision)
       || status.execution.project.revision < 1) throw new Error('Desktop health requires the owned live Home project authority')
   }

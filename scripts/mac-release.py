@@ -105,9 +105,10 @@ def sign(path, flags, entitlements=None):
 
 
 def verify(path, team):
+    # Without the leading '=', codesign reads the requirement as a filename.
     requirement = ('anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists '
                    f'and certificate leaf[subject.OU] = "{team}"')
-    run('codesign', '--verify', '--strict', '--all-architectures', '-R', requirement, path)
+    run('codesign', '--verify', '--strict', '--all-architectures', '-R', '=' + requirement, path)
     details = run('codesign', '-dvvv', path)
     require(re.search(r'flags=.*\bruntime\b', details) and 'Timestamp=' in details, 'Missing hardened runtime or timestamp')
     return details

@@ -47,6 +47,7 @@ export class HomeProcess {
     readonly tools: EnvironmentToolsInput
     readonly desktopVersion: string
     readonly python?: string
+    readonly selectLauncher?: () => Promise<{ label: string; python: string } | undefined>
   }) {
     const port = options.port ?? 3638
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid Dinkster process port')
@@ -91,6 +92,27 @@ export class HomeProcess {
     } finally { agent.destroy() }
   }
 
+  /** A project can be opened while execution and native file authority are absent. */
+  async ownedProjectHealth(project: string): Promise<HomeStatus> {
+    const owner = this.started
+    if (!owner || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(project)) throw new Error('Invalid owned Home project')
+    const agent = new Agent({ keepAlive: true, maxSockets: 1 })
+    try {
+      const status = await this.readStatus(agent, undefined, owner)
+      if (!status?.homeId || !['ready', 'stopped'].includes(status.state)) throw new Error('Home is not available for project verification')
+      agent.createConnection = (_options, callback) => {
+        callback?.(new Error('The Home project verification connection closed'), new Socket())
+        return undefined
+      }
+      const response = await this.json(`/api/projects/${project}`, 'GET', agent)
+      requireOwnedConnection(owner.child, response.socket)
+      const record = (response.value as { project?: { id?: unknown; revision?: unknown; deleted?: unknown } } | null)?.project
+      if (this.started !== owner || !response.ok || record?.id !== project || record.deleted !== false
+        || !Number.isSafeInteger(record.revision) || Number(record.revision) < 1) throw new Error('Home could not confirm the opened project')
+      return status
+    } finally { agent.destroy() }
+  }
+
   private async readStatus(agent?: Agent, project?: string, owner?: NonNullable<HomeProcess['started']>): Promise<HomeStatus | undefined> {
     let response: { ok: boolean; value: unknown; socket: Socket }
     try {
@@ -120,7 +142,8 @@ export class HomeProcess {
   private async startProcess(): Promise<HomeStatus> {
     const running = await this.status()
     if (running) return running
-    const python = this.options.python ?? (await acquireEnvironmentTools({ ...this.options.tools,
+    const launcher = await this.options.selectLauncher?.()
+    const python = launcher?.python ?? this.options.python ?? (await acquireEnvironmentTools({ ...this.options.tools,
       cacheRoot: this.options.tools.cacheRoot ?? join(this.options.dataDirectory, 'home-tools'),
     })).python
     if (!isAbsolute(python)) throw new Error('The Dinkster tools interpreter must be absolute')
@@ -142,7 +165,7 @@ export class HomeProcess {
       for (const name of Object.keys(environment)) if (name.toLowerCase() === 'path' || /^PYTHON/i.test(name)) delete environment[name]
       const toolsPath = [dirname(python), ...(process.platform === 'win32' ? [join(dirname(python), 'Scripts')] : [])].join(delimiter)
       environment['PATH'] = hostPath ? `${toolsPath}${delimiter}${hostPath}` : toolsPath
-      child = spawn(toNamespacedPath(python), ['-I', '-m', 'dinkster_supervisor.home',
+      child = spawn(toNamespacedPath(python), ['-I', '-B', '-m', 'dinkster_supervisor.home',
         '--port', new URL(this.url).port, '--frontend-root', this.options.frontend, '--instance', instance], {
         env: environment, cwd: dirname(python), detached: true, windowsHide: true,
         stdio: ['ignore', log.fd, log.fd],

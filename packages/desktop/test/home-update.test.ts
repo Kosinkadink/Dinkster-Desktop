@@ -29,7 +29,9 @@ const server = createServer(async (request, response) => {
   if (request.url === '/fixture/requests') return reply(requests)
   requests.push({ method: request.method, path: request.url, port: request.socket.remotePort })
   const status = { protocol: 1, role: 'home', instance, supervisor: { pid: process.pid }, state: 'ready' }
+  if (request.url.startsWith('/api/projects/')) return reply({ project: { id: 'film', revision: 2, deleted: false } })
   if (request.url === '/supervisor/status') {
+    if (process.env.DINKSTER_FIXTURE_COMMIT === 'no-engine') return reply({ ...status, homeId: 'local', state: 'stopped', execution: null })
     if (commits && !wrongOwnerReported && process.env.DINKSTER_FIXTURE_COMMIT === 'dropped-replacement') {
       wrongOwnerReported = true
       status.supervisor.pid++
@@ -106,6 +108,13 @@ async function home(): Promise<HomeProcess> {
 }
 
 describe('owned Home Desktop restart session', () => {
+  it('confirms a stopped project without inventing an execution binding or trusting a different project', async () => {
+    vi.stubEnv('DINKSTER_FIXTURE_COMMIT', 'no-engine')
+    const owner = await home()
+    expect(await owner.ownedProjectHealth('film')).toMatchObject({ state: 'stopped', execution: null })
+    await expect(owner.ownedProjectHealth('other')).rejects.toThrow(/opened project/)
+  })
+
   it('rejects public identity alone, authorizes on the owned socket and proves actual child exit', async () => {
     vi.stubEnv('DINKSTER_DESKTOP_UPDATE_OWNER', 'inherited-value-must-not-authorize')
     vi.stubEnv('DINKSTER_DESKTOP_VERSION', '99.0.0')

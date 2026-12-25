@@ -8,6 +8,7 @@ import { defaultDataDirectory, desktopStorageBytes, redactDiagnosticText } from 
 import { acquireLifecycleLease, type LifecycleLease } from './lifecycle-lease.js'
 import { LifecycleQueue } from './lifecycle-queue.js'
 import { HomeProcess, type HomeStatus } from './home-process.js'
+import { LauncherSelection } from './launcher-tools.js'
 import { isTrustedDesktopIpc } from './ipc-security.js'
 import { assetLocations, chooseDirectory, importNativeFile, nativeFileCapabilities, requireLocalFiles, resolveDroppedPath, revealFile, revealModelLocation } from './local-files.js'
 import { saveFile } from './save-file.js'
@@ -51,7 +52,9 @@ const tools = app.isPackaged ? {
   sha256: toolsRelease.manifest.sha256,
   release: `https://releases.dinkster.org/tools/${toolsRelease.label}`,
 }
-const home = new HomeProcess({ frontend: appDirectory, dataDirectory, tools, desktopVersion: app.getVersion() })
+const launcher = new LauncherSelection(dataDirectory, app.getVersion(), toolsRelease.label)
+const home = new HomeProcess({ frontend: appDirectory, dataDirectory, tools, desktopVersion: app.getVersion(),
+  ...(app.isPackaged ? { selectLauncher: () => launcher.startup(logFailure) } : {}) })
 let homeIdentity: HomeStatus | undefined
 const wslHost = new WslHost(dataDirectory, tools)
 if (app.isPackaged && process.platform === 'win32') {
@@ -263,7 +266,10 @@ function logFailure(error: unknown): void {
 }
 
 async function desktopInfo(): Promise<DesktopInfo> {
-  return { appVersion: app.getVersion(), storageBytes: await desktopStorageBytes(dataDirectory), update: shellUpdater.status }
+  const storageBytes = await desktopStorageBytes(dataDirectory)
+  return { appVersion: app.getVersion(), storageBytes, update: launcher.attempt
+    ? { state: 'health-required', detail: 'Open a project to confirm Home health', healthAttempt: launcher.attempt }
+    : shellUpdater.status }
 }
 
 async function sendInfo(): Promise<void> {
@@ -523,17 +529,20 @@ ipcMain.handle('desktop:report-update-health', (event, report: unknown) => {
     const projects = new URL(href).searchParams.getAll('dinksterProject')
     if (documents.get(id) !== document || event.senderFrame!.url !== href
       || projects.length !== 1 || projects[0] !== project || windowProject(id) !== project) throw new Error('Desktop health requires the current opened project document')
-    const status = await home.ownedStatus(project)
+    const status = await home.ownedProjectHealth(project)
     trustedIpc(event)
     if (documents.get(id) !== document || event.senderFrame!.url !== href || windowProject(id) !== project
-      || status.state !== 'ready' || !owner || homeIdentity !== owner || status.instance !== owner.instance
-      || status.supervisor.pid !== owner.supervisor.pid || !status.homeId
-      || status.execution?.project?.id !== project || !Number.isSafeInteger(status.execution.project.revision)
-      || status.execution.project.revision < 1) throw new Error('Desktop health requires the owned live Home project authority')
+      || !owner || homeIdentity !== owner || status.instance !== owner.instance
+      || status.supervisor.pid !== owner.supervisor.pid || status.homeId !== owner.homeId) throw new Error('Desktop health requires the owned live Home project authority')
   }
   const attempt = value.attempt
   return serializeLifecycle(async () => {
     await revalidate()
+    if (launcher.attempt === attempt) {
+      await launcher.confirm(attempt)
+      await sendInfo()
+      return
+    }
     await shellUpdater.reportHealth(attempt, revalidate)
   })
 })
@@ -642,6 +651,7 @@ ipcMain.handle('desktop:retire-connection-profile', async (event, profileId: unk
 ipcMain.handle('desktop:check-for-updates', async (event) => { trustedIpc(event); await shellUpdater.check() })
 ipcMain.handle('desktop:install-update', (event) => serializeLifecycle(() => windowQueue.run(async () => {
   trustedIpc(event)
+  if (launcher.attempt) throw new Error('Confirm Home health before updating Desktop')
   await shellUpdater.install(async (update, recordHandoff) => {
     const participants: UpdateWindowParticipant[] = [...windows].map(([id, window]) => {
       if (window.isDestroyed()) throw new Error('A Desktop window closed before restart')
@@ -870,6 +880,7 @@ if (primaryInstance) app.whenReady().then(async () => {
   credentialStore = await CredentialStore.open(join(dataDirectory, 'credentials.json'), desktopCredentialCipher())
   applyCredentialHeaders()
   lifecycleDiagnostic('windows-loading')
+  await shellUpdater.start()
   await createWindows()
   lifecycleDiagnostic('windows-loaded')
   void shellUpdater.check().catch(logFailure)

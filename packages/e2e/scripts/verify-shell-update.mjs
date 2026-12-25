@@ -448,6 +448,15 @@ try {
     })
   completed = true
 } catch (error) {
+  if (page && !page.isClosed()) {
+    await page
+      .screenshot({ path: join(root, 'failure.png') })
+      .catch(() => undefined)
+    await page
+      .content()
+      .then((html) => writeFile(join(root, 'failure.html'), html))
+      .catch(() => undefined)
+  }
   await writeFile(
     join(root, 'failure.json'),
     JSON.stringify(

@@ -5,6 +5,14 @@ Build with the pinned Node and pnpm versions, then run
 directory. The source must be committed and its build identity must match HEAD.
 Prepare the bundled frontend and tools with the normal packaging commands first.
 
+For cross-repository integration, `DINKSTER_UPDATE_SOURCE_ROOT` can name a clean
+Desktop checkout with a matching compiled build identity, and
+`DINKSTER_UPDATE_FRONTEND_WHEEL` can name a local wheel made by Frontend's
+`scripts/build_release.py`. These inputs replace only disposable fixture assets.
+The fixture manifest records the Desktop commit and Frontend manifest and wheel
+SHA256; production pins remain unchanged. Bundled tools still come from the
+selected Desktop checkout's immutable pin.
+
 The builder copies compiled output into that directory. Only the copies receive
 a disposable public offer root, loopback feed default and loopback renderer
 debugging port. Private Ed25519 keys stay in memory. Production source, compiled
@@ -35,6 +43,10 @@ ES module exporting two async functions:
   and let the production Frontend report health through its native bridge.
 - `restart({ page, root, version })`: click the integrated update/restart UI and
   answer any save-all confirmation. Do not close the process yourself.
+
+`update-project-ui.mjs` drives the integrated Frontend's project and restart
+controls. It requires a compatible Frontend wheel and Home tools; it does not
+substitute implementations for missing packaged contracts.
 
 The driver must not invent restart replies or health reports, edit journals,
 replace IPC handlers, or mock Home. It receives only a renderer page, including

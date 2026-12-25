@@ -2,15 +2,10 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash, generateKeyPairSync } from 'node:crypto'
 import { copyFile, cp, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { createServer } from 'node:net'
 import { join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import {
-  canonicalDesktopJson,
-  desktopKeyId,
-  signDesktopOffer,
-  verifyDesktopOffer,
-} from '../../desktop/dist/desktop-offer.js'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 // Build-only fixture authority. No private key is written or accepted at runtime.
 assert(
@@ -20,8 +15,16 @@ assert(
 assert(['linux', 'win32'].includes(process.platform))
 assert.equal(process.arch, 'x64')
 const root = resolve(process.env.DINKSTER_UPDATE_FIXTURE_ROOT)
-const repository = fileURLToPath(new URL('../../../', import.meta.url))
+const repository = process.env.DINKSTER_UPDATE_SOURCE_ROOT
+  ? resolve(process.env.DINKSTER_UPDATE_SOURCE_ROOT)
+  : fileURLToPath(new URL('../../../', import.meta.url))
 const desktop = join(repository, 'packages/desktop')
+const {
+  canonicalDesktopJson,
+  desktopKeyId,
+  signDesktopOffer,
+  verifyDesktopOffer,
+} = await import(pathToFileURL(join(desktop, 'dist/desktop-offer.js')).href)
 const commit = execFileSync('git', ['rev-parse', 'HEAD'], {
   cwd: repository,
   encoding: 'utf8',
@@ -30,6 +33,14 @@ const identity = JSON.parse(
   await readFile(join(desktop, 'dist/build-identity.json'), 'utf8'),
 )
 assert.equal(identity.commit, commit, 'Build a clean committed source first')
+assert.equal(
+  execFileSync('git', ['status', '--porcelain', '--untracked-files=no'], {
+    cwd: repository,
+    encoding: 'utf8',
+  }).trim(),
+  '',
+  'Fixture source must have no tracked edits',
+)
 const key = generateKeyPairSync('ed25519')
 const publicHex = key.publicKey
   .export({ type: 'spki', format: 'der' })
@@ -40,7 +51,7 @@ const keys = { [keyId]: publicHex }
 const metadata = JSON.parse(
   await readFile(join(desktop, 'package.json'), 'utf8'),
 )
-const frontend = JSON.parse(
+let frontend = JSON.parse(
   await readFile(join(repository, 'scripts/frontend-release.json'), 'utf8'),
 )
 const tools = JSON.parse(
@@ -69,6 +80,28 @@ await Promise.all(
   sockets.map((socket) => new Promise((done) => socket.close(done))),
 )
 await mkdir(root)
+let frontendResources
+if (process.env.DINKSTER_UPDATE_FRONTEND_WHEEL) {
+  const wheel = resolve(process.env.DINKSTER_UPDATE_FRONTEND_WHEEL)
+  const require = createRequire(join(desktop, 'package.json'))
+  const extract = require('extract-zip')
+  const unpacked = join(root, 'frontend-wheel')
+  await extract(wheel, { dir: unpacked })
+  const manifest = JSON.parse(
+    await readFile(join(unpacked, 'dinkster_frontend/manifest.json'), 'utf8'),
+  )
+  assert.equal(manifest.format, 'dinkster.frontend/1')
+  assert.equal(manifest.repository, 'Kosinkadink/Dinkster-Frontend')
+  assert(/^[a-f0-9]{40}$/.test(manifest.commit))
+  frontend = {
+    ...manifest,
+    sha256: createHash('sha256')
+      .update(await readFile(wheel))
+      .digest('hex'),
+  }
+  frontendResources = join(unpacked, 'dinkster_frontend/static')
+  await readFile(join(frontendResources, 'index.html'))
+}
 const dist = join(root, 'fixture-dist')
 await cp(join(desktop, 'dist'), dist, { recursive: true })
 const offerModule = join(dist, 'desktop-offer.js')
@@ -124,6 +157,11 @@ for (const version of versions) {
     JSON.stringify({
       ...metadata.build,
       files: [{ from: dist, to: 'dist', filter: ['**/*'] }, 'package.json'],
+      extraResources: metadata.build.extraResources.map((entry) =>
+        frontendResources && entry.to === 'app'
+          ? { ...entry, from: frontendResources }
+          : entry,
+      ),
       extraMetadata: { version },
       directories: { output },
       linux: {
@@ -265,6 +303,7 @@ await writeFile(
     format: 'dinkster.desktop-fixture/1',
     platform: process.platform,
     commit,
+    frontend,
     versions,
     archives,
     debugPort,

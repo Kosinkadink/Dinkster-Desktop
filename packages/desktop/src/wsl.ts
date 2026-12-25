@@ -71,6 +71,7 @@ function decode(output: Buffer): string {
 export class WslHost {
   readonly distribution: string
   private readonly commands = new Map<string, Promise<string>>()
+  private configuringHome: Promise<void> | undefined
   private readonly jobs = new Map<string, { owner: string; value: WslJob }>()
   private readonly pendingCleanup = new Set<() => Promise<void>>()
   private active: { controller: AbortController; done: Promise<void> } | undefined
@@ -289,7 +290,13 @@ printf '%s\\n' '[automount]' 'enabled=false' '[interop]' 'enabled=false' 'append
     return wslWindowsPath(this.distribution, `${home}/projects/${id}`)
   }
 
-  async configureHome(): Promise<void> {
+  configureHome(): Promise<void> {
+    // Concurrent Windows renames can fail with EPERM even with distinct pending files.
+    this.configuringHome ??= this.writeHomeContext().finally(() => { this.configuringHome = undefined })
+    return this.configuringHome
+  }
+
+  private async writeHomeContext(): Promise<void> {
     const python = await this.tools(this.bundledTools)
     const path = join(this.directory, 'wsl-context.json')
     const pending = `${path}-${randomUUID()}.pending`

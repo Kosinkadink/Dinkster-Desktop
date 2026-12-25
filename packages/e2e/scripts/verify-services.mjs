@@ -221,16 +221,13 @@ async function quit() {
 }
 
 async function mark(page, selection, kind) {
-  const title =
-    selection === 'qa' ? 'Dinkster Desktop [QA]' : 'Dinkster Desktop'
+  const title = selection === 'qa' ? 'Dinkster [QA]' : 'Dinkster'
   await expect
     .poll(async () =>
       (await app.browserWindow(page)).evaluate((window) => window.getTitle()),
     )
     .toBe(
-      kind === 'about' && selection === 'production'
-        ? 'About Dinkster Desktop'
-        : title,
+      kind === 'about' && selection === 'production' ? 'About Dinkster' : title,
     )
   await expect
     .poll(() =>
@@ -243,7 +240,7 @@ async function mark(page, selection, kind) {
               '[data-desktop-chrome] .dinkster-window-identity-wide',
             ),
           ].some((identity) => identity.textContent.includes('[QA]')) ||
-          document.body.textContent.includes('Dinkster Desktop [QA]')
+          document.body.textContent.includes('Dinkster [QA]')
         )
       }),
     )
@@ -309,7 +306,7 @@ async function secondInstance(selection) {
   const refusal = await app.evaluate(() => globalThis.servicesRefusals[0])
   assert.match(
     refusal.message,
-    new RegExp(`running Desktop uses ${selection} services`),
+    new RegExp(`Dinkster is already running with ${selection} services`),
   )
   assert.equal(
     await app.evaluate(() => process.env.DINKSTER_SERVICES),
@@ -406,16 +403,15 @@ try {
     await expect(workflow).toHaveURL(/dinksterWorkflow=services-check/)
     await mark(workflow, selection, 'workflow')
     const aboutOpened = app.waitForEvent('window')
-    await app.evaluate(async ({ app }, selection) => {
-      const require = process
-        .getBuiltinModule('node:module')
-        .createRequire(`${app.getAppPath()}/package.json`)
-      await require(`${app.getAppPath()}/dist/branding.js`).showAbout(selection)
-    }, selection)
+    await app.evaluate(({ Menu }) => {
+      Menu.getApplicationMenu()
+        .items[0].submenu.items.find((item) => item.label === 'About Dinkster')
+        .click()
+    })
     const aboutPage = await aboutOpened
     await expect(
       aboutPage.getByRole('heading', {
-        name: `Dinkster Desktop${selection === 'qa' ? ' [QA]' : ''}`,
+        name: `Dinkster${selection === 'qa' ? ' [QA]' : ''}`,
         exact: true,
       }),
     ).toBeVisible()
@@ -438,7 +434,7 @@ try {
       await mark(
         page,
         selection,
-        title === 'About Dinkster Desktop' ? 'about' : `window-${index}`,
+        title === 'About Dinkster' ? 'about' : `window-${index}`,
       )
     }
     await secondInstance(selection)
@@ -1128,7 +1124,7 @@ try {
       assert.equal(observed.exitCode, 0)
       assert.equal(
         observed.title,
-        selection === 'qa' ? 'Dinkster Desktop [QA]' : 'Dinkster Desktop',
+        selection === 'qa' ? 'Dinkster [QA]' : 'Dinkster',
       )
       receipt.primaryShortcuts.push({ selection, ...observed })
       await configuration(env.DINKSTER_DESKTOP_DATA)

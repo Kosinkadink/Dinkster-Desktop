@@ -24,11 +24,14 @@ for (let page = 1; ; page += 1) {
   releases.push(...batch)
   if (batch.length < 100) break
 }
+function archiveName(version) {
+  return linux ? `Dinkster-${version}-linux-x86_64.AppImage` : `Dinkster-${version}-Setup.exe`
+}
 function eligible(release) {
   const candidate = release.tag_name?.slice('desktop-v'.length)
   return !release.draft && release.tag_name?.startsWith('desktop-v') && valid(candidate)
     && (candidate.includes('-rc.') ? 'rc' : 'latest') === channel
-    && [metadataName, manifestName].every((name) => release.assets.some((asset) => asset.name === name))
+    && [metadataName, manifestName, archiveName(candidate)].every((name) => release.assets.some((asset) => asset.name === name))
 }
 const current = releases.find((release) => release.tag_name === tag)
 assert(current && eligible(current), 'The newly published platform update feed must exist')
@@ -40,7 +43,7 @@ async function download(release, folder) {
   const directory = join(root, folder)
   await mkdir(directory)
   const releaseVersion = release.tag_name.slice('desktop-v'.length)
-  const archive = linux ? `Dinkster-Desktop-${releaseVersion}-linux-x86_64.AppImage` : `Dinkster-Desktop-${releaseVersion}-Setup.exe`
+  const archive = archiveName(releaseVersion)
   for (const name of [metadataName, archive, ...(!linux ? [`${archive}.blockmap`] : []), manifestName]) {
     assert.equal(basename(name), name)
     const asset = release.assets.find((item) => item.name === name)

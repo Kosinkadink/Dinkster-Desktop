@@ -164,12 +164,13 @@ def pack(app, target):
 def unpack(archive, work):
     work.mkdir(parents=True)
     run('ditto', '-x', '-k', archive, work)
-    app = work / 'Dinkster Desktop.app'
+    app = work / 'Dinkster.app'
     require(list(work.iterdir()) == [app] and not app.is_symlink(), 'Unexpected ZIP contents')
     info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
+    require(info['CFBundleDisplayName'] == info['CFBundleExecutable'] == 'Dinkster', 'Wrong application name')
     require(info['CFBundleIdentifier'] == 'com.dinkster.desktop' and info['LSMinimumSystemVersion'] == '14.0.0'
             and info['CFBundleShortVersionString'] == version, 'Wrong application identity')
-    require(run('lipo', '-archs', app / 'Contents/MacOS/Dinkster Desktop').strip() == 'arm64', 'Wrong architecture')
+    require(run('lipo', '-archs', app / 'Contents/MacOS/Dinkster').strip() == 'arm64', 'Wrong architecture')
     return app
 
 
@@ -209,7 +210,7 @@ if __name__ == '__main__':
     mode = sys.argv[1]
     child_env = {key: os.environ[key] for key in ('HOME', 'PATH', 'TMPDIR', 'USER', 'DEVELOPER_DIR') if key in os.environ}
     version = json.loads(Path('packages/desktop/package.json').read_text())['version']
-    name = f'Dinkster-Desktop-{version}-macos-arm64.zip'
+    name = f'Dinkster-{version}-macos-arm64.zip'
     output = Path('macos-release')
     archive = output / name
     team = os.environ.get('MAC_TEAM', '')

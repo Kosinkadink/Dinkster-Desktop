@@ -104,24 +104,24 @@ export class ShellUpdater {
     try {
       await configureUpdateFeed(this.options.target, this.options.updateFeed, this.options.currentVersion, this.options.diagnostic)
     } catch {
-      return this.setStatus('failed', 'Unable to configure the Dinkster Desktop update feed')
+      return this.setStatus('failed', 'Unable to configure the Dinkster update feed')
     }
 
     return this.downloadStartupUpdate(pending)
   }
 
   private async downloadStartupUpdate(previous: AttemptMarker['pending']): Promise<ShellUpdateStatus> {
-    this.setStatus('checking', 'Checking for a Dinkster Desktop update')
+    this.setStatus('checking', 'Checking for a Dinkster update')
     let result: { readonly isUpdateAvailable: boolean; readonly updateInfo?: { readonly version: string } } | null
     try {
       result = await this.options.target.checkForUpdates()
     } catch {
-      return this.setStatus('failed', 'Unable to check for a Dinkster Desktop update')
+      return this.setStatus('failed', 'Unable to check for a Dinkster update')
     }
     const version = result?.updateInfo?.version
-    if (!result?.isUpdateAvailable || !version || version === this.options.currentVersion) return this.setStatus('current', 'Dinkster Desktop is up to date')
+    if (!result?.isUpdateAvailable || !version || version === this.options.currentVersion) return this.setStatus('current', 'Dinkster is up to date')
     if (previous?.version === version && previous.attempts >= MAX_INSTALL_ATTEMPTS) {
-      return this.setStatus('failed', `Dinkster Desktop ${version} failed to install three times`)
+      return this.setStatus('failed', `Dinkster ${version} failed to install three times`)
     }
     try {
       const installers = await this.options.target.downloadUpdate()
@@ -129,14 +129,14 @@ export class ShellUpdater {
       if (previous?.version === version) {
         const next = { version, attempts: previous.attempts + 1 }
         await this.writeMarker({ version: MARKER_VERSION, pending: next })
-        this.setStatus('installing', `Installing Dinkster Desktop ${version} on this startup`)
+        this.setStatus('installing', `Installing Dinkster ${version} on this startup`)
         this.options.target.quitAndInstall(false, true)
         return this.status
       }
       await this.writeMarker({ version: MARKER_VERSION, pending: { version, attempts: 0 } })
-      return this.setStatus('ready', `Dinkster Desktop ${version} is ready to install on the next startup`)
+      return this.setStatus('ready', `Dinkster ${version} is ready to install on the next startup`)
     } catch {
-      return this.setStatus('failed', 'Unable to download a Dinkster Desktop update')
+      return this.setStatus('failed', 'Unable to download a Dinkster update')
     }
   }
 

@@ -10,8 +10,8 @@ it('selects services only from startup arguments and preserves production defaul
     for (const argv of [['--services=custom'], ['--services'], ['--services=qa', '--services=production']]) {
       expect(() => parseDesktopServices(argv)).toThrow('production or qa')
     }
-    expect(desktopTitle('qa', true)).toBe('Dinkster Desktop [QA]')
-    expect(desktopTitle('production')).toBe('Dinkster Desktop')
-    expect(desktopTitle('production', true)).toBe('Dinkster Desktop - Development - unpublished sources')
+    expect(desktopTitle('qa', true)).toBe('Dinkster [QA]')
+    expect(desktopTitle('production')).toBe('Dinkster')
+    expect(desktopTitle('production', true)).toBe('Dinkster - Development - unpublished sources')
   } finally { vi.unstubAllEnvs() }
 })

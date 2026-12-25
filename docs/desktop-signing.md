@@ -1,6 +1,6 @@
 # Desktop signing
 
-How Dinkster Desktop releases get a verified publisher on Windows (Azure
+How Dinkster releases get a verified publisher on Windows (Azure
 Artifact Signing) and macOS (Apple Developer ID with notarization). Both
 platforms sign as the individual account holder; converting to the company is a
 later, optional step covered at the end. Never put identity documents,
@@ -188,7 +188,7 @@ after a local build:
 ```powershell
 $files = @(
   Get-ChildItem packages/desktop/release -Filter '*-Setup.exe'
-  Get-Item 'packages/desktop/release/win-unpacked/Dinkster Desktop.exe'
+  Get-Item 'packages/desktop/release/win-unpacked/Dinkster.exe'
 )
 foreach ($file in $files) {
   $signature = Get-AuthenticodeSignature -LiteralPath $file.FullName

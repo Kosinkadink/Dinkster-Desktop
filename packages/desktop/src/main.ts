@@ -101,7 +101,7 @@ function trustedIpc(event: Electron.IpcMainInvokeEvent): void {
 async function currentHome(): Promise<HomeStatus> {
   const status = await home.status()
   if (!status || !homeIdentity || status.supervisor.pid !== homeIdentity.supervisor.pid || status.instance !== homeIdentity.instance) {
-    throw new Error('The Dinkster process changed; reopen Desktop')
+    throw new Error('The Dinkster process changed; reopen Dinkster')
   }
   return status
 }
@@ -280,7 +280,7 @@ async function shutdown(): Promise<void> {
     quitting = false
     logFailure(error)
     await dialog.showMessageBox({ type: 'error', title: 'Dinkster could not quit',
-      message: 'Dinkster could not stop every process it started.', detail: 'Desktop is still running. Inspect its support report before trying Quit again.' })
+      message: 'Dinkster could not stop every process it started.', detail: 'Dinkster is still running. Inspect its support report before trying Quit again.' })
   }
 }
 
@@ -420,7 +420,7 @@ async function createWindows(): Promise<void> {
   if (homeIdentity.frontend !== appDirectory) {
     void dialog.showMessageBox({ type: 'info', title: 'Using the running Dinkster frontend',
       message: 'Dinkster is already running with a different frontend.',
-      detail: 'Desktop is showing the running process\'s frontend, not replacing it with its bundled frontend.' })
+      detail: 'Dinkster is showing the running process\'s frontend, not replacing it with its bundled frontend.' })
   }
 }
 
@@ -730,7 +730,7 @@ lifecycleDiagnostic('instance-lock', { primaryInstance, services })
 if (!primaryInstance) app.quit()
 app.on('second-instance', (_event, argv, _directory, additionalData) => {
   const incoming = (additionalData as { services?: unknown } | undefined)?.services
-  if (incoming !== services) { dialog.showErrorBox('Hosted services do not match', `The running Desktop uses ${services} services. Close it before launching with different services.`); return }
+  if (incoming !== services) { dialog.showErrorBox('Hosted services do not match', `Dinkster is already running with ${services} services. Close it before launching with different services.`); return }
   const link = deepLinkFromArgv(argv)
   if (link) { void routeDeepLink(link); return }
   const primary = windows.get('primary')
@@ -758,7 +758,7 @@ if (primaryInstance) app.whenReady().then(async () => {
       if (primary) { void primary.loadURL(home.url).catch(logFailure); primary.show(); primary.focus() }
     } },
     { label: 'Keep running when the window closes', type: 'checkbox', checked: keepRunning, click: (item) => { keepRunning = item.checked } },
-    { label: 'About Dinkster Desktop', click: () => { void showAbout(services) } },
+    { label: 'About Dinkster', click: () => { void showAbout(services) } },
     { type: 'separator' },
     { label: 'Quit', click: () => { void serializeLifecycle(shutdown) } },
   ]

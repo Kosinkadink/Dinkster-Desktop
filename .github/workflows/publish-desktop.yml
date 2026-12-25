@@ -140,7 +140,7 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or !$expected) { throw 'Could not read the expected publisher' }
           $files = @(
             Get-ChildItem packages/desktop/release -Filter '*-Setup.exe'
-            Get-Item 'packages/desktop/release/win-unpacked/Dinkster Desktop.exe'
+            Get-Item 'packages/desktop/release/win-unpacked/Dinkster.exe'
             Get-Item 'packages/desktop/release/win-unpacked/resources/sandbox/wxc-exec.exe'
           )
           if ($files.Count -ne 3) { throw 'Expected the installer, application executable, and MXC executor' }
@@ -160,7 +160,7 @@ jobs:
           $destination = Join-Path $env:RUNNER_TEMP dinkster-installed
           $process = Start-Process -FilePath $installer.FullName -ArgumentList @('/S', '/currentuser', '/NODESKTOPSHORTCUT', "/D=$destination") -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "Installer exited $($process.ExitCode)" }
-          "DINKSTER_DESKTOP_EXECUTABLE=$(Join-Path $destination 'Dinkster Desktop.exe')" >> $env:GITHUB_ENV
+          "DINKSTER_DESKTOP_EXECUTABLE=$(Join-Path $destination 'Dinkster.exe')" >> $env:GITHUB_ENV
           "DINKSTER_DESKTOP_VERIFY_ROOT=$(Join-Path $env:RUNNER_TEMP dinkster-first-run)" >> $env:GITHUB_ENV
           node packages/desktop/scripts/verify-installed-tools.mjs (Join-Path $destination resources)
           if ($LASTEXITCODE -ne 0) { throw 'Installed tools verification failed' }

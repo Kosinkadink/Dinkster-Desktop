@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import pkg from '../packages/desktop/package.json' with { type: 'json' }
 import frontend from './frontend-release.json' with { type: 'json' }
 
-const archive = `Dinkster-Desktop-${pkg.version}-macos-arm64.zip`
+const archive = `Dinkster-${pkg.version}-macos-arm64.zip`
 const metadata = 'desktop-macos-release.json'
 const inventory = 'native-inventory.json'
 

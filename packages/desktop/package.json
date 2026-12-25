@@ -1,11 +1,11 @@
 {
   "name": "@dinkster/desktop",
-  "productName": "Dinkster Desktop",
+  "productName": "Dinkster",
   "desktopName": "dinkster-desktop.desktop",
   "version": "0.2.10",
   "private": true,
   "type": "module",
-  "description": "Dinkster Desktop Electron shell and local engine lifecycle",
+  "description": "Dinkster Electron shell and local engine lifecycle",
   "author": "Dinkster contributors",
   "repository": "https://github.com/Kosinkadink/Dinkster-Desktop.git",
   "main": "dist/entry.js",
@@ -101,7 +101,7 @@
       "signExts": [
         "!wxc-exec.exe"
       ],
-      "artifactName": "Dinkster-Desktop-${version}-Setup.${ext}"
+      "artifactName": "Dinkster-${version}-Setup.${ext}"
     },
     "nsis": {
       "installerIcon": "resources/branding/platform/dinkster.ico",
@@ -129,7 +129,7 @@
           ]
         }
       ],
-      "artifactName": "Dinkster-Desktop-${version}-macos-${arch}.${ext}",
+      "artifactName": "Dinkster-${version}-macos-${arch}.${ext}",
       "minimumSystemVersion": "14.0.0",
       "forceCodeSigning": false,
       "identity": null,
@@ -144,13 +144,13 @@
           ]
         }
       ],
-      "artifactName": "Dinkster-Desktop-${version}-linux-${arch}.${ext}",
+      "artifactName": "Dinkster-${version}-linux-${arch}.${ext}",
       "icon": "resources/branding/raster/color/512.png",
       "executableName": "dinkster-desktop",
       "category": "Graphics",
       "desktop": {
         "entry": {
-          "StartupWMClass": "Dinkster Desktop"
+          "StartupWMClass": "Dinkster"
         }
       }
     }

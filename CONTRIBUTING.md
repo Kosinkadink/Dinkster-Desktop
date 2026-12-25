@@ -1,4 +1,4 @@
-# Contributing to Dinkster Desktop
+# Contributing to Dinkster
 
 ## Local checks
 

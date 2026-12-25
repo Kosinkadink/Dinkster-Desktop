@@ -180,6 +180,7 @@ let successor
 const lock = join(env.DINKSTER_DESKTOP_DATA, 'engine', 'lifecycle.lock')
 const homes = []
 async function sharedHome() {
+  assert.equal(await app.evaluate(({ app }) => app.getName()), 'Dinkster')
   const page = await app.firstWindow({ timeout: 120_000 })
   await expect(page).toHaveURL(
     new RegExp(`^${homeUrl.replaceAll('.', '\\.')}[/?]`),
@@ -361,15 +362,7 @@ try {
   }))
   assert(before.packaged)
   assert.notEqual(before.version, expected)
-  let page = await app.firstWindow({ timeout: 120_000 })
-  // A published predecessor can still have the removed Desktop manager.
-  // The updated successor must use shared Home, never this old bridge.
-  const historicalManager = await page.evaluate(
-    () => typeof window.dinksterProjects !== 'undefined',
-  )
-  if (historicalManager)
-    await page.getByRole('heading', { name: 'Projects', exact: true }).waitFor()
-  else page = await sharedHome()
+  const page = await sharedHome()
   const channel = before.version.includes('-rc.') ? 'rc' : 'latest'
   const manifest = `${channel}${process.platform === 'linux' ? '-linux' : ''}.yml`
   if (!publicFeed)
@@ -469,7 +462,6 @@ try {
           startupRequests,
           requests,
           homes,
-          historicalManager,
         },
         null,
         2,
@@ -621,7 +613,6 @@ try {
           sha256,
           requests,
           homes,
-          historicalManager,
           desktopLog: await readFile(
             join(env.DINKSTER_DESKTOP_DATA, 'logs', 'desktop.log'),
             'utf8',

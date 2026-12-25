@@ -7,6 +7,7 @@ import os
 import plistlib
 import re
 import secrets
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -22,20 +23,10 @@ def require(condition, reason):
 
 def run(*args, stdin=None):
     # Child diagnostics may include identity information. Never forward them.
-    try:
-        result = subprocess.run(args, input=stdin, capture_output=True, env=child_env,
-                                timeout=25 if args[0] == 'codesign' else None)
-    except subprocess.TimeoutExpired:
-        raise ValueError('codesign timeout') from None
-    if result.returncode:
-        operation = args[0]
-        if operation == 'codesign':
-            operation += ' sign' if '--sign' in args else ' verify'
-        elif operation == 'security' and stdin:
-            operation += ' ' + stdin.split()[0].decode()
-        elif operation in ('security', 'xcrun'):
-            operation += ' ' + args[1]
-        diagnostic = (result.stderr + result.stdout).lower()
+    result = subprocess.run(args, input=stdin, capture_output=True, env=child_env)
+    if result.returncode and args[0] == 'codesign':
+        operation = 'sign' if '--sign' in args else 'verify' if '--verify' in args else 'inspect'
+        diagnostic = result.stderr.lower()
         categories = {
             b'unable to build chain': 'certificate chain unavailable',
             b'cssmerr_tp_not_trusted': 'untrusted certificate',
@@ -48,7 +39,8 @@ def run(*args, stdin=None):
             b'permission denied': 'permission denied',
         }
         reason = next((label for marker, label in categories.items() if marker in diagnostic), 'unclassified')
-        raise ValueError(f'{operation} failed (exit {result.returncode}): {reason}')
+        raise ValueError(f'codesign {operation} failed (exit {result.returncode}): {reason}')
+    require(not result.returncode, f'{args[0]} failed (exit {result.returncode})')
     return (result.stdout or result.stderr).decode()
 
 
@@ -69,32 +61,26 @@ def native_files(root):
 
 
 @contextmanager
-def signing_keychain(work, p12, password):
+def identity(work, team):
+    p12 = work / 'identity.p12'
     keychain = work / 'signing.keychain-db'
+    password = os.environ.pop('P12_PASSWORD')
     require(re.fullmatch('[A-Za-z0-9]{24,128}', password), 'Invalid export password format')
     require(re.fullmatch(r'[\w./-]+', str(work)), 'Unexpected temporary directory')
+    p12.write_bytes(base64.b64decode(os.environ.pop('P12_BASE64'), validate=True))
     unlock = secrets.token_hex(32)
 
     def security(command):
         # Interactive mode reads a single command from a pipe, never process argv.
         run('security', '-i', stdin=(command + '\n').encode())
 
+    original = shlex.split(run('security', 'list-keychains', '-d', 'user'))
     try:
         security(f'create-keychain -p {unlock} {keychain}')
+        run('security', 'list-keychains', '-d', 'user', '-s', keychain, *original)
         security(f'unlock-keychain -p {unlock} {keychain}')
         security(f'import {p12} -k {keychain} -P {password} -T /usr/bin/codesign')
         security(f'set-key-partition-list -S apple-tool:,apple: -s -k {unlock} {keychain}')
-        yield keychain
-    finally:
-        if keychain.exists():
-            run('security', 'delete-keychain', keychain)
-
-
-@contextmanager
-def identity(work, team):
-    p12 = work / 'identity.p12'
-    p12.write_bytes(base64.b64decode(os.environ.pop('P12_BASE64'), validate=True))
-    with signing_keychain(work, p12, os.environ.pop('P12_PASSWORD')) as keychain:
         matches = re.findall(r'([A-F0-9]{40}) "(Developer ID Application: .+? \(' + team + r'\))"',
                              run('security', 'find-identity', '-v', '-p', 'codesigning', keychain))
         require(len(matches) == 1, 'Expected one valid Developer ID Application identity for this team')
@@ -105,43 +91,12 @@ def identity(work, team):
         if check.returncode:
             print('::warning::Renew Developer ID Application within 30 days')
         yield ['--keychain', keychain, '--sign', fingerprint, '--timestamp'], name
-
-
-def probe(work, app):
-    password = secrets.token_hex(24)
-    key, cert, p12 = work / 'probe.key', work / 'probe.pem', work / 'probe.p12'
-    run('openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
-        '-subj', '/CN=Disposable probe', '-addext', 'extendedKeyUsage=critical,codeSigning',
-        '-addext', 'basicConstraints=critical,CA:FALSE', '-addext', 'keyUsage=critical,digitalSignature',
-        '-keyout', key, '-out', cert)
-    run('openssl', 'pkcs12', '-export', '-inkey', key, '-in', cert, '-out', p12,
-        '-keypbe', 'PBE-SHA1-3DES', '-certpbe', 'PBE-SHA1-3DES', '-macalg', 'sha1',
-        '-passout', 'stdin', stdin=(password + '\n').encode())
-    with signing_keychain(work, p12, password) as keychain:
-        import shlex
-        original = shlex.split(run('security', 'list-keychains', '-d', 'user'))
+    finally:
         try:
-            matches = re.findall('[A-F0-9]{40}', run('security', 'find-identity', '-p', 'codesigning', keychain).split('Valid identities only')[0])
-            require(len(matches) == 1, 'Disposable identity not valid')
-            target = work / 'probe'
-            with zipfile.ZipFile(app / 'Contents/Resources/tools/dinkster-tools-macos-arm64.zip') as archive:
-                binary = archive.read('python/bin/python3')
-            print('temporary keychain listed:', str(keychain) in original)
-            for variant in ('original', 'search-list', 'default-search'):
-                if variant == 'search-list':
-                    run('security', 'list-keychains', '-d', 'user', '-s', keychain, *original)
-                scope = [] if variant == 'default-search' else ['--keychain', keychain]
-                for stamp in ('--timestamp=none', '--timestamp'):
-                    target.write_bytes(binary)
-                    target.chmod(0o755)
-                    try:
-                        sign(target, [*scope, '--sign', matches[0], stamp])
-                        run('codesign', '--verify', '--strict', target)
-                        print(variant, stamp, 'signed and verified')
-                    except ValueError as exc:
-                        print(variant, stamp, exc)
-        finally:
             run('security', 'list-keychains', '-d', 'user', '-s', *original)
+        finally:
+            if keychain.exists():
+                run('security', 'delete-keychain', keychain)
 
 
 def sign(path, flags, entitlements=None):
@@ -288,8 +243,6 @@ if __name__ == '__main__':
         else:
             app = unpack(Path('unsigned') / name, work / 'input')
             if mode == 'adhoc':
-                if os.getenv('RUNNER_ENVIRONMENT') == 'github-hosted':
-                    probe(work, app)
                 tools(app, work, team, ['--sign', '-'])
                 sign_app(app, work, ['--sign', '-'])
                 run('node', 'packages/desktop/scripts/check-mac-tools.mjs', app / 'Contents/Resources', work)

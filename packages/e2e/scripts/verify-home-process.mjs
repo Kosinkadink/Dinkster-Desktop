@@ -103,10 +103,7 @@ try {
     python: join(root, 'must-not-run'),
   })
   assert.equal((await adopter.start()).supervisor.pid, started.supervisor.pid)
-  await assert.rejects(
-    adopter.ownedStatus('default'),
-    /started by this Desktop/,
-  )
+  await assert.rejects(adopter.ownedStatus('default'), /started by this app/)
   await adopter.stop()
   assert.equal((await owner.status()).supervisor.pid, started.supervisor.pid)
   results.push(

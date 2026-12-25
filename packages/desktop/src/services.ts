@@ -8,7 +8,7 @@ export function parseDesktopServices(argv: readonly string[]): DesktopServices {
     if (argument !== '--services' && !argument.startsWith('--services=')) continue
     const value = argument === '--services' ? argv[++index] : argument.slice('--services='.length)
     if (found || (value !== 'production' && value !== 'qa')) {
-      throw new Error('Desktop --services accepts production or qa, once per launch.')
+      throw new Error('Dinkster --services accepts production or qa, once per launch.')
     }
     selected = value
     found = true
@@ -17,6 +17,6 @@ export function parseDesktopServices(argv: readonly string[]): DesktopServices {
 }
 
 export function desktopTitle(services: DesktopServices, development = false): string {
-  if (services === 'qa') return 'Dinkster Desktop [QA]'
-  return development ? 'Dinkster Desktop - Development - unpublished sources' : 'Dinkster Desktop'
+  if (services === 'qa') return 'Dinkster [QA]'
+  return development ? 'Dinkster - Development - unpublished sources' : 'Dinkster'
 }

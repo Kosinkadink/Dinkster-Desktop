@@ -36,9 +36,9 @@ async function releaseCandidateFeed(diagnostic?: (message: string) => void): Pro
       throw error
     }
     diagnostic?.(JSON.stringify({ event: 'desktop-update-feed', url, status: response.status }))
-    if (!response.ok) throw new Error('Unable to resolve the Desktop RC feed')
+    if (!response.ok) throw new Error('Unable to resolve the Dinkster RC feed')
     const entries: unknown = await response.json()
-    if (!Array.isArray(entries)) throw new Error('Invalid Desktop release listing')
+    if (!Array.isArray(entries)) throw new Error('Invalid Dinkster release listing')
     candidates.push(...entries.filter((entry): entry is { tag_name: string } => {
       if (!entry || typeof entry !== 'object') return false
       const release = entry as Record<string, unknown>
@@ -50,7 +50,7 @@ async function releaseCandidateFeed(diagnostic?: (message: string) => void): Pro
   }
   candidates.sort((left, right) => rcompare(left.tag_name.slice('desktop-v'.length), right.tag_name.slice('desktop-v'.length)))
   const latest = candidates[0]
-  if (!latest) throw new Error('No Desktop RC release is published')
+  if (!latest) throw new Error('No Dinkster RC release is published')
   return `${releases}/download/${latest.tag_name}`
 }
 

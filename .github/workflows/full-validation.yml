@@ -261,7 +261,10 @@ jobs:
           if (Test-Path $destination) { throw 'Installation directory must be fresh' }
           $process = Start-Process -FilePath $installer.FullName -ArgumentList @('/S', '/currentuser', '/NODESKTOPSHORTCUT', "/D=$destination") -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "Installer exited $($process.ExitCode)" }
-          "DINKSTER_DESKTOP_EXECUTABLE=$(Join-Path $destination 'Dinkster Desktop.exe')" >> $env:GITHUB_ENV
+          $executable = Join-Path $destination 'Dinkster.exe'
+          $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Dinkster.lnk'
+          if ((New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath -ne $executable) { throw 'Wrong Start menu shortcut' }
+          "DINKSTER_DESKTOP_EXECUTABLE=$executable" >> $env:GITHUB_ENV
           "DINKSTER_DESKTOP_VERIFY_ROOT=$(Join-Path $env:RUNNER_TEMP dinkster-first-run)" >> $env:GITHUB_ENV
       - name: Verify installed tools
         run: |
@@ -288,7 +291,7 @@ jobs:
         if: always() && steps.install.outcome == 'success'
         run: |
           $destination = Join-Path $env:RUNNER_TEMP dinkster-installed
-          $uninstaller = Join-Path $destination 'Uninstall Dinkster Desktop.exe'
+          $uninstaller = Join-Path $destination 'Uninstall Dinkster.exe'
           if (Test-Path $uninstaller) {
             $process = Start-Process -FilePath $uninstaller -ArgumentList @('/S', '/currentuser') -Wait -PassThru
             if ($process.ExitCode -ne 0) { throw "Uninstaller exited $($process.ExitCode)" }

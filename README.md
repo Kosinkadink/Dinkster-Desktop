@@ -1,4 +1,4 @@
-# Dinkster Desktop
+# Dinkster
 
 Electron host for the shared Dinkster process and its pages. Desktop verifies
 the native tools, starts or adopts Home, and retains native window, file,
@@ -75,7 +75,7 @@ changes also run this job on pull requests without signing credentials.
 That artifact is for validation only. [Mac signing](docs/desktop-signing.md#macos)
 creates a separate private, notarized ZIP. Only the exact approved ZIP can
 accompany the Windows and Linux installers on a new release. Check its SHA256,
-unzip in Finder, drag Dinkster Desktop into Applications and open normally.
+unzip in Finder, drag Dinkster into Applications and open normally.
 Do not remove quarantine or override a Gatekeeper rejection. Engine and base
 payloads are acquired during setup, not included in the app.
 Local project commands use the native environment tools, not host Python or uv.

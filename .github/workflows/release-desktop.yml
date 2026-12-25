@@ -56,13 +56,13 @@ jobs:
         working-directory: packages/desktop/release
         run: |
           test "$(uname -m)" = arm64
-          archives=(Dinkster-Desktop-*-macos-arm64.zip)
+          archives=(Dinkster-*-macos-arm64.zip)
           test "${#archives[@]}" = 1
           ditto -x -k "${archives[0]}" "$RUNNER_TEMP/dinkster-macos-installed"
-          executable="$RUNNER_TEMP/dinkster-macos-installed/Dinkster Desktop.app/Contents/MacOS/Dinkster Desktop"
+          executable="$RUNNER_TEMP/dinkster-macos-installed/Dinkster.app/Contents/MacOS/Dinkster"
           test -x "$executable"
           test "$(lipo -archs "$executable")" = arm64
-          node ../scripts/verify-installed-tools.mjs "$RUNNER_TEMP/dinkster-macos-installed/Dinkster Desktop.app/Contents/Resources" > installed-tools.json
+          node ../scripts/verify-installed-tools.mjs "$RUNNER_TEMP/dinkster-macos-installed/Dinkster.app/Contents/Resources" > installed-tools.json
           shasum -a 256 "${archives[0]}" > installer-SHA256SUMS
       - name: Exercise inside-out signing and native imports without credentials
         run: |
@@ -163,6 +163,8 @@ jobs:
         run: |
           chmod +x ./*.AppImage
           ./*.AppImage --appimage-extract > /dev/null
+          grep -Fx 'Name=Dinkster' squashfs-root/dinkster-desktop.desktop
+          grep -Fx 'StartupWMClass=Dinkster' squashfs-root/dinkster-desktop.desktop
           node ../scripts/verify-installed-tools.mjs squashfs-root/resources > installed-tools.json
           sha256sum ./*.AppImage > installer-SHA256SUMS
       - name: Verify Linux update metadata and record artifact identity

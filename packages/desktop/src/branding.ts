@@ -40,7 +40,7 @@ export async function showAbout(services: DesktopServices = 'production'): Promi
   const panel = new BrowserWindow({
     width: 520,
     height: 320,
-    title: services === 'qa' ? desktopTitle(services) : 'About Dinkster Desktop',
+    title: services === 'qa' ? desktopTitle(services) : 'About Dinkster',
     icon: applicationIcon(),
     backgroundColor: windowBackground(),
     resizable: false,

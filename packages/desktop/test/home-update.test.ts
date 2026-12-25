@@ -53,9 +53,11 @@ const server = createServer(async (request, response) => {
       return reply({}, 503)
     }
     prepared.state = process.env.DINKSTER_FIXTURE_COMMIT === 'failed' ? 'failed' : 'stopped'
+    if (process.env.DINKSTER_FIXTURE_COMMIT === 'malformed-stopped') prepared.stopped = [{ root: '/project', engine: 'cpu', instance: 'engine-instance', pid: 0 }]
   }
   else return reply({}, 404)
-  reply({ ...common, state: prepared.state })
+  reply({ ...common, state: prepared.state, stopped: prepared.stopped,
+    protocol: request.url.endsWith('/abort') && process.env.DINKSTER_FIXTURE_ABORT === 'unknown-protocol' ? 2 : 1 })
 })
 server.listen(Number(argument('--port')), '127.0.0.1')
 ` }))
@@ -114,10 +116,17 @@ describe('owned Home Desktop restart session', () => {
     expect(await owner.status()).toBeUndefined()
   })
 
-  it('refuses partial engine-stop results and leaves the live Home available for recovery', async () => {
-    vi.stubEnv('DINKSTER_FIXTURE_COMMIT', 'failed')
+  it.each(['failed', 'malformed-stopped'])('refuses unsafe engine-stop results (%s) and leaves the live Home available for recovery', async (result) => {
+    vi.stubEnv('DINKSTER_FIXTURE_COMMIT', result)
     const owner = await home()
     await expect(owner.update(randomUUID(), 'a'.repeat(64), async (commit) => { await commit() })).rejects.toThrow('did not prove')
+    expect(await owner.status()).toMatchObject({ state: 'ready' })
+  })
+
+  it('refuses an abort acknowledgement with an unknown protocol', async () => {
+    vi.stubEnv('DINKSTER_FIXTURE_ABORT', 'unknown-protocol')
+    const owner = await home()
+    await expect(owner.update(randomUUID(), 'a'.repeat(64), async () => { throw new Error('Later') })).rejects.toThrow('protocol differs')
     expect(await owner.status()).toMatchObject({ state: 'ready' })
   })
 

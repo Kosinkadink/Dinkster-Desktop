@@ -190,23 +190,30 @@ export class HomeProcess {
         heartbeat = undefined
         await heartbeatPending
       }
+      const check = (response: { ok: boolean; value: unknown; socket: Socket }, preparing = false): Record<string, unknown> => {
+        requireOwnedConnection(owner.child, response.socket)
+        const row = response.value as Record<string, unknown> | null
+        if (!response.ok || this.started !== owner || !row || row['protocol'] !== 1 || row['attempt'] !== attempt
+          || row['homeInstance'] !== owner.instance || row['supervisorPid'] !== owner.pid
+          || !Number.isSafeInteger(row['epoch']) || !Array.isArray(row['blockers'])
+          || row['blockers'].some((value) => typeof value !== 'string')) throw new Error('Home update identity or protocol differs')
+        if (!preparing && (row['token'] !== undefined
+          || !['prepared', 'committing', 'stopped', 'aborted', 'failed'].includes(String(row['state']))
+          || !Array.isArray(row['stopped']) || row['stopped'].some((value: unknown) => {
+            const engine = value as Record<string, unknown> | null
+            return !engine || ['root', 'engine', 'instance'].some((key) => typeof engine[key] !== 'string' || !engine[key])
+              || !Number.isSafeInteger(engine['pid']) || Number(engine['pid']) <= 0
+          }))) throw new Error('Home did not prove a valid update stop result')
+        return row
+      }
       try {
         await this.readStatus(agent, undefined, owner)
         agent.createConnection = (_options, callback) => {
           callback?.(new Error('The owned Home update connection closed'), new Socket())
           return undefined
         }
-        const check = (response: { ok: boolean; value: unknown; socket: Socket }): Record<string, unknown> => {
-          requireOwnedConnection(owner.child, response.socket)
-          const row = response.value as Record<string, unknown> | null
-          if (!response.ok || this.started !== owner || !row || row['protocol'] !== 1 || row['attempt'] !== attempt
-            || row['homeInstance'] !== owner.instance || row['supervisorPid'] !== owner.pid
-            || !Number.isSafeInteger(row['epoch']) || !Array.isArray(row['blockers'])
-            || row['blockers'].some((value) => typeof value !== 'string')) throw new Error('Home update identity or protocol differs')
-          return row
-        }
         const prepared = check(await this.json('/supervisor/desktop-update/prepare', 'POST', agent,
-          { protocol: 1, attempt, offerSha256, desktopPid: process.pid, homeInstance: owner.instance }, owner.updateOwner))
+          { protocol: 1, attempt, offerSha256, desktopPid: process.pid, homeInstance: owner.instance }, owner.updateOwner), true)
         if (prepared['state'] !== 'prepared' || typeof prepared['token'] !== 'string' || !prepared['token']
           || prepared['blockers'] instanceof Array && prepared['blockers'].length
           || typeof prepared['expiresAt'] !== 'string' || Date.parse(prepared['expiresAt']) <= Date.now()
@@ -219,7 +226,7 @@ export class HomeProcess {
           heartbeatPending = this.json(`/supervisor/desktop-update/status?${new URLSearchParams({ attempt })}`, 'GET', agent, undefined, owner.updateOwner)
             .then((response) => {
               const row = check(response)
-              if (row['epoch'] !== authority!.epoch || row['state'] !== 'prepared') throw new Error('Home update preparation changed while documents were saving')
+              if (row['epoch'] !== authority!.epoch || row['state'] !== 'prepared' || (row['blockers'] as unknown[]).length) throw new Error('Home update preparation changed while documents were saving')
             }).catch((error: unknown) => { heartbeatFailure = error }).finally(() => { heartbeatPending = undefined })
         }, 1000)
         await action(async () => {
@@ -249,10 +256,9 @@ export class HomeProcess {
           await stopHeartbeat()
           if (authority && !committed) {
             const response = await this.json('/supervisor/desktop-update/abort', 'POST', agent, authority, owner.updateOwner)
-            const value = response.value as Record<string, unknown> | null
-            if (!response.ok || value?.['state'] !== 'aborted' || value['attempt'] !== attempt
-              || value['epoch'] !== authority.epoch || value['homeInstance'] !== owner.instance
-              || value['supervisorPid'] !== owner.pid) throw new Error('Home update abort could not be confirmed')
+            const value = check(response)
+            if (value['state'] !== 'aborted' || value['epoch'] !== authority.epoch
+              || (value['blockers'] as unknown[]).length) throw new Error('Home update abort could not be confirmed')
           }
         } finally { agent.destroy() }
       }

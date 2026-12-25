@@ -108,27 +108,38 @@ def probe(work, app):
     key, cert, p12 = work / 'probe.key', work / 'probe.pem', work / 'probe.p12'
     run('openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
         '-subj', '/CN=Disposable probe', '-addext', 'extendedKeyUsage=critical,codeSigning',
+        '-addext', 'basicConstraints=critical,CA:FALSE', '-addext', 'keyUsage=critical,digitalSignature',
         '-keyout', key, '-out', cert)
     run('openssl', 'pkcs12', '-export', '-inkey', key, '-in', cert, '-out', p12,
         '-keypbe', 'PBE-SHA1-3DES', '-certpbe', 'PBE-SHA1-3DES', '-macalg', 'sha1',
         '-passout', 'stdin', stdin=(password + '\n').encode())
     with signing_keychain(work, p12, password) as keychain:
-        fingerprint = re.search('[A-F0-9]{40}', run('security', 'find-identity', '-p', 'codesigning', keychain))[0]
-        target = work / 'probe'
-        with zipfile.ZipFile(app / 'Contents/Resources/tools/dinkster-tools-macos-arm64.zip') as archive:
-            binary = archive.read('python/bin/python3')
-        print('temporary keychain listed:', str(keychain) in run('security', 'list-keychains', '-d', 'user'))
-        for variant in ('original', 'search-list'):
-            if variant == 'search-list':
-                run('security', 'list-keychains', '-d', 'user', '-s', keychain)
-            for stamp in ('--timestamp=none', '--timestamp'):
-                target.write_bytes(binary)
-                target.chmod(0o755)
-                try:
-                    sign(target, ['--keychain', keychain, '--sign', fingerprint, stamp])
-                    print(variant, stamp, 'signed')
-                except ValueError as exc:
-                    print(variant, stamp, exc)
+        import shlex
+        original = shlex.split(run('security', 'list-keychains', '-d', 'user'))
+        run('sudo', '-n', 'security', 'add-trusted-cert', '-d', '-p', 'codeSign', '-r', 'trustRoot', cert)
+        try:
+            matches = re.findall('[A-F0-9]{40}', run('security', 'find-identity', '-v', '-p', 'codesigning', keychain))
+            require(len(matches) == 1, 'Disposable identity not valid')
+            target = work / 'probe'
+            with zipfile.ZipFile(app / 'Contents/Resources/tools/dinkster-tools-macos-arm64.zip') as archive:
+                binary = archive.read('python/bin/python3')
+            print('temporary keychain listed:', str(keychain) in original)
+            for variant in ('original', 'search-list', 'default-search'):
+                if variant == 'search-list':
+                    run('security', 'list-keychains', '-d', 'user', '-s', keychain, *original)
+                scope = [] if variant == 'default-search' else ['--keychain', keychain]
+                for stamp in ('--timestamp=none', '--timestamp'):
+                    target.write_bytes(binary)
+                    target.chmod(0o755)
+                    try:
+                        sign(target, [*scope, '--sign', matches[0], stamp])
+                        run('codesign', '--verify', '--strict', target)
+                        print(variant, stamp, 'signed and verified')
+                    except ValueError as exc:
+                        print(variant, stamp, exc)
+        finally:
+            run('security', 'list-keychains', '-d', 'user', '-s', *original)
+            run('sudo', '-n', 'security', 'remove-trusted-cert', '-d', cert)
 
 
 def sign(path, flags, entitlements=None):

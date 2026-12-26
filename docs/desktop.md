@@ -223,6 +223,37 @@ checks all files and installed-client signatures, and returns a fresh tree.
 Do not rebuild, re-sign, or substitute another run on failure. This check
 neither invokes native signing nor publishes a release.
 
+### Private Apple Silicon rehearsal
+
+Use `node packages/e2e/scripts/verify-mac-hops.mjs check INPUT PINS.json`
+offline. Copy `macos-release/` from the reviewed A prepare and B and C
+resume trees under `INPUT/A`, `INPUT/B` and `INPUT/C` respectively. Keep
+the matching `offers/desktop-<channel>-macos-arm64.json` under B and C.
+Verify each full three-platform handoff at its own clean source tip before
+copying. The subset check cannot authenticate the producing runs.
+
+Keep the independent review outside INPUT. Its JSON has `team`, `channel`
+(`stable` or `rc`) and `builds` in A, B, C order. Each build pins `commit`,
+`version`, `sha256` (final ZIP) and `receiptSha256` (exact Mac receipt).
+B and C also pin `release` and `offerSha256` (exact signed envelope).
+Check mode neither starts a server nor verifies native signatures.
+
+Only after separate replacement approval, use `observe INPUT PINS.json ROOT`
+instead of `check INPUT PINS.json` on a disposable arm64 Mac account with
+no personal data or running Home. Squirrel may drop environment overrides
+and launch arguments; a fresh directory alone cannot isolate a shared login.
+Use a short new absolute ROOT on a writable volume. The observer extracts
+and checks A, then prints its app path, isolated environment and argument.
+Launch that executable once with those settings. Do not change quarantine,
+modify a bundle, approve unexpected prompts, or manually relaunch a successor.
+Record the normal first open and both Restart to update actions separately.
+
+Follow the terminal prompts with execution stopped. The loopback feed only
+exposes B after the baseline check and C after B confirms project health.
+Each successful checkpoint writes a versioned JSON file in ROOT. Stop on
+translocation, profile loss or a missing automatic successor. A manual relaunch
+can mask a failed native restart, so require the recording alongside the files.
+
 Published update verification pairs builds on the same channel that carry
 the `Dinkster-<version>-` installer name. The first such build establishes
 the clean-install baseline for that platform and channel.

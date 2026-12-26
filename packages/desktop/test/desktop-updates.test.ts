@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { desktopHandoff } from '../../../scripts/desktop-handoff.mjs'
 import { verifyReleaseOffers } from '../../../scripts/desktop-offer.mjs'
+import { macHops } from '../../e2e/scripts/verify-mac-hops.mjs'
 import frontend from '../../../scripts/frontend-release.json' with { type: 'json' }
 import tools from '../src/environment-tools-release.json' with { type: 'json' }
 import { afterEach, describe, expect, it } from 'vitest'
@@ -84,6 +85,49 @@ function shellUpdater(root: string, updateFeed?: string): ShellUpdater {
 }
 
 describe('independently signed Desktop offers', () => {
+  it('checks each private Mac hop against its predecessor and the reviewed bytes', async () => {
+    const root = await directory()
+    const team = 'ABC1234567'
+    const hash = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex')
+    const builds = []
+    for (const [index, label] of ['A', 'B', 'C'].entries()) {
+      const version = `1.${index}.0`
+      const commit = label.toLowerCase().repeat(40)
+      const archive = `Dinkster-${version}-macos-arm64.zip`
+      const base = offer(20 + index, version)
+      const row: DesktopOffer = { ...base, commit, platform: 'macos', arch: 'arm64', archive,
+        publisher: { kind: 'apple-team', identity: team }, compatibility: { ...base.compatibility,
+          minimumDesktop: index === 2 ? '1.1.0' : '1.0.0', frontend: { version: frontend.version, sha256: frontend.sha256 },
+          tools: { manifestSha256: tools.manifest.sha256 } } }
+      const folder = join(root, label, 'macos-release')
+      await mkdir(folder, { recursive: true })
+      const receipt = JSON.stringify({ ...row, platform: { os: 'macos', arch: 'arm64' }, team, signed: true, notarized: true, frontend, tools })
+      await writeFile(join(folder, 'desktop-macos-release.json'), receipt)
+      await writeFile(join(folder, archive), appImage(version))
+      const pin = { version, commit, receiptSha256: hash(receipt), sha256: row.sha256 }
+      if (!index) { builds.push(pin); continue }
+      const path = join(root, label, 'offers', 'desktop-stable-macos-arm64.json')
+      await mkdir(join(root, label, 'offers'))
+      const envelope = signDesktopOffer(row, privateKey)
+      await writeFile(path, envelope)
+      builds.push({ ...pin, offerSha256: hash(envelope), release: row.release })
+    }
+    const check = () => macHops(root, { builds, team, channel: 'stable' }, keys)
+    expect((await check()).map((step) => step.identity?.fromVersion)).toEqual([undefined, '1.0.0', '1.1.0'])
+    await expect(macHops(root, { builds, team, channel: 'stable' })).rejects.toThrow(/signature/)
+    const path = join(root, 'C', 'offers', 'desktop-stable-macos-arm64.json')
+    const { signed } = JSON.parse(await readFile(path, 'utf8'))
+    for (const release of [21, 22]) {
+      const envelope = signDesktopOffer({ ...signed, release, compatibility: { ...signed.compatibility,
+        minimumDesktop: release === 21 ? '1.1.0' : '1.2.0' } }, privateKey)
+      await writeFile(path, envelope)
+      Object.assign(builds[2]!, { release, offerSha256: hash(envelope) })
+      await expect(check()).rejects.toThrow(release === 21 ? /Stale release/ : /intermediate/)
+    }
+    await writeFile(join(root, 'A', 'macos-release', 'Dinkster-1.0.0-macos-arm64.zip'), appImage('other'))
+    await expect(check()).rejects.toThrow(/equal/)
+  })
+
   it.each(['2.0.0', '2.0.0-rc.1'])('binds all signed offers to the same final %s archives and pins', async (version) => {
     const root = await directory()
     await mkdir(join(root, 'offers'))

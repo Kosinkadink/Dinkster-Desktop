@@ -1,143 +1,112 @@
+import { readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ShellUpdater, type ShellUpdaterTarget } from '../src/shell-updater.js'
+import { afterEach, describe, expect, it } from 'vitest'
+import { ShellUpdater, type ShellUpdaterOptions, type ShellUpdaterTarget } from '../src/shell-updater.js'
 
 const directories: string[] = []
-
 afterEach(async () => Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true }))))
 
-async function dataDirectory(): Promise<string> {
-  const directory = await mkdtemp(join(tmpdir(), 'dinkster-shell-updater-'))
-  directories.push(directory)
-  return directory
+async function directory(): Promise<string> {
+  const path = await mkdtemp(join(tmpdir(), 'dinkster-shell-updater-'))
+  directories.push(path)
+  return path
 }
 
-function target(version?: string, installers: readonly string[] = []): ShellUpdaterTarget & { readonly checkForUpdates: ReturnType<typeof vi.fn>; readonly downloadUpdate: ReturnType<typeof vi.fn>; readonly quitAndInstall: ReturnType<typeof vi.fn> } {
-  let checked = false
-  let downloaded = false
-  return {
-    channel: null,
-    allowPrerelease: false,
-    allowDowngrade: false,
-    setFeedURL: vi.fn(),
-    autoDownload: true,
-    autoInstallOnAppQuit: true,
-    checkForUpdates: vi.fn().mockImplementation(async () => {
-      checked = true
-      return version ? { isUpdateAvailable: true, updateInfo: { version } } : null
-    }),
-    downloadUpdate: vi.fn().mockImplementation(async () => {
-      if (!checked) throw new Error('download requires checkForUpdates')
-      downloaded = true
-      return installers
-    }),
-    quitAndInstall: vi.fn(() => {
-      if (!downloaded) throw new Error('quitAndInstall requires a downloaded update')
-    }),
-  }
+function target(): ShellUpdaterTarget {
+  return { channel: null, allowPrerelease: false, allowDowngrade: false, autoDownload: true,
+    autoInstallOnAppQuit: true, disableWebInstaller: false, disableDifferentialDownload: false,
+    setFeedURL() {} }
 }
 
-function updater(targetValue: ShellUpdaterTarget, directory: string, currentVersion = '1.0.0'): ShellUpdater {
-  return new ShellUpdater({
-    target: targetValue,
-    dataDirectory: directory,
-    currentVersion,
-    updateFeed: 'https://updates.example.test/desktop',
-    packaged: true,
-  })
+function updater(value: ShellUpdaterTarget, dataDirectory: string, onStatus?: ShellUpdaterOptions['onStatus']): ShellUpdater {
+  return new ShellUpdater({ target: value, dataDirectory, currentVersion: '1.0.0',
+    offerPolicy: { keys: {}, currentVersion: '1.0.0', platform: 'linux', arch: 'x64' },
+    updateFeed: 'https://updates.example.test/desktop', packaged: true, installedExecutable: process.execPath,
+    ...(onStatus ? { onStatus } : {}) })
 }
 
 describe('shell updater', () => {
-  it('checks only at startup, downloads manually, and waits for the next startup to install', async () => {
-    const directory = await dataDirectory()
-    const firstTarget = target('2.0.0')
-    const first = updater(firstTarget, directory)
-
-    await expect(first.start()).resolves.toMatchObject({ state: 'ready' })
-    expect(firstTarget.autoDownload).toBe(false)
-    expect(firstTarget.autoInstallOnAppQuit).toBe(false)
-    expect(firstTarget.checkForUpdates).toHaveBeenCalledTimes(1)
-    expect(firstTarget.downloadUpdate).toHaveBeenCalledTimes(1)
-    expect(firstTarget.quitAndInstall).not.toHaveBeenCalled()
-    expect(first.manualStatus()).toEqual(first.status)
-
-    const secondTarget = target('2.0.0')
-    const second = updater(secondTarget, directory)
-    await expect(second.start()).resolves.toMatchObject({ state: 'installing' })
-    expect(secondTarget.checkForUpdates).toHaveBeenCalledTimes(1)
-    expect(secondTarget.downloadUpdate).toHaveBeenCalledTimes(1)
-    expect(secondTarget.quitAndInstall).toHaveBeenCalledWith(false, true)
+  it('defaults automatic installation off, persists toggles before notifying and preserves the previous value on a failed write', async () => {
+    const root = await directory()
+    const value = target()
+    const preferences = join(root, 'updates', 'preferences.json')
+    const notifications: boolean[] = []
+    const persisted: boolean[] = []
+    const shell = updater(value, root, () => {
+      notifications.push(shell.automaticInstall)
+      persisted.push(JSON.parse(readFileSync(preferences, 'utf8')).automaticInstall)
+    })
+    await shell.start()
+    expect(shell.automaticInstall).toBe(false)
+    expect(value.autoInstallOnAppQuit).toBe(false)
+    await shell.setAutomaticInstall(true)
+    expect(notifications).toEqual([true])
+    const reopened = updater(target(), root)
+    await reopened.start()
+    expect(reopened.automaticInstall).toBe(true)
+    await Promise.all([shell.setAutomaticInstall(false), shell.setAutomaticInstall(true), shell.setAutomaticInstall(false)])
+    expect(shell.automaticInstall).toBe(false)
+    expect(notifications).toEqual([true, false, true, false])
+    expect(persisted).toEqual(notifications)
+    const disabled = updater(target(), root)
+    await disabled.start()
+    expect(disabled.automaticInstall).toBe(false)
+    await rm(preferences)
+    await mkdir(preferences)
+    await expect(shell.setAutomaticInstall(true)).rejects.toThrow()
+    expect(shell.automaticInstall).toBe(false)
+    expect(notifications).toEqual([true, false, true, false])
   })
 
-  it('stops retrying a version after its third failed installation attempt', async () => {
-    const directory = await dataDirectory()
-    await updater(target('2.0.0'), directory).start()
-
-    for (let attempt = 1; attempt <= 3; attempt += 1) {
-      const retryTarget = target('2.0.0')
-      await expect(updater(retryTarget, directory).start()).resolves.toMatchObject({ state: 'installing' })
-      expect(retryTarget.quitAndInstall).toHaveBeenCalledTimes(1)
-    }
-
-    const stoppedTarget = target('2.0.0')
-    await expect(updater(stoppedTarget, directory).start()).resolves.toMatchObject({ state: 'failed' })
-    expect(stoppedTarget.quitAndInstall).not.toHaveBeenCalled()
-    expect(stoppedTarget.downloadUpdate).not.toHaveBeenCalled()
+  it('opens with automatic installation disabled when its preference cannot be read', async () => {
+    const root = await directory()
+    await mkdir(join(root, 'updates'))
+    const path = join(root, 'updates', 'preferences.json')
+    const text = '{"format":"dinkster.desktop-preferences/1","automaticInstall":"true"}'
+    await writeFile(path, text)
+    const shell = updater(target(), root)
+    expect(await shell.start()).toMatchObject({ state: 'failed' })
+    expect(shell.automaticInstall).toBe(false)
+    let actions = 0
+    expect(await shell.installOnStartup(async () => { actions++ })).toBe(false)
+    expect(actions).toBe(0)
+    expect(await readFile(path, 'utf8')).toBe(text)
   })
 
-  it('downloads a different version after an older version reached the retry limit', async () => {
-    const directory = await dataDirectory()
-    await updater(target('2.0.0'), directory).start()
-    for (let attempt = 0; attempt < 3; attempt += 1) await updater(target('2.0.0'), directory).start()
-
-    const newerTarget = target('3.0.0')
-    await expect(updater(newerTarget, directory).start()).resolves.toMatchObject({ state: 'ready' })
-    expect(newerTarget.downloadUpdate).toHaveBeenCalledTimes(1)
-
-    const installNewerTarget = target('3.0.0')
-    await expect(updater(installNewerTarget, directory).start()).resolves.toMatchObject({ state: 'installing' })
-    expect(installNewerTarget.quitAndInstall).toHaveBeenCalledWith(false, true)
-  })
-
-  it('clears only an already-installed pending RC even when its public feed refuses the request', async () => {
-    const directory = await dataDirectory()
-    const marker = join(directory, 'updates', 'shell-attempts.json')
-    await mkdir(join(directory, 'updates'))
-    vi.stubGlobal('fetch', async () => new Response('', { status: 403 }))
-    try {
-      for (const version of ['2.0.0-rc.10', '3.0.0-rc.1']) {
-        const pending = { version, attempts: 1 }
-        await writeFile(marker, JSON.stringify({ version: 1, pending }))
-        const diagnostics: string[] = []
-        const installed = new ShellUpdater({
-          target: target(), dataDirectory: directory, currentVersion: '2.0.0-rc.10',
-          updateFeed: undefined, packaged: true, diagnostic: (message) => diagnostics.push(message),
-        })
-        await expect(installed.start()).resolves.toMatchObject({ state: 'failed' })
-        expect(diagnostics.map((line) => JSON.parse(line))).toEqual([{
-          event: 'desktop-update-feed',
-          url: 'https://api.github.com/repos/Kosinkadink/Dinkster-Desktop/releases?per_page=100&page=1',
-          status: 403,
-        }])
-        expect(JSON.parse(await readFile(marker, 'utf8'))).toEqual(version === '2.0.0-rc.10'
-          ? { version: 1 } : { version: 1, pending })
-      }
-    } finally {
-      vi.unstubAllGlobals()
-    }
-  })
-
-  it('fails closed when the durable retry state is corrupt', async () => {
-    const directory = await dataDirectory()
-    const updates = join(directory, 'updates')
+  it('opens without consulting a stalled feed and preserves interrupted attempts without handing off', async () => {
+    const root = await directory()
+    const updates = join(root, 'updates')
     await mkdir(updates)
-    await writeFile(join(updates, 'shell-attempts.json'), '{broken')
-    const corruptTarget = target('2.0.0')
+    const marker = join(updates, 'shell-attempts.json')
+    const stalled = target()
+    await expect(updater(stalled, root).start()).resolves.toMatchObject({ state: 'idle' })
+    for (const text of ['{broken', JSON.stringify({ version: 1, pending: { version: '2.0.0', attempts: 1 } })]) {
+      await writeFile(marker, text)
+      const shell = updater(stalled, root)
+      await expect(shell.start()).resolves.toMatchObject({ state: 'failed' })
+      expect((await shell.install()).state).toBe('blocked')
+      expect(await readFile(marker, 'utf8')).toBe(text)
+    }
+  })
 
-    await expect(updater(corruptTarget, directory).start()).resolves.toMatchObject({ state: 'failed' })
-    expect(corruptTarget.checkForUpdates).not.toHaveBeenCalled()
-    expect(corruptTarget.downloadUpdate).not.toHaveBeenCalled()
+  it('refuses discovery without Desktop signing authority rather than accepting unsigned feed metadata', async () => {
+    const root = await directory()
+    const shell = updater(target(), root)
+    await expect(shell.check()).resolves.toMatchObject({ state: 'failed', detail: expect.stringContaining('No Desktop release signing authority') })
+    await expect(shell.install()).resolves.toMatchObject({ state: 'blocked' })
+    await expect(readFile(join(root, 'updates', 'shell-attempts.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('opens a damaged Mac install but refuses update discovery without an installed trust anchor', async () => {
+    const root = await directory()
+    const value = target()
+    const shell = new ShellUpdater({ target: value, dataDirectory: root, currentVersion: '1.0.0',
+      updateFeed: 'https://updates.example.test/desktop', packaged: true,
+      installedMacApp: join(root, 'Missing.app'), installedExecutable: process.execPath })
+    await expect(shell.start()).resolves.toMatchObject({ state: 'idle' })
+    await expect(shell.check()).resolves.toMatchObject({ state: 'failed', detail: expect.stringContaining('trusted installer') })
+    expect((await shell.install()).state).toBe('blocked')
   })
 })

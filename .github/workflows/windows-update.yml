@@ -1,4 +1,4 @@
-name: Windows installed updates
+name: Private installed update fixtures
 
 on:
   push:
@@ -6,8 +6,7 @@ on:
     paths:
       - '.github/workflows/windows-update.yml'
       - 'packages/desktop/**'
-      - 'packages/e2e/scripts/verify-shell-update.mjs'
-      - 'packages/e2e/scripts/advance-update-installer.ps1'
+      - 'packages/e2e/scripts/*update*'
       - 'pnpm-lock.yaml'
   workflow_call:
 
@@ -20,10 +19,13 @@ env:
 
 jobs:
   installed:
-    name: Windows installed ordinary and RC updates
-    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
-    runs-on: windows-latest
-    timeout-minutes: 40
+    name: ${{ matrix.os }} private offers and offline startup
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
     defaults:
       run:
         shell: pwsh
@@ -45,51 +47,59 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm --filter @dinkster/desktop prepare:tools
-      - run: pnpm --filter @dinkster/desktop prepare:mxc
-      - name: Package the installed and available versions
+      - if: runner.os == 'Windows'
+        run: pnpm --filter @dinkster/desktop prepare:mxc
+      - name: Package three private fixture builds
         run: |
-          foreach ($version in @('0.2.4', '0.2.5', '0.2.4-rc.1', '0.2.6-rc.10')) {
-            $output = Join-Path $env:RUNNER_TEMP "fixtures/$version"
-            pnpm --filter @dinkster/desktop exec electron-builder --win nsis "--config.extraMetadata.version=$version" "--config.directories.output=$output" --publish never
-            if ($LASTEXITCODE -ne 0) { throw "Packaging $version failed" }
-          }
-      - name: Install and exercise the real updater
+          Get-ChildItem Env: | Where-Object { $_.Name -match 'TOKEN|SECRET|PASSWORD|CREDENTIAL|^GIT_' } | ForEach-Object { Remove-Item "Env:$($_.Name)" }
+          $env:DINKSTER_UPDATE_FIXTURE_ROOT = Join-Path $env:RUNNER_TEMP 'update-fixtures'
+          node packages/e2e/scripts/build-update-fixtures.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Private fixture packaging failed' }
+      - name: Install the disposable Windows baseline
+        if: runner.os == 'Windows'
         run: |
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable hosted runner required' }
+          $root = Join-Path $env:RUNNER_TEMP 'update-fixtures'
+          $fixture = Get-Content (Join-Path $root 'feed/fixture.json') -Raw | ConvertFrom-Json
+          $destination = Join-Path $env:RUNNER_TEMP 'update-installed'
+          if (Test-Path $destination) { throw 'Installation must be fresh' }
+          $installer = Join-Path $root "$($fixture.versions[0])/$($fixture.archives[0].name)"
+          $process = Start-Process $installer -ArgumentList @('/S', '/currentuser', '/NODESKTOPSHORTCUT', "/D=$destination") -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Installer exited $($process.ExitCode)" }
+      - name: Verify private offer refusals without weakening Windows trust
+        if: runner.os == 'Windows'
+        run: |
           Get-ChildItem Env: | Where-Object { $_.Name -match 'TOKEN|SECRET|PASSWORD|CREDENTIAL|^GIT_' } | ForEach-Object { Remove-Item "Env:$($_.Name)" }
-          $fixtures = Join-Path $env:RUNNER_TEMP fixtures
-          New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP update-proof) | Out-Null
-          foreach ($scenario in @('update', 'rc-update')) {
-            $installed = if ($scenario -eq 'rc-update') { '0.2.4-rc.1' } else { '0.2.4' }
-            $available = if ($scenario -eq 'rc-update') { '0.2.6-rc.10' } else { '0.2.5' }
-            $otherChannel = if ($scenario -eq 'rc-update') { '0.2.5' } else { '0.2.6-rc.10' }
-            $feed = Join-Path $env:RUNNER_TEMP "feed/$scenario"
-            New-Item -ItemType Directory $feed | Out-Null
-            Get-ChildItem "$fixtures/$available/*" -File -Include '*-Setup.exe', '*.yml', '*.blockmap' | Copy-Item -Destination $feed
-            Get-ChildItem "$fixtures/$otherChannel/*" -File -Include '*-Setup.exe', '*.yml', '*.blockmap' | Copy-Item -Destination $feed
-            $destination = Join-Path $env:RUNNER_TEMP "installed/$scenario/Dinkster"
-            if (Test-Path $destination) { throw 'Installation must be fresh' }
-            $installer = Get-Item "$fixtures/$installed/*-Setup.exe"
-            $process = Start-Process $installer.FullName -ArgumentList @('/S', '/currentuser', '/NODESKTOPSHORTCUT', "/D=$destination") -Wait -PassThru
-            if ($process.ExitCode -ne 0) { throw "Installer exited $($process.ExitCode)" }
-            $env:DINKSTER_UPDATE_OLD_EXECUTABLE = Join-Path $destination 'Dinkster.exe'
-            $env:DINKSTER_UPDATE_RELEASE = $feed
-            $env:DINKSTER_UPDATE_EXPECTED_VERSION = $available
-            $env:DINKSTER_UPDATE_PROOF_ROOT = Join-Path $env:RUNNER_TEMP "update-proof/$scenario"
-            node packages/e2e/scripts/verify-shell-update.mjs
-            if ($LASTEXITCODE -ne 0) { throw "Installed $scenario verification failed" }
-            $uninstaller = Join-Path $destination 'Uninstall Dinkster.exe'
-            $process = Start-Process $uninstaller -ArgumentList @('/S', '/currentuser') -Wait -PassThru
-            if ($process.ExitCode -ne 0) { throw "Uninstaller exited $($process.ExitCode)" }
-            # The successful harness required absent data before creating this directory.
-            Remove-Item -LiteralPath (Join-Path $env:LOCALAPPDATA 'Dinkster Desktop') -Recurse -Force
-            # The harness also exclusively created this disposable user's Home.
-            Remove-Item -LiteralPath (Join-Path $env:USERPROFILE '.dinkster') -Recurse -Force
-          }
+          $env:DINKSTER_UPDATE_OLD_EXECUTABLE = Join-Path $env:RUNNER_TEMP 'update-installed/Dinkster.exe'
+          $env:DINKSTER_UPDATE_RELEASE = Join-Path $env:RUNNER_TEMP 'update-fixtures/feed'
+          $env:DINKSTER_UPDATE_PROOF_ROOT = Join-Path $env:RUNNER_TEMP 'update-proof'
+          node packages/e2e/scripts/verify-private-updates.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Private Windows negative controls failed' }
+          # An unsigned fixture must fail production Authenticode verification.
+          # Two successful Windows upgrades require separately approved signed fixtures.
+      - name: Verify private AppImage fixtures
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          while IFS= read -r name; do
+            if [[ "$name" =~ TOKEN|SECRET|PASSWORD|CREDENTIAL|^GIT_ ]]; then unset "$name"; fi
+          done < <(compgen -e)
+          mkdir "$RUNNER_TEMP/update-installed"
+          archive="$(node -p "JSON.parse(require('fs').readFileSync(process.env.RUNNER_TEMP + '/update-fixtures/feed/fixture.json')).archives[0].name")"
+          cp "$RUNNER_TEMP/update-fixtures/feed/$archive" "$RUNNER_TEMP/update-installed/Dinkster.AppImage"
+          chmod +x "$RUNNER_TEMP/update-installed/Dinkster.AppImage"
+          export DINKSTER_UPDATE_OLD_EXECUTABLE="$RUNNER_TEMP/update-installed/Dinkster.AppImage"
+          export DINKSTER_UPDATE_RELEASE="$RUNNER_TEMP/update-fixtures/feed"
+          export DINKSTER_UPDATE_PROOF_ROOT="$RUNNER_TEMP/update-proof"
+          xvfb-run -a node packages/e2e/scripts/verify-private-updates.mjs
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: windows-update
-          path: ${{ runner.temp }}/update-proof/**/*
+          name: private-update-${{ runner.os }}
+          path: |
+            ${{ runner.temp }}/update-proof/**/result.json
+            ${{ runner.temp }}/update-proof/**/failure.json
+            ${{ runner.temp }}/update-fixtures/feed/*.json
           retention-days: 7
           if-no-files-found: ignore

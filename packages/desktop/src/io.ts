@@ -5,14 +5,14 @@ import { dirname } from 'node:path'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 
-export async function sha256(path: string): Promise<string> {
+export async function sha256(path: string, signal?: AbortSignal): Promise<string> {
   const hash = createHash('sha256')
-  for await (const chunk of createReadStream(path)) hash.update(chunk)
+  for await (const chunk of createReadStream(path, { signal })) hash.update(chunk)
   return hash.digest('hex')
 }
 
-export async function verifyFile(path: string, expected: string): Promise<void> {
-  const actual = await sha256(path)
+export async function verifyFile(path: string, expected: string, signal?: AbortSignal): Promise<void> {
+  const actual = await sha256(path, signal)
   if (actual !== expected.toLowerCase()) {
     throw new Error(`checksum mismatch for ${path}: expected ${expected}, got ${actual}`)
   }

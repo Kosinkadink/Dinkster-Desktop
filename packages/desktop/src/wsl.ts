@@ -122,6 +122,10 @@ export class WslHost {
     for (const action of this.pendingCleanup) await this.cleanup(action)
   }
 
+  assertUpdateIdle(): void {
+    if (this.active || this.pendingCleanup.size) throw new Error('A WSL operation or cleanup is still active; finish it before restarting')
+  }
+
   private async cleanup(action: () => Promise<void>): Promise<void> {
     this.pendingCleanup.add(action)
     await action()

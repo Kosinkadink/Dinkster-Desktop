@@ -174,13 +174,14 @@ Existing releases and assets are not overwritten. See
 
 ## Shell updates
 
-Shell updates are separate from engine updates. Installed Windows/Linux builds
-use `https://github.com/Kosinkadink/Dinkster-Desktop/releases/latest/download`.
-Stable requests `latest.yml` or `latest-linux.yml`. RC builds select the
-highest published matching prerelease and request `rc.yml` or `rc-linux.yml`
-from its tag. Neither channel allows downgrades. Missing feeds leave the app
-usable. Downloads require electron-updater SHA512 checks; Windows also checks
-the existing publisher signature. macOS self-update remains disabled.
+Desktop opens its windows before checking for releases. Stable uses
+`https://github.com/Kosinkadink/Dinkster-Desktop/releases/latest/download`.
+RC builds select the highest published matching prerelease. Both require a
+signed `desktop-<stable|rc>-<platform>-<arch>.json` offer alongside the named
+archive. Updater YAML alone cannot authorize installation. Desktop checks the
+channel, release sequence, compatibility, size and SHA256. Windows also checks
+the installed publisher and timestamp. Apple Silicon requires a matching
+Developer ID, a stapled ticket and successful system policy checks.
 
 Published update verification pairs builds on the same channel that carry
 the `Dinkster-<version>-` installer name. The first such build establishes
@@ -189,8 +190,17 @@ the clean-install baseline for that platform and channel.
 `DINKSTER_UPDATE_FEED_URL` accepts credential-free HTTPS or loopback HTTP for
 validation without changing the channel. On Linux run the AppImage from a
 user-writable directory; package-manager installs are not this update target.
-The updater checks at startup, downloads without installing on quit and records
-the downloaded version for the next startup. It records installation attempts
-before handing off, stops after three unsuccessful launches for that version,
-and clears attempts after successful startup. Corrupt metadata fails closed.
-Manual update IPC reports status only; it does not check or install.
+
+Check for updates downloads in the background. Restart to update requires all
+windows and the owned Home to agree. Save edits or choose Later to keep working.
+Normal quit never installs. With automatic installation enabled, the next normal
+startup can apply a previously verified queue without feed access. A running
+Home, pending tools restart or incoming deep link defers the handoff. Desktop
+records the attempt before installation and requires a project to open with the
+new build and owned Home before confirming health. A failed handoff needs an
+explicit retry or repair; it cannot loop automatically.
+
+Shared Home tools use a separate manual Stable check and restart. Desktop keeps
+the previous confirmed tools until the new Home opens a project. A corrupt or
+unconfirmed candidate falls back on launch. Desktop never replaces an adopted
+Home. Installation updates and project bindings remain under Home's control.

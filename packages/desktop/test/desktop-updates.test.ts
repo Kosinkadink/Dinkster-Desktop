@@ -95,9 +95,9 @@ describe('independently signed Desktop offers', () => {
     for (const [folder, row] of [['release', windows], ['linux-release', linux], ['macos-release', mac]] as const) {
       await mkdir(join(root, folder))
       await writeFile(join(root, folder, row.archive), appImage(version))
-      const receipt = row === windows ? { ...row, publisher: windows.publisher.identity, tools }
-        : { ...row, platform: { os: row.platform, arch: row.arch }, team: mac.publisher.identity, frontend }
-      await writeFile(join(root, folder, `desktop-${folder}.json`), JSON.stringify(receipt))
+      const receipt = row === windows ? { ...row, publisher: windows.publisher.identity }
+        : { ...row, platform: { os: row.platform, arch: row.arch }, team: mac.publisher.identity }
+      await writeFile(join(root, folder, `desktop-${folder}.json`), JSON.stringify({ ...receipt, frontend, tools }))
       await writeFile(path(row), signDesktopOffer(row, privateKey))
     }
     const check = () => verifyReleaseOffers(root, base.commit, version, keys)

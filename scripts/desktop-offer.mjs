@@ -55,12 +55,12 @@ export async function verifyReleaseOffers(
     const file = await lstat(archive)
     assert(file.isFile() && file.size === offer.size)
     assert.equal(await sha256(archive), offer.sha256)
+    assert.deepEqual(receipt.tools, tools)
+    assert.deepEqual(receipt.frontend, frontend)
     if (platform === 'windows') {
       assert.equal(offer.publisher.identity, receipt.publisher)
-      assert.deepEqual(receipt.tools, tools)
     } else {
       assert.deepEqual(receipt.platform, { os: platform, arch })
-      assert.deepEqual(receipt.frontend, frontend)
       if (platform === 'macos')
         assert.equal(offer.publisher.identity, receipt.team)
     }

@@ -166,6 +166,28 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Installed tools verification failed' }
           node packages/desktop/scripts/verify-installed-mxc.mjs (Join-Path $destination resources)
           if ($LASTEXITCODE -ne 0) { throw 'Installed MXC verification failed' }
+      - name: Match installed publisher and record the verified installer
+        working-directory: packages/desktop
+        run: |
+          @'
+          import { statSync, writeFileSync } from 'node:fs';
+          import { resolve } from 'node:path';
+          import { verifyWindowsExecutable } from './dist/platform-update.js';
+          import { sha256 } from './dist/io.js';
+          import pkg from './package.json' with { type: 'json' };
+          import frontend from '../../scripts/frontend-release.json' with { type: 'json' };
+          import tools from './src/environment-tools-release.json' with { type: 'json' };
+          const archive = `Dinkster-${pkg.version}-Setup.exe`;
+          const installer = resolve('release', archive);
+          const publisher = await verifyWindowsExecutable(installer);
+          await verifyWindowsExecutable(process.env.DINKSTER_DESKTOP_EXECUTABLE, publisher);
+          const hash = await sha256(installer);
+          writeFileSync('release/desktop-release.json', JSON.stringify({
+            repository: 'Kosinkadink/Dinkster-Desktop', commit: process.env.DESKTOP_SOURCE_COMMIT,
+            version: pkg.version, frontend, tools, publisher, archive, sha256: hash, size: statSync(installer).size,
+          }, null, 2) + '\n');
+          writeFileSync('release/SHA256SUMS', `${hash}  ${archive}\n`);
+          '@ | node --input-type=module
       - run: pnpm --filter @dinkster/desktop verify:installed
       - name: Preserve verification evidence
         if: always()
@@ -176,15 +198,6 @@ jobs:
             ${{ runner.temp }}/dinkster-first-run/*.png
             ${{ runner.temp }}/dinkster-first-run/*.json
           if-no-files-found: ignore
-      - name: Record source and artifact checksums
-        run: |
-          $package = Get-Content packages/desktop/package.json -Raw | ConvertFrom-Json
-          $pin = Get-Content packages/desktop/src/environment-tools-release.json -Raw | ConvertFrom-Json
-          $installer = Get-Item packages/desktop/release/*-Setup.exe
-          $hash = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash.ToLower()
-          $publisher = (Get-AuthenticodeSignature -LiteralPath $installer.FullName).SignerCertificate.Subject
-          @{ repository = 'Kosinkadink/Dinkster-Desktop'; commit = $env:DESKTOP_SOURCE_COMMIT; version = $package.version; tools = $pin; archive = $installer.Name; sha256 = $hash; size = $installer.Length; publisher = $publisher } | ConvertTo-Json -Depth 8 | Set-Content packages/desktop/release/desktop-release.json
-          "$hash  $($installer.Name)" | Set-Content packages/desktop/release/SHA256SUMS
       - name: Keep the signed installer
         uses: actions/upload-artifact@v6
         with:

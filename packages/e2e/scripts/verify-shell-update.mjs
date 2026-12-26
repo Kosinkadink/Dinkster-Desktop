@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { execFileSync, spawn } from 'node:child_process'
 import { closeSync, createReadStream, openSync } from 'node:fs'
-import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { basename, join, resolve } from 'node:path'
 import { Transform } from 'node:stream'
@@ -15,11 +15,9 @@ const root = resolve(process.env.DINKSTER_UPDATE_PROOF_ROOT ?? '')
 const expected = process.env.DINKSTER_UPDATE_EXPECTED_VERSION
 const corrupt = process.env.DINKSTER_UPDATE_CORRUPT === '1'
 const unavailable = process.env.DINKSTER_UPDATE_EXPECT_UNAVAILABLE === '1'
-const signatureRefusal =
-  process.env.DINKSTER_UPDATE_EXPECT_SIGNATURE_REFUSAL === '1'
 const publicFeed = process.env.DINKSTER_UPDATE_PUBLIC_FEED === '1'
 assert(
-  !publicFeed || !(corrupt || unavailable || signatureRefusal),
+  !publicFeed || !(corrupt || unavailable),
   'Negative controls require the isolated feed',
 )
 if (process.platform === 'win32') {
@@ -88,7 +86,7 @@ const server = createServer(async (request, response) => {
       ...(range ? { 'content-range': `bytes ${start}-${end}/${size}` } : {}),
     })
     const source = createReadStream(path, { start, end })
-    if (corrupt && !name.endsWith('.yml')) {
+    if (corrupt && /\.(AppImage|exe)$/.test(name)) {
       let changed = false
       source
         .pipe(
@@ -157,13 +155,10 @@ env.APPIMAGE_EXTRACT_AND_RUN = '1'
 env.TEMP = env.TMP = join(root, 'temp')
 env.TMPDIR = env.TEMP
 await mkdir(env.TEMP)
-const launch = (path = executable, recordNetwork = false) =>
+const launch = () =>
   electron.launch({
-    executablePath: path,
-    args: [
-      '--no-sandbox',
-      ...(recordNetwork ? [`--log-net-log=${join(root, 'network.json')}`] : []),
-    ],
+    executablePath: executable,
+    args: ['--no-sandbox'],
     env,
     timeout: 120_000,
   })
@@ -353,8 +348,14 @@ if (-not $process.CloseMainWindow()) { throw 'Successor has no closeable native 
   await toolsExited('successor native close')
   await assert.rejects(readFile(lock), { code: 'ENOENT' })
 }
+const channel = expected.includes('-rc.') ? 'rc' : 'stable'
+const platform = process.platform === 'linux' ? 'linux' : 'windows'
+const identity = `${channel}-${platform}-x64`
+const manifest = `desktop-${identity}.json`
+const storage = join(env.DINKSTER_DESKTOP_DATA, 'updates', identity)
+const marker = join(storage, 'journal.json')
 try {
-  app = await launch(executable, publicFeed)
+  app = await launch()
   before = await app.evaluate(({ app }) => ({
     packaged: app.isPackaged,
     version: app.getVersion(),
@@ -363,66 +364,32 @@ try {
   assert(before.packaged)
   assert.notEqual(before.version, expected)
   const page = await sharedHome()
-  const channel = before.version.includes('-rc.') ? 'rc' : 'latest'
-  const manifest = `${channel}${process.platform === 'linux' ? '-linux' : ''}.yml`
-  if (!publicFeed)
-    assert(
-      requests.some((request) => request.name === manifest),
-      'Startup must request its own channel manifest',
-    )
-  assert(
-    requests
-      .filter((request) => request.name.endsWith('.yml'))
-      .every((request) => request.name === manifest),
-    'Startup must not consult the other channel',
-  )
-  const marker = join(
-    env.DINKSTER_DESKTOP_DATA,
-    'updates',
-    'shell-attempts.json',
-  )
-  if (corrupt || unavailable || signatureRefusal) {
+  const envelope = await readFile(join(feed, manifest), 'utf8')
+  const { signed } = JSON.parse(envelope)
+  assert.equal(signed.version, expected)
+  const status = () =>
+    page.evaluate(async () => (await window.dinksterDesktop.info()).update)
+  // Discovery runs in the background. Do not initiate another check here.
+  await expect
+    .poll(async () => (await status()).state, { timeout: 600_000 })
+    .toBe(corrupt || unavailable ? 'failed' : 'ready')
+  const update = await status()
+  if (corrupt || unavailable) {
     const startupRequests = requests.slice()
-    // Shared Home cannot initiate an update. Startup finishes before it opens;
-    // confirm the same real feed via the main-process updater.
-    const update = await app.evaluate(async ({ app }, download) => {
-      const require = process
-        .getBuiltinModule('node:module')
-        .createRequire(`${app.getAppPath()}/package.json`)
-      const { autoUpdater } = require('electron-updater')
-      const result = await autoUpdater.checkForUpdates()
-      let refusalCode
-      if (download) {
-        try {
-          await autoUpdater.downloadUpdate()
-        } catch (error) {
-          refusalCode = error.code
-        }
-      }
-      return {
-        version: result?.updateInfo.version,
-        available: result?.isUpdateAvailable,
-        refusalCode,
-      }
-    }, !unavailable)
-    assert.equal(
-      update.version,
-      expected,
-      'The real feed must parse successfully',
+    assert(
+      startupRequests.some(
+        (request) => request.name === manifest && request.status === 200,
+      ),
     )
-    assert.equal(
-      update.available,
-      !unavailable,
-      'Only the newer version may be offered',
+    assert(
+      startupRequests.every(
+        (request) =>
+          request.name === manifest ||
+          (corrupt &&
+            request.name === signed.archive &&
+            request.status === 200),
+      ),
     )
-    if (!unavailable)
-      assert.equal(
-        update.refusalCode,
-        signatureRefusal
-          ? 'ERR_UPDATER_INVALID_SIGNATURE'
-          : 'ERR_CHECKSUM_MISMATCH',
-        'The installed updater must refuse the actual integrity or publisher violation',
-      )
     assert.equal(await readFile(sentinel, 'utf8'), 'retained user data\n')
     const pending = await readFile(marker, 'utf8')
       .then(JSON.parse)
@@ -430,11 +397,9 @@ try {
         if (error.code === 'ENOENT') return undefined
         throw error
       })
-    assert.equal(pending?.pending, undefined)
-    assert(
-      startupRequests.some((request) => request.name.endsWith('.yml')),
-      'The feed must have been checked during startup',
-    )
+    assert.equal(pending?.queued, undefined)
+    assert.equal(pending?.attempt, undefined)
+    if (corrupt) assert.equal(pending.highest.release, signed.release)
     const downloaded = startupRequests.some((request) =>
       /\.(AppImage|exe)$/.test(request.name),
     )
@@ -456,7 +421,6 @@ try {
           before,
           corruptDownloadRejected: corrupt,
           downgradeRejected: unavailable,
-          signatureRejected: signatureRefusal,
           userDataRetained: true,
           update,
           startupRequests,
@@ -468,33 +432,23 @@ try {
       ),
     )
     console.log(
-      `Rejected ${corrupt ? 'corrupt update' : signatureRefusal ? 'unsigned update' : 'downgrade'}; installed version remains ${before.version}`,
+      `Rejected ${corrupt ? 'corrupt update' : 'downgrade'}; installed version remains ${before.version}`,
     )
   } else {
-    assert.deepEqual(JSON.parse(await readFile(marker, 'utf8')).pending, {
-      version: expected,
-      attempts: 0,
-    })
+    assert.equal(update.version, expected)
+    assert.equal(update.releaseNotes, signed.notes)
+    const staged = JSON.parse(await readFile(marker, 'utf8'))
+    assert.equal(staged.queued.version, expected)
+    assert.equal(staged.attempt, undefined)
+    assert.equal(
+      await readFile(join(storage, staged.queued.digest, 'offer.json'), 'utf8'),
+      envelope,
+    )
+    await page.evaluate(() => window.dinksterDesktop.setAutomaticInstall(true))
     await page.screenshot({ path: join(root, 'download-ready.png') })
     await quit()
-    if (publicFeed) {
-      const network = await readFile(join(root, 'network.json'), 'utf8')
-      assert(
-        network.includes(
-          'https://github.com/Kosinkadink/Dinkster-Desktop/releases/',
-        ),
-        'The default public release feed must be requested',
-      )
-      assert(
-        network.includes(manifest),
-        'The public feed must request its own channel manifest',
-      )
-      assert.equal(
-        requests.length,
-        0,
-        'A public-feed update must not use the loopback feed',
-      )
-    }
+    assert.deepEqual(JSON.parse(await readFile(marker, 'utf8')), staged)
+    if (publicFeed) assert.equal(requests.length, 0)
     // Do not attach Playwright to the installing process: its replacement does
     // not carry the inspector endpoint and can start before attachment finishes.
     if (process.platform === 'win32') {
@@ -526,8 +480,30 @@ try {
       try {
         const candidate = JSON.parse(await readFile(lock, 'utf8'))
         process.kill(candidate.pid, 0)
-        const pending = JSON.parse(await readFile(marker, 'utf8')).pending
-        if (!pending && candidate.pid !== before.pid) {
+        const journal = JSON.parse(await readFile(marker, 'utf8'))
+        // The AppImage launcher spawns a separate Electron process. The old
+        // build still owns the lease briefly after recording the attempt.
+        const log = await readFile(
+          join(env.DINKSTER_DESKTOP_DATA, 'logs', 'desktop.log'),
+          'utf8',
+        )
+        const started = log.split('\n').some((line) => {
+          try {
+            const entry = JSON.parse(line)
+            return (
+              entry.event === 'desktop-startup' &&
+              entry.pid === candidate.pid &&
+              entry.version === expected
+            )
+          } catch {
+            return false
+          }
+        })
+        if (
+          (journal.attempt ?? journal.healthy)?.digest ===
+            staged.queued.digest &&
+          started
+        ) {
           owner = candidate
           successor = candidate
           break
@@ -535,33 +511,18 @@ try {
       } catch {}
       if (Date.now() >= deadline)
         throw new Error(
-          'The installed successor did not start and clear its pending version',
+          'The installed successor did not start with the queued offer',
         )
       await new Promise((done) => setTimeout(done, 100))
     }
     assert.equal(await readFile(sentinel, 'utf8'), 'retained user data\n')
-    const files = await readdir(join(executable, '..'))
-    const artifact =
-      process.platform === 'linux'
-        ? join(
-            executable,
-            '..',
-            files.find(
-              (name) => name.endsWith('.AppImage') && name.includes(expected),
-            ) ?? basename(executable),
-          )
-        : executable
+    const artifact = executable
     assert((await stat(artifact)).mode & 0o111 || process.platform === 'win32')
     const sha256 = createHash('sha256')
       .update(await readFile(artifact))
       .digest('hex')
     if (process.platform === 'linux') {
-      assert.equal(
-        sha256,
-        createHash('sha256')
-          .update(await readFile(join(feed, basename(artifact))))
-          .digest('hex'),
-      )
+      assert.equal(sha256, signed.sha256)
     }
     let successorHome
     await expect
@@ -591,10 +552,26 @@ try {
     await closeSuccessor(owner)
     successor = undefined
     // Reopen independently to verify the installed runtime, not just its marker.
-    app = await launch(artifact)
+    app = await launch()
     assert.equal(await app.evaluate(({ app }) => app.getVersion()), expected)
     const updatedPage = await sharedHome()
     assert.notEqual(homes.at(-1).instance, successorHome.instance)
+    const canvas = updatedPage.getByTestId('graph-canvas')
+    const open = updatedPage
+      .getByTestId('projects-open')
+      .filter({ visible: true })
+    await expect(open.or(canvas).first()).toBeVisible({ timeout: 30_000 })
+    if (await open.isVisible()) await open.click()
+    await expect(canvas).toBeVisible({ timeout: 30_000 })
+    await expect
+      .poll(
+        async () => JSON.parse(await readFile(marker, 'utf8')).healthy?.digest,
+        { timeout: 120_000 },
+      )
+      .toBe(staged.queued.digest)
+    const confirmed = JSON.parse(await readFile(marker, 'utf8'))
+    assert.equal(confirmed.attempt, undefined)
+    assert.equal(confirmed.queued, undefined)
     await updatedPage.screenshot({ path: join(root, 'updated.png') })
     await writeFile(
       join(root, 'result.json'),
@@ -608,7 +585,7 @@ try {
           successorHomeStopped: true,
           successorLeaseReleased: true,
           userDataRetained: true,
-          pendingClearedBySuccessor: true,
+          confirmedProjectVersion: confirmed.healthy.version,
           installedArtifact: artifact,
           sha256,
           requests,
@@ -641,7 +618,7 @@ try {
     requests,
   }
   for (const [name, path] of Object.entries({
-    marker: join(env.DINKSTER_DESKTOP_DATA, 'updates', 'shell-attempts.json'),
+    marker,
     lifecycle: join(env.DINKSTER_DESKTOP_DATA, 'engine', 'lifecycle.lock'),
     desktopLog: join(env.DINKSTER_DESKTOP_DATA, 'logs', 'desktop.log'),
     installerProcesses: join(root, 'installer-processes.json'),

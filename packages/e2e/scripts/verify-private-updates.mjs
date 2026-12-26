@@ -268,9 +268,11 @@ async function scenario(name, body) {
     await close()
     await rm(temporary, { recursive: true, force: true })
     if (process.platform === 'win32') {
-      // Keep evidence instead of deleting data; these roots were absent above.
-      await rename(data, join(directory, 'retained-desktop-data'))
-      await rename(env.DINKSTER_HOME, join(directory, 'retained-home'))
+      // The hosted runner's proof directory may be on a different drive.
+      for (const source of [data, env.DINKSTER_HOME]) {
+        const retained = await mkdtemp(`${source}-${basename(directory)}-`)
+        await rename(source, join(retained, 'data'))
+      }
     }
   }
 }

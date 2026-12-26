@@ -28,7 +28,7 @@ wrong channel, downgrade, incompatible data and changed archive bytes. Windows
 also checks that a correctly signed offer cannot authorize an unsigned native
 installer. Windows runs only on disposable hosted users because NSIS successors
 do not inherit data-directory overrides. The harness refuses existing user data
-and retains its own data in the evidence directory instead of deleting it.
+and retains its own data beside each profile on the same drive.
 
 ## Two successful upgrades require integrated project health
 

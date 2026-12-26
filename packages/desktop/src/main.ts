@@ -736,7 +736,7 @@ ipcMain.handle('desktop:set-automatic-install', async (event, enabled: unknown) 
 ipcMain.handle('desktop:check-tools', async (event) => {
   trustedIpc(event)
   if (!app.isPackaged || !home.owned) throw new Error('Only installed Desktop can update its own Home')
-  await launcher.check(notifyUpdates, installedMacApp)
+  await launcher.check(() => home.stableTools(), notifyUpdates, installedMacApp)
 })
 ipcMain.handle('desktop:install-tools', (event) => serializeLifecycle(() => windowQueue.run(async () => {
   trustedIpc(event)

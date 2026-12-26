@@ -5,7 +5,7 @@ import { gte, valid } from 'semver'
 import { writeFileAtomic } from './atomic-file.js'
 import { DESKTOP_OFFER_KEYS, verifySignedEnvelope } from './desktop-offer.js'
 import { acquireEnvironmentTools, validateToolsManifest } from './environment-tools.js'
-import { download, sha256, verifyFile } from './io.js'
+import { sha256, verifyFile } from './io.js'
 import { verifyMacTools } from './mac-update.js'
 import type { DesktopInfo } from './types.js'
 
@@ -66,16 +66,15 @@ interface Slot {
 }
 
 /** Stage into a fresh cache: the normal interpreter cache evicts other payloads. */
-async function stageLauncher(root: string, desktop: string, currentLabel: string, downloading: (version: string) => void, macApp?: string) {
+async function stageLauncher(root: string, desktop: string, currentLabel: string, envelope: string | null, downloading: (version: string) => void, macApp?: string) {
+  if (envelope === null) return undefined
+  const offer = stableLauncherOffer(envelope, desktop, currentLabel)
+  if (!offer) return undefined
   await mkdir(root, { recursive: true })
   const directory = await mkdtemp(join(root, 'candidate-'))
   let retained = false
   try {
-    const path = join(directory, 'stable.json')
-    await download('https://releases.dinkster.org/channels/stable.json', path, AbortSignal.timeout(60_000), maximumChannelBytes)
-    const envelope = await readFile(path, 'utf8')
-    const offer = stableLauncherOffer(envelope, desktop, currentLabel)
-    if (!offer) return undefined
+    await writeFileAtomic(join(directory, 'stable.json'), envelope)
     downloading(offer.version)
     const result = await acquireEnvironmentTools({ ...offer, cacheRoot: directory })
     if (process.platform === 'darwin') {
@@ -123,7 +122,7 @@ export class LauncherSelection {
     catch (error) { return (error as NodeJS.ErrnoException).code !== 'ENOENT' }
   }
 
-  async check(notify: () => void, macApp?: string): Promise<void> {
+  async check(select: () => Promise<string | null>, notify: () => void, macApp?: string): Promise<void> {
     if (this.attempt || ['checking', 'downloading', 'installing'].includes(this.state)) return
     if (this.staged) {
       this.state = 'ready'
@@ -141,7 +140,7 @@ export class LauncherSelection {
           await rm(join(this.root, name), { recursive: true, force: true })
         }
       }
-      this.staged = await stageLauncher(this.root, this.desktop, this.running, (version) => {
+      this.staged = await stageLauncher(this.root, this.desktop, this.running, await select(), (version) => {
         this.state = 'downloading'
         this.version = version
         notify()

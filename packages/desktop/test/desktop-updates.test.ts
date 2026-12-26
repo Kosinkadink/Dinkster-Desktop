@@ -146,6 +146,9 @@ describe('independently signed Desktop offers', () => {
       await writeFile(join(root, folder, `desktop-${folder}.json`), JSON.stringify({ ...receipt, frontend, tools }))
       await writeFile(path(row), signDesktopOffer(row, privateKey))
     }
+    const sums = [mac, linux, windows].map(row => `${row.sha256}  ${row.archive}\n`).join('')
+    const checksumPath = join(root, 'release/SHA256SUMS')
+    await writeFile(checksumPath, sums)
     const check = () => verifyReleaseOffers(root, base.commit, version, keys)
     expect(await check()).toEqual([windows, linux, mac].map(path))
     await expect(verifyReleaseOffers(root, base.commit, version)).rejects.toThrow(/signature/)
@@ -162,14 +165,22 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
 `, target, ...folders], { cwd })
         return hash(await readFile(target))
       }
-      for (const name of ['release/latest.yml', 'linux-release/latest-linux.yml', 'release/SHA256SUMS', `release/${windows.archive}.blockmap`]) {
+      for (const name of ['release/latest.yml', 'linux-release/latest-linux.yml', `release/${windows.archive}.blockmap`]) {
         await writeFile(join(root, name), name)
       }
       const run = { workflow: '.github/workflows/prepare.yml', workflowCommit: 'c'.repeat(40), runId: 11, runAttempt: 2,
-        artifactId: 21, artifactSha256: await bundle(root, 'desktop-release-assets', 'release', 'macos-release', 'linux-release') }
+        artifactId: 21, artifactSha256: '' }
       const status = { conclusion: 'success', expiresAt: new Date(Date.now() + 60000).toISOString() }
-      await writeFile(join(root, 'desktop-release-assets.run.json'), JSON.stringify({ ...run, ...status, repository: base.repository, artifactName: 'desktop-release-assets' }))
-      const prepared = await desktopHandoff('prepare', root, root, { prepare: run }, base.commit, version)
+      const freeze = async (contents: string) => {
+        await writeFile(checksumPath, contents)
+        run.artifactSha256 = await bundle(root, 'desktop-release-assets', 'release', 'macos-release', 'linux-release')
+        await writeFile(join(root, 'desktop-release-assets.run.json'), JSON.stringify({ ...run, ...status, repository: base.repository, artifactName: 'desktop-release-assets' }))
+        return desktopHandoff('prepare', root, root, { prepare: run }, base.commit, version)
+      }
+      for (const invalid of ['fixture release/SHA256SUMS', `${windows.sha256}  ${windows.archive}\n`, sums.replace(mac.sha256, '0'.repeat(64)), sums.replace(mac.archive, linux.archive)]) {
+        await expect(freeze(invalid)).rejects.toThrow(/SHA256SUMS/)
+      }
+      const prepared = await freeze(sums)
       await copyFile(join(prepared.root, 'prepare.json'), join(root, 'prepare.json'))
       const producer = { workflow: '.github/workflows/offers.yml', workflowCommit: 'd'.repeat(40), runId: 12, runAttempt: 1,
         artifactId: 22, artifactSha256: await bundle(join(root, 'offers'), 'desktop-offers', '.') }
@@ -187,6 +198,7 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
       const resume = (a = prepare, b = offers) => desktopHandoff('resume', root, root, { prepare: a, offers: b }, base.commit, version, keys)
       const resumed = await resume()
       expect(await readFile(join(resumed.root, 'release', windows.archive))).toEqual(appImage(version))
+      expect(await readFile(join(resumed.root, 'release/SHA256SUMS'), 'utf8')).toBe(sums)
       await expect(resume({ ...prepare, runId: 13 })).rejects.toThrow(/approved run/)
       await expect(resume(prepare, { ...offers, artifactId: 23 })).rejects.toThrow(/approved run/)
       await writeFile(join(root, 'desktop-offers.zip'), 'changed')

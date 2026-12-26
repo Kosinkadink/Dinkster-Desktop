@@ -38,6 +38,18 @@ export async function verifyInstallers(root, source, version) {
     if (platform === 'macos') assert.match(receipt.team, /^[A-Z0-9]{10}$/)
     installers.push({ platform, arch, receipt })
   }
+  const sums = join(root, 'release/SHA256SUMS')
+  const info = await lstat(sums)
+  assert(info.isFile() && info.size <= 1024, 'Invalid SHA256SUMS')
+  const lines = (await readFile(sums, 'utf8')).split(/\r?\n/)
+  if (lines.at(-1) === '') lines.pop()
+  assert.deepEqual(
+    lines.sort(),
+    installers
+      .map(({ receipt }) => `${receipt.sha256}  ${receipt.archive}`)
+      .sort(),
+    'SHA256SUMS must match all three installers exactly',
+  )
   return installers
 }
 

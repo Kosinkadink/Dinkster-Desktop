@@ -202,6 +202,11 @@ The command reads `desktop-release-assets.zip` and its detached
 original files and a `prepare.json` inventory. Approve that record's exact
 SHA256 independently before Dinkster prepares the signed offers.
 
+Before upload, assemble `release/SHA256SUMS` with exactly one line per final
+Windows, Linux and macOS archive: lowercase SHA256, two spaces and the file
+name. Order is immaterial. A Windows-only file fails preparation. Resume and
+publication verify the original bytes without rewriting them.
+
 The approval object has a `prepare` pin: `workflow` (repo-relative path),
 `workflowCommit`, `runId`, `runAttempt`, `artifactId` and `artifactSha256`
 (raw Actions ZIP). Each `.run.json` contains those six observed fields plus

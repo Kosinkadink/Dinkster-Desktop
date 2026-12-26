@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, readFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { validateMac } from './mac-candidate.mjs'
 
@@ -108,12 +108,6 @@ if (mode === 'validate') {
   )
   await verifyUpdateFeed(join(root, 'release'), pkg.version, 'win32')
   await verifyUpdateFeed(join(root, 'linux-release'), pkg.version, 'linux')
-  writeFileSync(
-    join(root, 'release/SHA256SUMS'),
-    [windows, mac, linux]
-      .map((metadata) => `${metadata.sha256}  ${metadata.archive}\n`)
-      .join(''),
-  )
   const test = /-rc\.\d+$/.test(pkg.version)
   const channel = test ? 'rc' : 'latest'
   const files = [

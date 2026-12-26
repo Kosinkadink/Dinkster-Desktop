@@ -84,14 +84,11 @@ for (const launch of ['first-run', 'restart']) {
     assert.deepEqual(renderer.files, { nativeFolderChoice: true, reveal: false, resolvePath: false, importFile: false, importProgress: false })
     await assert.rejects(stat(join(env.DINKSTER_DESKTOP_DATA, 'projects.json')), { code: 'ENOENT' })
     if (process.env.DINKSTER_VERIFY_PUBLIC_UPDATE === '1') {
-      const update = await app.evaluate(async ({ app }) => {
-        const require = process.getBuiltinModule('node:module').createRequire(`${app.getAppPath()}/package.json`)
-        const { autoUpdater } = require('electron-updater')
-        const result = await autoUpdater.checkForUpdates()
-        return { version: result?.updateInfo.version, available: result?.isUpdateAvailable, runningVersion: app.getVersion() }
+      const update = await page.evaluate(async () => {
+        await window.dinksterDesktop.checkForUpdates()
+        return (await window.dinksterDesktop.info()).update
       })
-      assert.equal(update.version, update.runningVersion, 'The installed build must resolve its published version from the default feed')
-      assert.equal(update.available, false, 'The current published installation must be up to date')
+      assert.equal(update.state, 'current', 'The installed build must authenticate its own published offer')
       await writeFile(join(root, `${launch}-update.json`), JSON.stringify(update, null, 2))
     }
     await page.screenshot({ path: join(root, `${launch}.png`), fullPage: true })

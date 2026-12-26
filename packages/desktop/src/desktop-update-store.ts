@@ -84,6 +84,31 @@ export class DesktopUpdateStore {
     if (await readFile(path, 'utf8') !== text) throw new Error('Desktop update journal did not persist')
   }
 
+  private async readAutomaticInstall(): Promise<boolean> {
+    let value: unknown
+    try { value = JSON.parse(await readFile(join(this.options.dataDirectory, 'updates', 'preferences.json'), 'utf8')) }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+      throw new Error('Desktop update preferences are unreadable')
+    }
+    const row = value as { format?: unknown; automaticInstall?: unknown } | null
+    if (!row || row.format !== 'dinkster.desktop-preferences/1' || typeof row.automaticInstall !== 'boolean') throw new Error('Invalid Desktop update preferences')
+    return row.automaticInstall
+  }
+
+  getAutomaticInstall(): Promise<boolean> {
+    return this.writer.run(() => this.readAutomaticInstall())
+  }
+
+  setAutomaticInstall(enabled: boolean): Promise<void> {
+    return this.writer.run(async () => {
+      if (typeof enabled !== 'boolean') throw new Error('Automatic Desktop installation requires a boolean preference')
+      await writeFileAtomic(join(this.options.dataDirectory, 'updates', 'preferences.json'),
+        JSON.stringify({ format: 'dinkster.desktop-preferences/1', automaticInstall: enabled }))
+      if (await this.readAutomaticInstall() !== enabled) throw new Error('Desktop update preferences did not persist')
+    })
+  }
+
   private async verifyLocal(queued: QueuedUpdate): Promise<LocalDesktopUpdate> {
     const directory = join(this.directory, queued.digest)
     if (!(await lstat(directory)).isDirectory()) throw new Error('Desktop update directory must not be a link')
@@ -181,13 +206,14 @@ export class DesktopUpdateStore {
   }
 
   /** Called only after the native lifecycle barrier and installer readiness. */
-  beginHandoff(digest: string, explicitRetry = false): Promise<LocalDesktopUpdate> {
+  beginHandoff(digest: string, options: { readonly explicitRetry?: boolean; readonly automatic?: boolean } = {}): Promise<LocalDesktopUpdate> {
     return this.writer.run(async () => {
+      if (options.automatic && !(await this.readAutomaticInstall())) throw new Error('Automatic Desktop installation is disabled')
       const journal = await this.readJournal()
       const queued = journal.queued
       if (!queued || queued.digest !== digest || queued.digest !== journal.highest?.digest
         || queued.release !== journal.highest.release
-        || this.options.policy.currentVersion !== queued.fromVersion || (journal.attempt && !explicitRetry)) throw new Error('Desktop handoff requires a current verified queue and explicit recovery consent')
+        || this.options.policy.currentVersion !== queued.fromVersion || (journal.attempt && (!options.explicitRetry || options.automatic))) throw new Error('Desktop handoff requires a current verified queue and explicit recovery consent')
       const update = await this.verifyLocal(queued)
       await this.options.verifyPlatform(update)
       // Persist and read back before invoking any platform handoff. A returning

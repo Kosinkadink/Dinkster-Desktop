@@ -2,15 +2,18 @@
 
 import base64
 import hashlib
+import http.client
 import json
 import os
 import plistlib
 import re
 import secrets
 import shlex
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 from contextlib import contextmanager
 from pathlib import Path
@@ -226,6 +229,77 @@ def check_download(archive, work, team):
     return inventory, re.search(r'^Authority=(.+)$', details, re.M)[1]
 
 
+def smoke(archive, work, expected):
+    require(digest(archive) == expected, 'Sealed ZIP digest mismatch')
+    app = unpack(archive, work / 'startup')
+    run('codesign', '--verify', '--deep', '--strict', app)
+    run('spctl', '--assess', '--type', 'execute', app)
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 3638))  # Desktop must not adopt an existing Home.
+
+    env = {'PATH': '/usr/bin:/bin:/usr/sbin:/sbin', 'HOME': str(work), 'TMPDIR': str(work),
+           'DINKSTER_HOME': str(work / 'home'), 'DINKSTER_DESKTOP_DATA': str(work / 'desktop')}
+    events = work / 'lifecycle.log'
+    with events.open('xb') as log:
+        desktop = subprocess.Popen([app / 'Contents/MacOS/Dinkster', '--use-mock-keychain',
+                                    f'--user-data-dir={work}/profile'],
+                                   cwd=work, env=env, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=log)
+    try:
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            require(desktop.poll() is None, 'Desktop exited during startup')
+            lines = events.read_bytes().split(b'\n')[:-1]
+            records = (json.loads(line) for line in lines if line.startswith(b'{"event":'))
+            seen = {event['event'] for event in records if event.get('pid') == desktop.pid}
+            require(not seen.intersection({'startup-failed', 'renderer-gone'}), 'Desktop startup failed')
+            if {'navigation-finished', 'windows-loaded'} <= seen:
+                break
+            time.sleep(0.2)
+        else:
+            raise TimeoutError('Desktop window did not load')
+
+        record = json.loads((work / 'home/home.json').read_bytes())
+        connection = http.client.HTTPConnection('127.0.0.1', 3638, timeout=5)
+        try:
+            connection.request('GET', '/supervisor/status')
+            response = connection.getresponse()
+            require(response.status == 200, 'Home status failed')
+            status = json.load(response)
+        finally:
+            connection.close()
+        pid = record['pid']
+        require(record['url'] == 'http://127.0.0.1:3638' and status['role'] == 'home'
+                and status['protocol'] == 1 and status['instance'] and status['supervisor']['pid'] == pid
+                and int(run('/bin/ps', '-p', str(pid), '-o', 'ppid=')) == desktop.pid,
+                'Desktop does not own Home')
+    finally:
+        if desktop.poll() is None:
+            try:
+                subprocess.run(['/usr/bin/swift', '-module-cache-path', work / 'swift-cache', '-e',
+                                'import AppKit; guard let app = NSRunningApplication(processIdentifier: '
+                                f'{desktop.pid}), app.bundleIdentifier == "com.dinkster.desktop", '
+                                'app.terminate() else { exit(1) }'],
+                               check=True, timeout=90, env=env, capture_output=True)
+                desktop.wait(timeout=30)
+            finally:
+                if desktop.poll() is None:
+                    desktop.kill()
+                    desktop.wait(timeout=10)
+    require(desktop.returncode == 0 and b'"event":"shutdown-exit"' in events.read_bytes(),
+            'Desktop did not quit cleanly')
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.2)
+    else:
+        raise TimeoutError('Home survived Desktop quit')
+    print('Signed ZIP passed primary window, owned Home and clean shutdown checks')
+
+
 if __name__ == '__main__':
     os.umask(0o077)
     mode = sys.argv[1]
@@ -235,10 +309,12 @@ if __name__ == '__main__':
     output = Path('macos-release')
     archive = output / name
     team = os.environ.get('MAC_TEAM', '')
-    require(mode == 'adhoc' or re.fullmatch('[A-Z0-9]{10}', team), 'Missing team')
+    require(mode in ('adhoc', 'smoke') or re.fullmatch('[A-Z0-9]{10}', team), 'Missing team')
     with tempfile.TemporaryDirectory() as temp:
         work = Path(temp)
-        if mode == 'verify':
+        if mode == 'smoke':
+            smoke(archive, work.resolve(), sys.argv[2])
+        elif mode == 'verify':
             inventory, signer = check_download(archive, work, team)
             metadata = json.loads((output / 'desktop-macos-release.json').read_text())
             require(signer == metadata['signer'] and digest(archive) == metadata['sha256'], 'Candidate mismatch')

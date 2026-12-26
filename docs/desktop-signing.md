@@ -306,6 +306,12 @@ get JIT. The signed ZIP must be Accepted by Apple. The job staples the app,
 rebuilds the ZIP with ditto and checks an extracted copy, including tool
 signatures and rejection after modification. An outage stops the job.
 
+After sealing, a separate step checks the final ZIP digest and extracts a fresh
+copy on the disposable Mac. Desktop uses a mock keychain and receives only
+isolated data paths and the system search path. Upload requires a loaded
+primary window, a live Home child and a clean quit of both processes. Test
+browser quarantine, real Keychain behavior and MPS separately on Apple Silicon.
+
 The repository is public. Only encrypted signed bytes and evidence go into
 `desktop-mac-candidate`. Download that artifact, unpack its `candidate.bin`
 outside the checkout and use Node 26.15.1 on the private setup Mac:

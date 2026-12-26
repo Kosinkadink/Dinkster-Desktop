@@ -104,13 +104,16 @@ def sign(path, flags, entitlements=None):
     run('codesign', '--force', '--options', 'runtime', *flags, *options, path)
 
 
-def verify(path, team):
+def verify(path, team, *, notarized=False):
     # Without the leading '=', codesign reads the requirement as a filename.
     requirement = ('anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists '
                    f'and certificate leaf[subject.OU] = "{team}"')
+    if notarized:
+        requirement += ' and notarized'
     run('codesign', '--verify', '--strict', '--all-architectures', '-R', '=' + requirement, path)
     details = run('codesign', '-dvvv', path)
-    require(re.search(r'flags=.*\bruntime\b', details) and 'Timestamp=' in details, 'Missing hardened runtime or timestamp')
+    require(re.search(r'^CodeDirectory .*flags=.*\bruntime\b', details, re.M)
+            and re.search(r'^Timestamp=.+', details, re.M), 'Missing hardened runtime or timestamp')
     return details
 
 
@@ -137,29 +140,42 @@ def tools(app, work, team, flags=None):
             and digest(archive) == row['sha256'], 'Tools pin mismatch')
     data = json.loads(manifest.read_text())
     require(mac_row(data) == row and data['commit'] == pin['commit'], 'Tools manifest mismatch')
-    payload = work / 'payload'
-    with zipfile.ZipFile(archive) as original:
-        members = original.infolist()
-        original.extractall(payload)
-        for entry in members:
-            (payload / entry.filename).chmod((entry.external_attr >> 16) & 0o777)
-    files = list(native_files(payload))
-    names = [str(p.relative_to(payload)) for p in files]
-    require({'python/bin/python3', 'python/bin/uv', 'python/bin/uvx'} <= set(names), 'Missing native tools')
-    if flags is None:
-        for path in files:
-            verify(path, team)
-    else:
-        for path in files:
-            sign(path, flags)
-        with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as output:
-            for entry in members:
-                output.write(payload / entry.filename, entry.filename)
+    names = tools_payload(archive, work, team, flags, archive)
+    if flags is not None:
         update(row, archive)
         mac_row(data).update(row)
         manifest.write_text(json.dumps(data) + '\n')
         update(pin['manifest'], manifest)
         sealed.write_text(json.dumps(pin) + '\n')
+    return names
+
+
+def tools_payload(archive, work, team, flags, target, *, notarized=False):
+    payload = work / 'payload'
+    with zipfile.ZipFile(archive) as original:
+        members = original.infolist()
+        for entry in members:
+            path = Path(entry.filename)
+            mode = entry.external_attr >> 16
+            require(path.parts[:1] == ('python',) and '..' not in path.parts and str(path) == entry.filename
+                    and '\\' not in entry.filename and mode & 0o170000 == 0o100000, 'Invalid tools member')
+            dest = payload / path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with dest.open('xb') as stream:
+                stream.write(original.read(entry))
+            dest.chmod(mode & 0o777)
+    files = list(native_files(payload))
+    names = [str(p.relative_to(payload)) for p in files]
+    require({'python/bin/python3', 'python/bin/uv', 'python/bin/uvx'} <= set(names), 'Missing native tools')
+    if flags is None:
+        for path in files:
+            verify(path, team, notarized=notarized)
+    else:
+        for path in files:
+            sign(path, flags)
+        with zipfile.ZipFile(target, 'w', zipfile.ZIP_DEFLATED) as output:
+            for entry in members:
+                output.write(payload / entry.filename, entry.filename)
     return names
 
 
@@ -198,15 +214,72 @@ def unpack(archive, work):
 def notarize(app, work, archive):
     candidate = work / 'submission.zip'
     pack(app, candidate)
+    apple = submit(candidate, work)
+    run('xcrun', 'stapler', 'staple', app)
+    pack(app, archive)
+    return apple
+
+
+def submit(candidate, work):
     key = work / 'notary.p8'
     key.write_bytes(base64.b64decode(os.environ.pop('NOTARY_BASE64'), validate=True))
     response = json.loads(run('xcrun', 'notarytool', 'submit', candidate, '--key', key,
                               '--key-id', os.environ['NOTARY_ID'], '--issuer', os.environ['NOTARY_ISSUER'],
                               '--wait', '--timeout', '30m', '--output-format', 'json'))
     require(response['status'] == 'Accepted', 'Apple did not accept this submission')
-    run('xcrun', 'stapler', 'staple', app)
-    pack(app, archive)
     return {'id': response['id'], 'status': response['status'], 'submittedSha256': digest(candidate)}
+
+
+def check_supervisor(archive, wheel):
+    with zipfile.ZipFile(archive) as payload, zipfile.ZipFile(wheel) as source:
+        [home] = [name for name in payload.namelist() if name.endswith('/site-packages/dinkster_supervisor/home.py')]
+        prefix = home.removesuffix('dinkster_supervisor/home.py')
+        require('dinkster_supervisor/home.py' in source.namelist(), 'Missing Home in supervisor wheel')
+        for name in source.namelist():
+            # Installers rewrite RECORD. The supervisor wheel itself is pure Python.
+            if not name.endswith(('.dist-info/RECORD', '/')):
+                require(source.read(name) == payload.read(prefix + name), 'Supervisor wheel differs from tools')
+
+
+def standalone(mode, raw, wheel, output, work, team):
+    commit = os.environ['TOOLS_COMMIT']
+    require(re.fullmatch('[0-9a-f]{40}', commit) and re.fullmatch('[A-Z0-9]{10}', team), 'Invalid source or team')
+    require(raw.name == 'dinkster-tools-macos-arm64.zip' and wheel.match('dinkster_supervisor-*.whl'),
+            'Unexpected tools inputs')
+    archive = output / raw.name
+    receipt = output / 'mac-tools-evidence.json'
+    evidence = dict(schema='dinkster.mac-tools/1', commit=commit, wheel=dict(name=wheel.name, sha256=digest(wheel)),
+                    rawSha256=digest(raw), archive=raw.name, team=team)
+    if mode == 'sign-tools':
+        check_supervisor(raw, wheel)
+        output.mkdir()
+        with identity(work, team) as (flags, _):
+            tools_payload(raw, work, team, flags, archive)
+        # Standalone ZIPs cannot be stapled. Ship exactly the bytes Apple accepted.
+        apple = submit(archive, work)
+    else:
+        recorded = json.loads(receipt.read_text())
+        apple = recorded['apple']
+    update(evidence, archive)
+    require(apple['status'] == 'Accepted' and re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', apple['id'], re.I)
+            and apple['submittedSha256'] == evidence['sha256'] != evidence['rawSha256'],
+            'Missing Apple acceptance for this ZIP')
+    evidence['apple'] = apple
+    if mode == 'verify-tools':
+        require(evidence == recorded, 'Standalone tools provenance mismatch')
+        check_supervisor(archive, wheel)
+    relocated = work / 'relocated Home tools'
+    tools_payload(archive, relocated, team, None, None, notarized=True)
+    if mode == 'sign-tools':
+        receipt.write_text(json.dumps(evidence, indent=2) + '\n')
+    else:
+        # Only the independent job without signing authority executes the payload.
+        require(not any(name in os.environ for name in ('P12_BASE64', 'P12_PASSWORD', 'NOTARY_BASE64', 'CANDIDATE_KEY')),
+                'Run relocation checks in an isolated credential-free job')
+        binary = relocated / 'payload/python/bin'
+        run(binary / 'python3', '-I', '-m', 'dinkster_supervisor.environment', '--help')
+        run(binary / 'uv', '--version')
+        run(binary / 'uvx', '--version')
 
 
 def check_download(archive, work, team):
@@ -230,6 +303,10 @@ if __name__ == '__main__':
     os.umask(0o077)
     mode = sys.argv[1]
     child_env = {key: os.environ[key] for key in ('HOME', 'PATH', 'TMPDIR', 'USER', 'DEVELOPER_DIR') if key in os.environ}
+    if mode in ('sign-tools', 'verify-tools'):
+        with tempfile.TemporaryDirectory() as temp:
+            standalone(mode, *map(Path, sys.argv[2:]), Path(temp), os.environ['MAC_TEAM'])
+        sys.exit(0)
     version = json.loads(Path('packages/desktop/package.json').read_text())['version']
     name = f'Dinkster-{version}-macos-arm64.zip'
     output = Path('macos-release')

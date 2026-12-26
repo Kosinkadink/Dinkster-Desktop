@@ -193,6 +193,36 @@ receipts, component pins and archive bytes offline. The release script requires
 that same set before uploading anything. It cannot publish from the installer
 artifact alone. The producer handoff is not automated yet.
 
+### Offline handoff
+
+Run `node scripts/desktop-handoff.mjs prepare INPUT OUTPUT APPROVAL.json`
+from the reviewed source checkout. Use an existing private output directory.
+The command reads `desktop-release-assets.zip` and its detached
+`desktop-release-assets.run.json`. It writes a fresh directory with the ten
+original files and a `prepare.json` inventory. Approve that record's exact
+SHA256 independently before Dinkster prepares the signed offers.
+
+The approval object has a `prepare` pin: `workflow` (repo-relative path),
+`workflowCommit`, `runId`, `runAttempt`, `artifactId` and `artifactSha256`
+(raw Actions ZIP). Each `.run.json` contains those six observed fields plus
+`repository`, `artifactName`, `conclusion` and `expiresAt` (UTC timestamp).
+Obtain that evidence from the successful run and its producing job's upload
+output, never from the ZIP or a name search. The offline command compares
+these inputs; it cannot authenticate Actions or obtain approval itself.
+
+For `resume`, use the same command with the original ZIP and run evidence,
+`prepare.json`, `desktop-offers.zip` (three flat envelopes),
+`desktop-offers.run.json` and `offers.json`. Add the `offers` pin for the
+Dinkster run, including the approved `release` number. Both pins now require
+`recordSha256` for their respective detached records. Each record uses compact
+sorted ASCII JSON without a final newline and includes the six pin fields,
+repository, artifact name, Desktop `sourceCommit`, `tag` and `files` mapping
+each path to `size` and `sha256`. The return adds `channel`, `release` and
+`prepareSha256` over the exact prepare record. Resume extracts both ZIPs anew,
+checks all files and installed-client signatures, and returns a fresh tree.
+Do not rebuild, re-sign, or substitute another run on failure. This check
+neither invokes native signing nor publishes a release.
+
 Published update verification pairs builds on the same channel that carry
 the `Dinkster-<version>-` installer name. The first such build establishes
 the clean-install baseline for that platform and channel.

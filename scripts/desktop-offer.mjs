@@ -11,6 +11,36 @@ import pkg from '../packages/desktop/package.json' with { type: 'json' }
 import tools from '../packages/desktop/src/environment-tools-release.json' with { type: 'json' }
 import frontend from './frontend-release.json' with { type: 'json' }
 
+export async function verifyInstallers(root, source, version) {
+  const installers = []
+  for (const [platform, arch, folder, suffix] of [
+    ['windows', 'x64', 'release', '-Setup.exe'],
+    ['linux', 'x64', 'linux-release', '-linux-x86_64.AppImage'],
+    ['macos', 'arm64', 'macos-release', '-macos-arm64.zip'],
+  ]) {
+    const location = join(root, folder)
+    const metadata = join(location, `desktop-${folder}.json`)
+    assert((await lstat(location)).isDirectory())
+    assert((await lstat(metadata)).isFile())
+    const receipt = JSON.parse(await readFile(metadata, 'utf8'))
+    assert.equal(receipt.repository, 'Kosinkadink/Dinkster-Desktop')
+    assert.equal(receipt.version, version)
+    assert.equal(receipt.commit, source)
+    assert.equal(receipt.archive, `Dinkster-${version}${suffix}`)
+    const archive = join(location, receipt.archive)
+    const file = await lstat(archive)
+    assert(file.isFile() && file.size > 0 && file.size === receipt.size)
+    assert.equal(await sha256(archive), receipt.sha256)
+    assert.deepEqual(receipt.tools, tools)
+    assert.deepEqual(receipt.frontend, frontend)
+    if (platform === 'windows') assert.match(receipt.publisher, /.+/)
+    else assert.deepEqual(receipt.platform, { os: platform, arch })
+    if (platform === 'macos') assert.match(receipt.team, /^[A-Z0-9]{10}$/)
+    installers.push({ platform, arch, receipt })
+  }
+  return installers
+}
+
 // The channel publisher signs the final bytes, after native signing. Reuse
 // the installed client's parser and public root, never keys from the bundle.
 export async function verifyReleaseOffers(
@@ -18,17 +48,15 @@ export async function verifyReleaseOffers(
   source,
   version,
   keys = DESKTOP_OFFER_KEYS,
+  expectedRelease,
 ) {
   const channel = version.includes('-rc.') ? 'rc' : 'stable'
   const directory = join(root, 'offers')
   assert((await lstat(directory)).isDirectory())
   const paths = []
   let shared
-  for (const [platform, arch, folder] of [
-    ['windows', 'x64', 'release'],
-    ['linux', 'x64', 'linux-release'],
-    ['macos', 'arm64', 'macos-release'],
-  ]) {
+  const installers = await verifyInstallers(root, source, version)
+  for (const { platform, arch, receipt } of installers) {
     const name = `desktop-${channel}-${platform}-${arch}.json`
     const path = join(directory, name)
     const info = await lstat(path)
@@ -40,30 +68,15 @@ export async function verifyReleaseOffers(
     )
     assert.equal(offer.version, version)
     assert.equal(offer.commit, source)
-    const location = join(root, folder)
-    const metadata = join(location, `desktop-${folder}.json`)
-    assert((await lstat(location)).isDirectory())
-    assert((await lstat(metadata)).isFile())
-    const receipt = JSON.parse(await readFile(metadata, 'utf8'))
-    assert.equal(receipt.repository, offer.repository)
-    assert.equal(receipt.version, version)
-    assert.equal(receipt.commit, source)
+    if (expectedRelease !== undefined)
+      assert.equal(offer.release, expectedRelease)
     assert.equal(offer.archive, receipt.archive)
     assert.equal(offer.size, receipt.size)
     assert.equal(offer.sha256, receipt.sha256)
-    const archive = join(root, folder, offer.archive)
-    const file = await lstat(archive)
-    assert(file.isFile() && file.size === offer.size)
-    assert.equal(await sha256(archive), offer.sha256)
-    assert.deepEqual(receipt.tools, tools)
-    assert.deepEqual(receipt.frontend, frontend)
-    if (platform === 'windows') {
+    if (platform === 'windows')
       assert.equal(offer.publisher.identity, receipt.publisher)
-    } else {
-      assert.deepEqual(receipt.platform, { os: platform, arch })
-      if (platform === 'macos')
-        assert.equal(offer.publisher.identity, receipt.team)
-    }
+    if (platform === 'macos')
+      assert.equal(offer.publisher.identity, receipt.team)
     const { release, notes, compatibility } = offer
     assert.deepEqual(compatibility.frontend, {
       version: frontend.version,

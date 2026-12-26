@@ -1,8 +1,10 @@
+import { execFileSync } from 'node:child_process'
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
-import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { desktopHandoff } from '../../../scripts/desktop-handoff.mjs'
 import { verifyReleaseOffers } from '../../../scripts/desktop-offer.mjs'
 import frontend from '../../../scripts/frontend-release.json' with { type: 'json' }
 import tools from '../src/environment-tools-release.json' with { type: 'json' }
@@ -103,6 +105,49 @@ describe('independently signed Desktop offers', () => {
     const check = () => verifyReleaseOffers(root, base.commit, version, keys)
     expect(await check()).toEqual([windows, linux, mac].map(path))
     await expect(verifyReleaseOffers(root, base.commit, version)).rejects.toThrow(/signature/)
+    if (channel === 'stable') {
+      const hash = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex')
+      const bundle = async (cwd: string, name: string, ...folders: string[]) => {
+        const target = join(root, `${name}.zip`)
+        execFileSync(process.platform === 'win32' ? 'python' : 'python3', ['-c', `
+import pathlib, sys, zipfile
+with zipfile.ZipFile(sys.argv[1], 'w') as archive:
+    for folder in sys.argv[2:]:
+        for path in pathlib.Path(folder).rglob('*'):
+            if path.is_file(): archive.write(path)
+`, target, ...folders], { cwd })
+        return hash(await readFile(target))
+      }
+      for (const name of ['release/latest.yml', 'linux-release/latest-linux.yml', 'release/SHA256SUMS', `release/${windows.archive}.blockmap`]) {
+        await writeFile(join(root, name), name)
+      }
+      const run = { workflow: '.github/workflows/prepare.yml', workflowCommit: 'c'.repeat(40), runId: 11, runAttempt: 2,
+        artifactId: 21, artifactSha256: await bundle(root, 'desktop-release-assets', 'release', 'macos-release', 'linux-release') }
+      const status = { conclusion: 'success', expiresAt: new Date(Date.now() + 60000).toISOString() }
+      await writeFile(join(root, 'desktop-release-assets.run.json'), JSON.stringify({ ...run, ...status, repository: base.repository, artifactName: 'desktop-release-assets' }))
+      const prepared = await desktopHandoff('prepare', root, root, { prepare: run }, base.commit, version)
+      await copyFile(join(prepared.root, 'prepare.json'), join(root, 'prepare.json'))
+      const producer = { workflow: '.github/workflows/offers.yml', workflowCommit: 'd'.repeat(40), runId: 12, runAttempt: 1,
+        artifactId: 22, artifactSha256: await bundle(join(root, 'offers'), 'desktop-offers', '.') }
+      await writeFile(join(root, 'desktop-offers.run.json'), JSON.stringify({ ...producer, ...status, repository: 'Kosinkadink/Dinkster', artifactName: 'desktop-offers' }))
+      const files: Record<string, { size: number; sha256: string }> = {}
+      for (const name of await readdir(join(root, 'offers'))) {
+        const bytes = await readFile(join(root, 'offers', name))
+        files[name] = { size: bytes.length, sha256: hash(bytes) }
+      }
+      const record = canonicalDesktopJson({ ...producer, repository: 'Kosinkadink/Dinkster', artifactName: 'desktop-offers',
+        files, channel, release: 20, sourceCommit: base.commit, tag: `desktop-v${version}`, prepareSha256: prepared.prepareSha256 })
+      await writeFile(join(root, 'offers.json'), record)
+      const prepare = { ...run, recordSha256: prepared.prepareSha256 }
+      const offers = { ...producer, release: 20, recordSha256: hash(record) }
+      const resume = (a = prepare, b = offers) => desktopHandoff('resume', root, root, { prepare: a, offers: b }, base.commit, version, keys)
+      const resumed = await resume()
+      expect(await readFile(join(resumed.root, 'release', windows.archive))).toEqual(appImage(version))
+      await expect(resume({ ...prepare, runId: 13 })).rejects.toThrow(/approved run/)
+      await expect(resume(prepare, { ...offers, artifactId: 23 })).rejects.toThrow(/approved run/)
+      await writeFile(join(root, 'desktop-offers.zip'), 'changed')
+      await expect(resume()).rejects.toThrow(/Changed Actions ZIP/)
+    }
     await writeFile(path(mac), signDesktopOffer({ ...mac, release: 21 }, privateKey))
     await expect(check()).rejects.toThrow(/Mixed/)
     await writeFile(path(mac), signDesktopOffer(mac, privateKey))

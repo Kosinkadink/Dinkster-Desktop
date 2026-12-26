@@ -183,6 +183,16 @@ channel, release sequence, compatibility, size and SHA256. Windows also checks
 the installed publisher and timestamp. Apple Silicon requires a matching
 Developer ID, a stapled ticket and successful system policy checks.
 
+Only Dinkster channel publication signs Desktop offers. Desktop never takes
+the channel private key. Sign the final installers once: rebuilding after
+approval changes the bytes. Place the three canonical envelopes in `offers/`
+beside `release/`, `linux-release/` and `macos-release/` in the extracted
+`desktop-release-assets` tree. From the matching Desktop source checkout,
+run `node scripts/desktop-offer.mjs release-assets` to check the signatures,
+receipts, component pins and archive bytes offline. The release script requires
+that same set before uploading anything. It cannot publish from the installer
+artifact alone. The producer handoff is not automated yet.
+
 Published update verification pairs builds on the same channel that carry
 the `Dinkster-<version>-` installer name. The first such build establishes
 the clean-install baseline for that platform and channel.

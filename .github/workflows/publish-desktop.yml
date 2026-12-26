@@ -182,7 +182,8 @@ jobs:
           $pin = Get-Content packages/desktop/src/environment-tools-release.json -Raw | ConvertFrom-Json
           $installer = Get-Item packages/desktop/release/*-Setup.exe
           $hash = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash.ToLower()
-          @{ repository = 'Kosinkadink/Dinkster-Desktop'; commit = $env:DESKTOP_SOURCE_COMMIT; version = $package.version; tools = $pin; archive = $installer.Name; sha256 = $hash; size = $installer.Length } | ConvertTo-Json -Depth 8 | Set-Content packages/desktop/release/desktop-release.json
+          $publisher = (Get-AuthenticodeSignature -LiteralPath $installer.FullName).SignerCertificate.Subject
+          @{ repository = 'Kosinkadink/Dinkster-Desktop'; commit = $env:DESKTOP_SOURCE_COMMIT; version = $package.version; tools = $pin; archive = $installer.Name; sha256 = $hash; size = $installer.Length; publisher = $publisher } | ConvertTo-Json -Depth 8 | Set-Content packages/desktop/release/desktop-release.json
           "$hash  $($installer.Name)" | Set-Content packages/desktop/release/SHA256SUMS
       - name: Keep the signed installer
         uses: actions/upload-artifact@v6

@@ -20,8 +20,9 @@ async function run(command: string, args: string[]): Promise<string> {
 }
 
 async function signature(path: string, requirement: string, deep = false): Promise<string> {
+  // Without the leading '=', codesign reads the requirement as a filename.
   await run('/usr/bin/codesign', ['--verify', '--strict', '--all-architectures',
-    ...(deep ? ['--deep'] : []), '-R', requirement, path])
+    ...(deep ? ['--deep'] : []), '-R', `=${requirement}`, path])
   const details = await run('/usr/bin/codesign', ['-dvvv', path])
   if (!/^CodeDirectory .*flags=.*\bruntime\b/m.test(details) || !/^Timestamp=.+/m.test(details)) {
     throw new Error('Mac updates require hardened runtime and a secure signing timestamp')

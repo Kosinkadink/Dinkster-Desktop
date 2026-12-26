@@ -86,8 +86,7 @@ export class ShellUpdater {
         // calls that may contact authorities. Handoff rechecks native trust.
         const recovery = await this.store.reconcile()
         if (recovery.state === 'recovery') return this.setStatus('failed', recovery.detail)
-        if (recovery.state === 'ready') return this.setStatus('ready', `Dinkster ${recovery.update.offer.version} is verified locally. Restart coordination is required before installation.`,
-          { version: recovery.update.offer.version, releaseNotes: recovery.update.offer.notes, downloadedBytes: recovery.update.offer.size, totalBytes: recovery.update.offer.size })
+        if (recovery.state === 'ready') return this.ready(recovery.update)
         if (recovery.state === 'health-required') {
           this.awaitingHealth = true
           if (recovery.update.offer.commit !== this.options.installedCommit) return this.setStatus('failed', 'The running Desktop build differs from its staged handoff; use a trusted installer to repair it')
@@ -142,12 +141,11 @@ export class ShellUpdater {
             this.setStatus('downloading', detail, { version: offer.version, releaseNotes: offer.notes, downloadedBytes: received, totalBytes: offer.size })
           })
       })
-      return this.setStatus('ready', `Dinkster ${update.offer.version} is verified locally. Restart coordination is required before installation.`,
-        { version: update.offer.version, releaseNotes: update.offer.notes, downloadedBytes: update.offer.size, totalBytes: update.offer.size })
+      return this.ready(update)
     } catch {
-      if (retained.state === 'ready' && (await this.store.reconcile()).state === 'ready') {
-        const { state: _state, detail: _detail, ...metadata } = retained
-        return this.setStatus('ready', 'The verified local update is still ready. Unable to discover a newer release; retry later.', metadata)
+      if (retained.state === 'ready' || retained.state === 'blocked') {
+        const recovery = await this.store.reconcile()
+        if (recovery.state === 'ready') return this.ready(recovery.update, 'The verified local update is still ready. Unable to discover a newer release; retry later.')
       }
       return this.setStatus('failed', 'Unable to verify a signed Desktop offer or its complete update. Dinkster will keep running; retry or use a trusted installer.')
     } finally { if (discovery) await rm(discovery, { recursive: true, force: true }) }
@@ -183,10 +181,13 @@ export class ShellUpdater {
     await this.store.confirmHealthy(recovery.update.digest, attempt, revalidate)
     this.awaitingHealth = false
     const next = await this.store.reconcile()
-    if (next.state === 'ready') this.setStatus('ready', `Dinkster ${next.update.offer.version} is verified locally. Restart coordination is required before installation.`,
-      { version: next.update.offer.version, releaseNotes: next.update.offer.notes, downloadedBytes: next.update.offer.size, totalBytes: next.update.offer.size })
+    if (next.state === 'ready') this.ready(next.update)
     else if (next.state === 'recovery') this.setStatus('failed', next.detail)
     else this.setStatus('current', 'Desktop, Home, editor and project health confirmed')
+  }
+
+  private ready({ offer }: LocalDesktopUpdate, detail = `Dinkster ${offer.version} is verified locally. Restart coordination is required before installation.`): ShellUpdateStatus {
+    return this.setStatus('ready', detail, { version: offer.version, releaseNotes: offer.notes, downloadedBytes: offer.size, totalBytes: offer.size })
   }
 
   private setStatus(state: ShellUpdateStatus['state'], detail: string, metadata: Omit<ShellUpdateStatus, 'state' | 'detail'> = {}): ShellUpdateStatus {

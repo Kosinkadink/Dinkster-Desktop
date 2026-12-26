@@ -284,8 +284,8 @@ describe.skipIf(process.platform !== 'linux')('AppImage atomic replacement', () 
       autoDownload: false, autoInstallOnAppQuit: false, disableWebInstaller: true, disableDifferentialDownload: true, setFeedURL() {} },
       currentVersion: '1.0.0', installedExecutable: process.execPath, packaged: true,
       offerPolicy: policy(), dataDirectory: root, updateFeed: `http://127.0.0.1:${address.port}` }
+    const shell = new ShellUpdater(options)
     try {
-      const shell = new ShellUpdater(options)
       await expect(shell.start()).resolves.toMatchObject({ state: 'idle' })
       expect(requests).toEqual([])
       await expect(shell.check()).resolves.toMatchObject({ state: 'failed' })
@@ -293,11 +293,12 @@ describe.skipIf(process.platform !== 'linux')('AppImage atomic replacement', () 
       envelope = signDesktopOffer(offer(), privateKey)
       await expect(shell.check()).resolves.toMatchObject({ state: 'ready' })
       expect(requests.at(-1)).toBe('/Dinkster-2.0.0-linux-x86_64.AppImage')
-      expect((await shell.install()).state).toBe('blocked')
+      await expect(shell.install(async () => { throw new Error('Restart postponed') })).resolves.toMatchObject({ state: 'blocked', detail: 'Restart postponed' })
     } finally {
       server.closeAllConnections()
       await new Promise<void>((resolve) => server.close(() => resolve()))
     }
+    await expect(shell.check()).resolves.toMatchObject({ state: 'ready', version: '2.0.0', releaseNotes: offer().notes })
     await expect(new ShellUpdater(options).start()).resolves.toMatchObject({ state: 'ready' })
   })
 

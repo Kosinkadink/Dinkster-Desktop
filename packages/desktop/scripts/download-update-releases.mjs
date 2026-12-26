@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import { lt, rcompare, valid } from 'semver'
+import { DESKTOP_OFFER_KEYS, verifyDesktopOffer } from '../src/desktop-offer.ts'
 import { verifyUpdateFeed } from './verify-update-feed.mjs'
 
 const repository = 'Kosinkadink/Dinkster-Desktop'
@@ -17,6 +18,8 @@ const channel = version.includes('-rc.') ? 'rc' : 'latest'
 const linux = process.platform === 'linux'
 const metadataName = linux ? 'desktop-linux-release.json' : 'desktop-release.json'
 const manifestName = `${channel}${linux ? '-linux' : ''}.yml`
+const platform = linux ? 'linux' : 'windows'
+const offerName = `desktop-${channel === 'rc' ? 'rc' : 'stable'}-${platform}-x64.json`
 const gh = (...args) => execFileSync('gh', args, { encoding: 'utf8' })
 const releases = []
 for (let page = 1; ; page += 1) {
@@ -31,7 +34,8 @@ function eligible(release) {
   const candidate = release.tag_name?.slice('desktop-v'.length)
   return !release.draft && release.tag_name?.startsWith('desktop-v') && valid(candidate)
     && (candidate.includes('-rc.') ? 'rc' : 'latest') === channel
-    && [metadataName, manifestName, archiveName(candidate)].every((name) => release.assets.some((asset) => asset.name === name))
+    && release.prerelease === (channel === 'rc')
+    && [metadataName, manifestName, offerName, archiveName(candidate)].every((name) => release.assets.some((asset) => asset.name === name))
 }
 const current = releases.find((release) => release.tag_name === tag)
 assert(current && eligible(current), 'The newly published platform update feed must exist')
@@ -44,7 +48,7 @@ async function download(release, folder) {
   await mkdir(directory)
   const releaseVersion = release.tag_name.slice('desktop-v'.length)
   const archive = archiveName(releaseVersion)
-  for (const name of [metadataName, archive, ...(!linux ? [`${archive}.blockmap`] : []), manifestName]) {
+  for (const name of [metadataName, offerName, archive, ...(!linux ? [`${archive}.blockmap`] : []), manifestName]) {
     assert.equal(basename(name), name)
     const asset = release.assets.find((item) => item.name === name)
     assert(asset, `Missing published asset ${name}`)
@@ -63,6 +67,15 @@ async function download(release, folder) {
   const bytes = await readFile(join(directory, archive))
   assert.equal(metadata.size, bytes.length)
   assert.equal(metadata.sha256, createHash('sha256').update(bytes).digest('hex'))
+  const offer = verifyDesktopOffer(await readFile(join(directory, offerName), 'utf8'), {
+    currentVersion: releaseVersion, platform, arch: 'x64', keys: DESKTOP_OFFER_KEYS,
+  }, true)
+  assert.equal(offer.version, releaseVersion)
+  assert.equal(offer.commit, commit)
+  assert.equal(offer.archive, archive)
+  assert.equal(offer.sha256, metadata.sha256)
+  assert.equal(offer.size, metadata.size)
+  if (!linux) assert.equal(offer.publisher.identity, metadata.publisher)
   await verifyUpdateFeed(directory, releaseVersion, linux ? 'linux' : 'win32')
   return { directory, archive, version: releaseVersion, commit, tag: release.tag_name }
 }

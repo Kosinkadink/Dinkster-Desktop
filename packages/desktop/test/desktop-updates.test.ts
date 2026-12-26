@@ -1,11 +1,11 @@
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
-import { execFile } from 'node:child_process'
 import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { promisify } from 'node:util'
+import { verifyReleaseOffers } from '../../../scripts/desktop-offer.mjs'
+import frontend from '../../../scripts/frontend-release.json' with { type: 'json' }
+import tools from '../src/environment-tools-release.json' with { type: 'json' }
 import { afterEach, describe, expect, it } from 'vitest'
 import { activateAppImageSwap, prepareAppImageSwap, restoreAppImageSwap, verifyAppImage } from '../src/appimage-update.js'
 import { canonicalDesktopJson, DESKTOP_OFFER_KEYS, desktopKeyId, signDesktopOffer, verifyDesktopOffer, type DesktopOffer, type DesktopOfferPolicy } from '../src/desktop-offer.js'
@@ -82,23 +82,32 @@ function shellUpdater(root: string, updateFeed?: string): ShellUpdater {
 }
 
 describe('independently signed Desktop offers', () => {
-  it('produces an offline offer from actual archive bytes using only an isolated fixture key', async () => {
+  it.each(['2.0.0', '2.0.0-rc.1'])('binds all signed offers to the same final %s archives and pins', async (version) => {
     const root = await directory()
-    const { archive: name, size: _size, sha256: _sha256, ...metadata } = offer()
-    const archive = join(root, name)
-    const key = join(root, 'fixture-key.pem')
-    const input = join(root, 'metadata.json')
-    const output = join(root, 'offer.json')
-    await writeFile(archive, appImage('2.0.0'))
-    await writeFile(key, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 })
-    await writeFile(input, JSON.stringify(metadata))
-    const producer = fileURLToPath(new URL('../../../scripts/desktop-offer.mjs', import.meta.url))
-    await promisify(execFile)(process.execPath, ['--import', 'tsx', producer, input, archive, output],
-      { timeout: 10_000, env: { ...process.env, DINKSTER_DESKTOP_OFFER_KEY_FILE: key } })
-    expect(verifyDesktopOffer(await readFile(output, 'utf8'), policy())).toEqual(offer())
-    await expect(promisify(execFile)(process.execPath, ['--import', 'tsx', producer, input, archive, output],
-      { timeout: 10_000, env: { ...process.env, DINKSTER_DESKTOP_OFFER_KEY_FILE: key } })).rejects.toThrow()
-    expect(verifyDesktopOffer(await readFile(output, 'utf8'), policy())).toEqual(offer())
+    await mkdir(join(root, 'offers'))
+    const channel = version.includes('-rc.') ? 'rc' : 'stable'
+    const base = offer(20, version)
+    const compatibility = { ...base.compatibility, frontend: { version: frontend.version, sha256: frontend.sha256 }, tools: { manifestSha256: tools.manifest.sha256 } }
+    const linux: DesktopOffer = { ...base, channel, compatibility }
+    const windows: DesktopOffer = { ...linux, platform: 'windows', archive: `Dinkster-${version}-Setup.exe`, publisher: { kind: 'authenticode', identity: 'CN=Fixture' } }
+    const mac: DesktopOffer = { ...linux, platform: 'macos', arch: 'arm64', archive: `Dinkster-${version}-macos-arm64.zip`, publisher: { kind: 'apple-team', identity: 'ABC1234567' } }
+    const path = (row: DesktopOffer) => join(root, 'offers', `desktop-${channel}-${row.platform}-${row.arch}.json`)
+    for (const [folder, row] of [['release', windows], ['linux-release', linux], ['macos-release', mac]] as const) {
+      await mkdir(join(root, folder))
+      await writeFile(join(root, folder, row.archive), appImage(version))
+      const receipt = row === windows ? { ...row, publisher: windows.publisher.identity }
+        : { ...row, platform: { os: row.platform, arch: row.arch }, team: mac.publisher.identity }
+      await writeFile(join(root, folder, `desktop-${folder}.json`), JSON.stringify({ ...receipt, frontend, tools }))
+      await writeFile(path(row), signDesktopOffer(row, privateKey))
+    }
+    const check = () => verifyReleaseOffers(root, base.commit, version, keys)
+    expect(await check()).toEqual([windows, linux, mac].map(path))
+    await expect(verifyReleaseOffers(root, base.commit, version)).rejects.toThrow(/signature/)
+    await writeFile(path(mac), signDesktopOffer({ ...mac, release: 21 }, privateKey))
+    await expect(check()).rejects.toThrow(/Mixed/)
+    await writeFile(path(mac), signDesktopOffer(mac, privateKey))
+    await writeFile(join(root, 'release', windows.archive), appImage('replaced'))
+    await expect(check()).rejects.toThrow()
   })
 
   it('uses canonical ASCII envelopes and never trusts a test or channel key by default', () => {

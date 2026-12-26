@@ -78,6 +78,7 @@ jobs:
           const sha256 = readFileSync('release/installer-SHA256SUMS', 'utf8').split(/\s+/)[0];
           writeFileSync('release/desktop-macos-release.json', JSON.stringify({
             repository: 'Kosinkadink/Dinkster-Desktop', commit: process.env.DESKTOP_SOURCE_COMMIT,
+            tools: JSON.parse(readFileSync('src/environment-tools-release.json', 'utf8')),
             frontend: JSON.parse(readFileSync('../../scripts/frontend-release.json', 'utf8')), version: pkg.version,
             platform: { os: 'macos', arch: 'arm64' }, signed: false, notarized: false,
             archive, sha256, size: statSync(`release/${archive}`).size,
@@ -178,6 +179,7 @@ jobs:
           const sha256 = readFileSync('release/installer-SHA256SUMS', 'utf8').split(/\s+/)[0];
           writeFileSync('release/desktop-linux-release.json', JSON.stringify({
             repository: 'Kosinkadink/Dinkster-Desktop', commit: process.env.DESKTOP_SOURCE_COMMIT,
+            tools: JSON.parse(readFileSync('src/environment-tools-release.json', 'utf8')),
             frontend: JSON.parse(readFileSync('../../scripts/frontend-release.json', 'utf8')), version: pkg.version,
             platform: { os: 'linux', arch: 'x64' }, archive, sha256, size: statSync(`release/${archive}`).size,
           }, null, 2) + '\n');

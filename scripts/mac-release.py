@@ -258,6 +258,7 @@ if __name__ == '__main__':
             inventory, signer = check_download(archive, work / 'checked', team)
             require(signer == expected, 'Unexpected signing identity')
             metadata = dict(repository='Kosinkadink/Dinkster-Desktop', commit=os.environ['GITHUB_SHA'],
+                            tools=json.loads(Path('packages/desktop/src/environment-tools-release.json').read_text()),
                             frontend=json.loads(Path('scripts/frontend-release.json').read_text()), version=version,
                             platform={'os': 'macos', 'arch': 'arm64'}, signed=True, notarized=True,
                             archive=name, sha256=digest(archive), size=archive.stat().st_size,

@@ -37,15 +37,15 @@ jobs:
       DINKSTER_ACCELERATOR: cpu
       CUDA_VISIBLE_DEVICES: ''
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.verification_source || inputs.source }}
           persist-credentials: false
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v5
         with:
           version: 11.28.8
           dest: ${{ runner.tool_cache }}/setup-pnpm
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 26.15.1
       - run: pnpm install --frozen-lockfile
@@ -107,7 +107,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Published installed verification failed' }
           $after = Read-SignedFile $env:DINKSTER_DESKTOP_EXECUTABLE
           @{ before = $before; after = $after } | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $env:DINKSTER_VERIFY_WORK installed-signatures.json)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: published-windows-${{ matrix.scenario }}
@@ -135,15 +135,15 @@ jobs:
       DINKSTER_ACCELERATOR: cpu
       CUDA_VISIBLE_DEVICES: ''
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.verification_source || inputs.source }}
           persist-credentials: false
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v5
         with:
           version: 11.28.8
           dest: ${{ runner.tool_cache }}/setup-pnpm
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 26.15.1
       - run: pnpm install --frozen-lockfile
@@ -199,7 +199,7 @@ jobs:
             execFileSync('xvfb-run', ['-a', 'sh', '-c', 'openbox & node packages/e2e/scripts/verify-shell-update.mjs'], { stdio: 'inherit' })
           }
           JS
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: published-linux-${{ matrix.scenario }}

@@ -81,6 +81,8 @@ export class HomeProcess {
     return this.readStatus()
   }
 
+  get owned(): boolean { return this.started !== undefined }
+
   async ownedStatus(project?: string): Promise<HomeStatus> {
     const owner = this.started
     if (!owner) throw new Error('Native file access requires a Dinkster process started by this app')

@@ -7,6 +7,7 @@ import { DESKTOP_OFFER_KEYS, verifySignedEnvelope } from './desktop-offer.js'
 import { acquireEnvironmentTools, validateToolsManifest } from './environment-tools.js'
 import { download, sha256, verifyFile } from './io.js'
 import { verifyMacTools } from './mac-update.js'
+import type { DesktopInfo } from './types.js'
 
 const maximumChannelBytes = 8 * 1024 * 1024
 
@@ -65,8 +66,7 @@ interface Slot {
 }
 
 /** Stage into a fresh cache: the normal interpreter cache evicts other payloads. */
-export async function stageLauncher(dataDirectory: string, desktop: string, currentLabel: string, macApp?: string) {
-  const root = join(dataDirectory, 'updates', 'launcher')
+async function stageLauncher(root: string, desktop: string, currentLabel: string, downloading: (version: string) => void, macApp?: string) {
   await mkdir(root, { recursive: true })
   const directory = await mkdtemp(join(root, 'candidate-'))
   let retained = false
@@ -76,6 +76,7 @@ export async function stageLauncher(dataDirectory: string, desktop: string, curr
     const envelope = await readFile(path, 'utf8')
     const offer = stableLauncherOffer(envelope, desktop, currentLabel)
     if (!offer) return undefined
+    downloading(offer.version)
     const result = await acquireEnvironmentTools({ ...offer, cacheRoot: directory })
     if (process.platform === 'darwin') {
       if (!macApp) throw new Error('Launcher updates require an installed Mac app')
@@ -102,9 +103,54 @@ export class LauncherSelection {
   private readonly root: string
   private readonly journal: string
   private selected: Selection = {}
+  private running: string
+  private staged: Awaited<ReturnType<typeof stageLauncher>>
+  private state: DesktopInfo['tools']['state'] = 'idle'
+  private version: string | undefined
   constructor(dataDirectory: string, private readonly desktop: string, private readonly bundled: string) {
     this.root = join(dataDirectory, 'updates', 'launcher')
     this.journal = join(this.root, 'selection.json')
+    this.running = bundled
+  }
+
+  status(owned: boolean): DesktopInfo['tools'] {
+    if (!owned) return { state: 'adopted', runningVersion: '' }
+    return { runningVersion: stableVersion(this.running), state: this.state, ...(this.version ? { version: this.version } : {}) }
+  }
+
+  async pendingRestart(): Promise<boolean> {
+    try { return !!JSON.parse(await readFile(this.journal, 'utf8')).pending }
+    catch (error) { return (error as NodeJS.ErrnoException).code !== 'ENOENT' }
+  }
+
+  async check(notify: () => void, macApp?: string): Promise<void> {
+    if (this.attempt || ['checking', 'downloading', 'installing'].includes(this.state)) return
+    if (this.staged) {
+      this.state = 'ready'
+      notify()
+      return
+    }
+    this.state = 'checking'
+    this.version = undefined
+    notify()
+    try {
+      const retained = [this.selected.active, this.selected.previous, this.selected.pending].map(slot => slot?.cache)
+      await mkdir(this.root, { recursive: true })
+      for (const name of await readdir(this.root)) {
+        if (/^candidate-[A-Za-z0-9]{6}$/.test(name) && !retained.includes(name)) {
+          await rm(join(this.root, name), { recursive: true, force: true })
+        }
+      }
+      this.staged = await stageLauncher(this.root, this.desktop, this.running, (version) => {
+        this.state = 'downloading'
+        this.version = version
+        notify()
+      }, macApp)
+      this.state = this.staged ? 'ready' : 'current'
+    } catch (error) {
+      this.state = 'failed'
+      throw error
+    } finally { notify() }
   }
 
   private async save(next: Selection): Promise<void> {
@@ -130,13 +176,33 @@ export class LauncherSelection {
     return { label: offer.label, python: join(directory, 'payload', process.platform === 'win32' ? 'python/python.exe' : 'python/bin/python3') }
   }
 
-  async approve(slot: Slot, current: string): Promise<void> {
-    if (this.selected.pending) throw new Error('Launcher restart already pending')
-    await this.verify(slot, current)
-    await this.save({ ...this.selected, pending: slot })
+  async install(restart: (digest: string, version: string, approve: () => Promise<void>) => Promise<void>, notify: () => void): Promise<void> {
+    if (!this.staged || this.state !== 'ready' || this.selected.pending) throw new Error('No verified launcher update is ready')
+    const { slot, offer } = this.staged
+    this.state = 'installing'
+    notify()
+    try {
+      await this.verify(slot, this.running)
+    } catch (error) {
+      this.staged = undefined
+      this.state = 'failed'
+      notify()
+      throw error
+    }
+    try {
+      await restart(offer.sha256, offer.version, () => this.save({ ...this.selected, pending: slot }))
+    } catch (error) {
+      this.state = 'blocked'
+      throw error
+    } finally { notify() }
   }
 
   get attempt(): string | undefined { return this.selected.attempt }
+
+  async cancelHandoff(): Promise<void> {
+    const { pending, ...confirmed } = this.selected
+    if (pending && !this.attempt) await this.save(confirmed)
+  }
 
   async confirm(attempt: string): Promise<void> {
     const { pending, active } = this.selected
@@ -145,6 +211,7 @@ export class LauncherSelection {
   }
 
   async startup(diagnostic: (error: unknown) => void) {
+    this.running = this.bundled
     try {
       const state = JSON.parse(await readFile(this.journal, 'utf8')) as Selection
       if (!state || typeof state !== 'object' || Array.isArray(state)) throw new Error('Invalid launcher selection')
@@ -158,6 +225,7 @@ export class LauncherSelection {
       try {
         const candidate = await this.verify(pending, this.bundled)
         await this.save({ ...this.selected, attempt: randomUUID() })
+        this.running = candidate.label
         return candidate
       } catch (error) { diagnostic(error) }
     }
@@ -167,6 +235,7 @@ export class LauncherSelection {
       try {
         const candidate = await this.verify(slot, this.bundled)
         if (pending || attempt || slot !== active) await this.save({ active: slot, ...(slot === active && previous ? { previous } : {}) })
+        this.running = candidate.label
         return candidate
       } catch (error) { diagnostic(error) }
     }

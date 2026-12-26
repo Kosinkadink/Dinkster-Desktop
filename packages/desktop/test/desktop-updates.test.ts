@@ -73,6 +73,14 @@ function store(root: string, currentVersion = '1.0.0'): DesktopUpdateStore {
   return new DesktopUpdateStore({ dataDirectory: root, policy: policy(currentVersion), verifyPlatform: async (update) => verifyAppImage(update.archive) })
 }
 
+function shellUpdater(root: string, updateFeed?: string): ShellUpdater {
+  return new ShellUpdater({ dataDirectory: root, currentVersion: '1.0.0', offerPolicy: policy(), packaged: true,
+    installedExecutable: process.execPath, updateFeed,
+    target: { channel: null, allowPrerelease: false, allowDowngrade: false, autoDownload: true,
+      autoInstallOnAppQuit: true, disableWebInstaller: false, disableDifferentialDownload: false,
+      setFeedURL() { if (!updateFeed) throw new Error('Startup must not discover updates') } } })
+}
+
 describe('independently signed Desktop offers', () => {
   it('produces an offline offer from actual archive bytes using only an isolated fixture key', async () => {
     const root = await directory()
@@ -185,7 +193,7 @@ describe('offline Desktop queue and recovery', () => {
     await store(root).beginHandoff(first.digest)
     const stale = await store(root, '2.0.0').reconcile()
     if (stale.state !== 'health-required') throw new Error('Missing stale health attempt')
-    await store(root).beginHandoff(first.digest, true)
+    await store(root).beginHandoff(first.digest, { explicitRetry: true })
     const newer = await store(root, '2.0.0').stage(signDesktopOffer(offer(21, '3.0.0'), privateKey), async (path) => writeFile(path, appImage('3.0.0')))
     const health = await store(root, '2.0.0').reconcile()
     if (health.state !== 'health-required') throw new Error('Missing health attempt')
@@ -237,6 +245,128 @@ describe('offline Desktop queue and recovery', () => {
 })
 
 describe.skipIf(process.platform !== 'linux')('AppImage atomic replacement', () => {
+  it('defers instead of waiting for an in-flight discovery request', async () => {
+    const root = await directory()
+    await store(root).stage(signDesktopOffer(offer(), privateKey), async (path) => writeFile(path, appImage('2.0.0')))
+    await store(root).setAutomaticInstall(true)
+    let respond!: () => void
+    let requested!: () => void
+    const incoming = new Promise<void>((resolve) => { requested = resolve })
+    const requests: string[] = []
+    const server = createServer((request, response) => {
+      requests.push(request.url!)
+      respond = () => response.writeHead(503).end()
+      requested()
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('Missing isolated feed')
+    const shell = shellUpdater(root, `http://127.0.0.1:${address.port}`)
+    let checking: Promise<unknown> | undefined
+    try {
+      await shell.start()
+      checking = shell.check()
+      await incoming
+      let actions = 0
+      expect(await shell.installOnStartup(async () => { actions++ })).toBe(false)
+      expect(actions).toBe(0)
+      expect(requests).toEqual(['/desktop-stable-linux-x64.json'])
+      respond()
+      await expect(checking).resolves.toMatchObject({ state: 'ready' })
+    } finally {
+      server.closeAllConnections()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+      await checking
+    }
+  })
+
+  it('requires opt-in before startup and never repeats a durable automatic handoff after a crash or queue refresh', async () => {
+    const root = await directory()
+    const envelope = signDesktopOffer(offer(), privateKey)
+    const queued = await store(root).stage(envelope, async (path) => writeFile(path, appImage('2.0.0')))
+    const disabled = shellUpdater(root)
+    let unexpectedActions = 0
+    const unexpected = async () => { unexpectedActions++ }
+    expect(await disabled.installOnStartup(unexpected)).toBe(false)
+    await disabled.setAutomaticInstall(true)
+    expect(await disabled.installOnStartup(unexpected)).toBe(false)
+    expect((await store(root).reconcile()).state).toBe('ready')
+    const shell = shellUpdater(root)
+    let actions = 0
+    expect(await shell.installOnStartup(async (update, record) => {
+      actions++
+      expect(update.digest).toBe(queued.digest)
+      await record()
+      // Simulate a crash or rejected native activation after durable recording.
+      throw new Error('Native activation interrupted')
+    })).toBe(false)
+    expect(actions).toBe(1)
+    const first = await store(root, '2.0.0').reconcile()
+    if (first.state !== 'health-required') throw new Error('Missing durable handoff')
+    await store(root).stage(envelope, async () => { throw new Error('Refresh must keep complete bytes') })
+    expect(await shell.installOnStartup(unexpected)).toBe(false)
+    const reopened = shellUpdater(root)
+    expect(await reopened.installOnStartup(unexpected)).toBe(false)
+    expect(unexpectedActions).toBe(0)
+    expect(await store(root, '2.0.0').reconcile()).toEqual(first)
+    await expect(reopened.install(async (_update, record) => { await record() })).resolves.toMatchObject({ state: 'installing' })
+    const retried = await store(root, '2.0.0').reconcile()
+    if (retried.state !== 'health-required') throw new Error('Missing manual retry')
+    expect(retried.attempt).not.toBe(first.attempt)
+    expect(await readFile(queued.archive)).toEqual(appImage('2.0.0'))
+  })
+
+  it('defers an unsafe startup without consuming the queue and reports success only after the handoff action completes', async () => {
+    const root = await directory()
+    const queued = await store(root).stage(signDesktopOffer(offer(), privateKey), async (path) => writeFile(path, appImage('2.0.0')))
+    await store(root).setAutomaticInstall(true)
+    const shell = shellUpdater(root)
+    expect(await shell.installOnStartup(async () => { throw new Error('An owned process is still busy') })).toBe(false)
+    expect(shell.status).toMatchObject({ state: 'blocked', detail: 'An owned process is still busy' })
+    expect((await store(root).reconcile()).state).toBe('ready')
+    let repeatedActions = 0
+    expect(await shell.installOnStartup(async () => { repeatedActions++ })).toBe(false)
+    expect(repeatedActions).toBe(0)
+    expect(await shellUpdater(root).installOnStartup(async () => {})).toBe(false)
+    expect((await store(root).reconcile()).state).toBe('ready')
+    const reopened = shellUpdater(root)
+    let release!: () => void
+    let recorded!: () => void
+    const completed = new Promise<void>((resolve) => { release = resolve })
+    const handoff = new Promise<void>((resolve) => { recorded = resolve })
+    let returned = false
+    const installing = reopened.installOnStartup(async (_update, record) => { await record(); recorded(); await completed })
+      .then((result) => { returned = true; return result })
+    await handoff
+    expect(returned).toBe(false)
+    expect(await reopened.installOnStartup(async () => { repeatedActions++ })).toBe(false)
+    expect(repeatedActions).toBe(0)
+    release()
+    expect(await installing).toBe(true)
+    expect((await store(root, '2.0.0').reconcile()).state).toBe('health-required')
+    expect(await readFile(queued.archive)).toEqual(appImage('2.0.0'))
+  })
+
+  it.each(['corrupted', 'replaced', 'disabled'] as const)('revalidates the startup queue and preference before recording: %s', async (change) => {
+    const root = await directory()
+    const queued = await store(root).stage(signDesktopOffer(offer(), privateKey), async (path) => writeFile(path, appImage('2.0.0')))
+    await store(root).setAutomaticInstall(true)
+    const shell = shellUpdater(root)
+    await shell.start()
+    let records = 0
+    expect(await shell.installOnStartup(async (_update, record) => {
+      if (change === 'corrupted') await writeFile(queued.archive, appImage('changed'))
+      else if (change === 'replaced') await store(root).stage(signDesktopOffer(offer(21, '3.0.0'), privateKey), async (path) => writeFile(path, appImage('3.0.0')))
+      else await shell.setAutomaticInstall(false)
+      await record()
+      records++
+    })).toBe(false)
+    expect(records).toBe(0)
+    const journal = JSON.parse(await readFile(join(store(root).directory, 'journal.json'), 'utf8'))
+    expect(journal.attempt).toBeUndefined()
+    expect(journal.queued.version).toBe(change === 'replaced' ? '3.0.0' : '2.0.0')
+  })
+
   it('retains health until a matching build and attempt report a live project, without discovery or automatic handoff', async () => {
     const root = await directory()
     const first = await store(root).stage(signDesktopOffer(offer(), privateKey), async (path) => writeFile(path, appImage('2.0.0')))
@@ -286,6 +416,7 @@ describe.skipIf(process.platform !== 'linux')('AppImage atomic replacement', () 
       offerPolicy: policy(), dataDirectory: root, updateFeed: `http://127.0.0.1:${address.port}` }
     const shell = new ShellUpdater(options)
     try {
+      await store(root).setAutomaticInstall(true)
       await expect(shell.start()).resolves.toMatchObject({ state: 'idle' })
       expect(requests).toEqual([])
       await expect(shell.check()).resolves.toMatchObject({ state: 'failed' })
@@ -293,6 +424,9 @@ describe.skipIf(process.platform !== 'linux')('AppImage atomic replacement', () 
       envelope = signDesktopOffer(offer(), privateKey)
       await expect(shell.check()).resolves.toMatchObject({ state: 'ready' })
       expect(requests.at(-1)).toBe('/Dinkster-2.0.0-linux-x86_64.AppImage')
+      let automaticActions = 0
+      expect(await shell.installOnStartup(async () => { automaticActions++ })).toBe(false)
+      expect(automaticActions).toBe(0)
       await expect(shell.install(async () => { throw new Error('Restart postponed') })).resolves.toMatchObject({ state: 'blocked', detail: 'Restart postponed' })
     } finally {
       server.closeAllConnections()

@@ -4,6 +4,12 @@ import type { ShellUpdateStatus } from './shell-updater.js'
 export interface DesktopInfo {
   readonly appVersion: string
   readonly storageBytes: number
+  readonly automaticInstall: boolean
+  readonly tools: {
+    readonly runningVersion: string
+    readonly state: 'idle' | 'checking' | 'downloading' | 'ready' | 'current' | 'installing' | 'blocked' | 'failed' | 'adopted'
+    readonly version?: string
+  }
   readonly update: ShellUpdateStatus
 }
 
@@ -130,6 +136,9 @@ export interface DesktopBridge {
   info(): Promise<DesktopInfo>
   checkForUpdates(): Promise<void>
   installUpdate(): Promise<void>
+  setAutomaticInstall(enabled: boolean): Promise<void>
+  checkForToolsUpdates(): Promise<void>
+  installToolsUpdate(): Promise<void>
   fileCapabilities(backendUrl: string): Promise<DesktopFileCapabilities>
   chooseDirectory(backendUrl: string): Promise<string | undefined>
   revealFile(backendUrl: string, asset: DesktopAssetIdentity, location?: DesktopAssetLocation): Promise<{ mode: 'selected' | 'folder' }>

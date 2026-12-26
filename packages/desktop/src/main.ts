@@ -17,6 +17,7 @@ import { deepLinkFromArgv, parseDeepLink } from './deep-link.js'
 import { RotatingLog } from './rotating-log.js'
 import { desktopTitle, parseDesktopServices } from './services.js'
 import { ShellUpdater } from './shell-updater.js'
+import type { LocalDesktopUpdate } from './desktop-update-store.js'
 import { UpdateRestartBarrier, type UpdateWindowParticipant } from './update-restart.js'
 import { prepareWindowsUpdate, prepareMacUpdate } from './native-update.js'
 import { activateAppImageSwap, prepareAppImageSwap } from './appimage-update.js'
@@ -72,6 +73,7 @@ const lifecycleQueue = new LifecycleQueue()
 const windowQueue = new LifecycleQueue()
 const layoutPersistenceQueue = new LifecycleQueue()
 const shellLog = new RotatingLog(join(dataDirectory, 'logs', 'desktop.log'))
+const installedMacApp = process.platform === 'darwin' && app.isPackaged ? resolve(dirname(app.getPath('exe')), '..', '..') : undefined
 let installedCommit: string | undefined
 try {
   const identity = JSON.parse(readFileSync(join(app.getAppPath(), 'dist', 'build-identity.json'), 'utf8')) as { commit?: unknown }
@@ -82,9 +84,9 @@ const shellUpdater = new ShellUpdater({
   updateFeed: process.env['DINKSTER_UPDATE_FEED_URL'], packaged: app.isPackaged,
   installedExecutable: app.getPath('exe'),
   ...(installedCommit ? { installedCommit } : {}),
-  ...(process.platform === 'darwin' && app.isPackaged ? { installedMacApp: resolve(dirname(app.getPath('exe')), '..', '..') } : {}),
+  ...(installedMacApp ? { installedMacApp } : {}),
   diagnostic: (message) => { void shellLog.append(message) },
-  onStatus: () => { void sendInfo().catch(logFailure) },
+  onStatus: notifyUpdates,
 })
 let windowLayout: WindowLayout = defaultWindowLayout()
 let layoutWriteTimer: ReturnType<typeof setTimeout> | undefined
@@ -267,10 +269,13 @@ function logFailure(error: unknown): void {
 
 async function desktopInfo(): Promise<DesktopInfo> {
   const storageBytes = await desktopStorageBytes(dataDirectory)
-  return { appVersion: app.getVersion(), storageBytes, update: launcher.attempt
+  return { appVersion: app.getVersion(), storageBytes, automaticInstall: shellUpdater.automaticInstall,
+    tools: launcher.status(home.owned), update: home.owned && launcher.attempt
     ? { state: 'health-required', detail: 'Open a project to confirm Home health', healthAttempt: launcher.attempt }
     : shellUpdater.status }
 }
+
+function notifyUpdates(): void { void sendInfo().catch(logFailure) }
 
 async function sendInfo(): Promise<void> {
   const info = await desktopInfo()
@@ -648,70 +653,101 @@ ipcMain.handle('desktop:retire-connection-profile', async (event, profileId: unk
   await credentialStore.retire(profileId)
   applyCredentialHeaders()
 })
+async function prepareInstaller(update: LocalDesktopUpdate): Promise<string | undefined> {
+  if (process.platform === 'linux') {
+    const installed = process.env['APPIMAGE']
+    if (!installed) throw new Error('In-app Linux updates require an installed writable AppImage')
+    return prepareAppImageSwap(update, installed)
+  }
+  if (process.platform === 'win32') {
+    if (!(autoUpdater instanceof updater.NsisUpdater)) throw new Error('Windows updates require the installed NSIS updater')
+    await prepareWindowsUpdate(update, autoUpdater)
+  } else if (process.platform !== 'darwin') throw new Error('This platform cannot install Desktop updates')
+  return undefined
+}
+
+async function handoff(update?: LocalDesktopUpdate, swap?: string): Promise<void> {
+  // Squirrel can start applying bytes as soon as it reports native readiness.
+  if (update && process.platform === 'darwin') await prepareMacUpdate(update, macUpdater)
+  if (swap) app.relaunch({ execPath: await activateAppImageSwap(swap) })
+  if (!update) {
+    const image = process.platform === 'linux' && process.env['APPIMAGE']
+    app.relaunch(image ? { execPath: image } : {})
+  }
+  quitting = true
+  await lifecycleLease?.release()
+  lifecycleLease = undefined
+  if (update && process.platform === 'darwin') macUpdater.quitAndInstall()
+  else if (update && process.platform === 'win32') autoUpdater.quitAndInstall(false, true)
+  else app.exit(0)
+}
+
+async function restartOwned(event: Electron.IpcMainInvokeEvent, digest: string, version: string,
+  recordHandoff: () => Promise<void>, update?: LocalDesktopUpdate): Promise<void> {
+  trustedIpc(event)
+  const participants: UpdateWindowParticipant[] = [...windows].map(([id, window]) => {
+    if (window.isDestroyed()) throw new Error('A Desktop window closed before restart')
+    const document = documents.get(id)
+    const href = window.webContents.mainFrame.url
+    if (!document || !frontendOrigins.has(new URL(href).origin)) throw new Error('Every Desktop window must finish loading before restart')
+    return { id, document, href,
+      current: () => windows.get(id) === window && !window.isDestroyed()
+        && documents.get(id) === document && window.webContents.mainFrame.url === href,
+      send: (request: import('./types.js').DesktopUpdateRestartRequest) => window.webContents.send('desktop:update-restart', request) }
+  })
+  const barrier = new UpdateRestartBarrier(participants, senderWindowId(event), { digest, version })
+  restartBarrier = barrier
+  let homeStopped = false
+  try {
+    await home.update(barrier.attempt, digest, async (commitAndStop) => {
+      wslHost.assertUpdateIdle()
+      await barrier.prepare()
+      await persistWindowLayout()
+      barrier.assertCurrent()
+      wslHost.assertUpdateIdle()
+      const swap = update ? await prepareInstaller(update) : undefined
+      barrier.assertCurrent()
+      await commitAndStop()
+      homeStopped = true
+      wslHost.assertUpdateIdle()
+      await wslHost.close()
+      barrier.assertCurrent()
+      await recordHandoff()
+      barrier.assertCurrent()
+      await handoff(update, swap)
+    })
+  } catch (error) {
+    quitting = false
+    barrier.abort()
+    lifecycleLease ??= await acquireLifecycleLease(dataDirectory)
+    if (homeStopped) {
+      if (!update) await launcher.cancelHandoff()
+      homeIdentity = await home.start()
+    }
+    throw error
+  } finally { restartBarrier = undefined }
+}
+
+ipcMain.handle('desktop:set-automatic-install', async (event, enabled: unknown) => {
+  trustedIpc(event)
+  if (typeof enabled !== 'boolean') throw new Error('Invalid automatic installation setting')
+  await shellUpdater.setAutomaticInstall(enabled)
+})
+ipcMain.handle('desktop:check-tools', async (event) => {
+  trustedIpc(event)
+  if (!app.isPackaged || !home.owned) throw new Error('Only installed Desktop can update its own Home')
+  await launcher.check(notifyUpdates, installedMacApp)
+})
+ipcMain.handle('desktop:install-tools', (event) => serializeLifecycle(() => windowQueue.run(async () => {
+  trustedIpc(event)
+  if (!home.owned || shellUpdater.status.state === 'health-required') throw new Error('Confirm the owned Desktop before updating tools')
+  await launcher.install((digest, version, approve) => restartOwned(event, digest, version, approve), notifyUpdates)
+})))
 ipcMain.handle('desktop:check-for-updates', async (event) => { trustedIpc(event); await shellUpdater.check() })
 ipcMain.handle('desktop:install-update', (event) => serializeLifecycle(() => windowQueue.run(async () => {
   trustedIpc(event)
   if (launcher.attempt) throw new Error('Confirm Home health before updating Desktop')
-  await shellUpdater.install(async (update, recordHandoff) => {
-    const participants: UpdateWindowParticipant[] = [...windows].map(([id, window]) => {
-      if (window.isDestroyed()) throw new Error('A Desktop window closed before restart')
-      const document = documents.get(id)
-      const href = window.webContents.mainFrame.url
-      if (!document || window.isDestroyed() || !frontendOrigins.has(new URL(href).origin)) throw new Error('Every Desktop window must finish loading before restart')
-      return { id, document, href,
-        current: () => windows.get(id) === window && !window.isDestroyed()
-          && documents.get(id) === document && window.webContents.mainFrame.url === href,
-        send: (request: import('./types.js').DesktopUpdateRestartRequest) => window.webContents.send('desktop:update-restart', request) }
-    })
-    const barrier = new UpdateRestartBarrier(participants, senderWindowId(event), { digest: update.digest, version: update.offer.version })
-    restartBarrier = barrier
-    let homeStopped = false
-    try {
-      await home.update(barrier.attempt, update.digest, async (commitAndStop) => {
-        wslHost.assertUpdateIdle()
-        await barrier.prepare()
-        await persistWindowLayout()
-        barrier.assertCurrent()
-        wslHost.assertUpdateIdle()
-        let swap: string | undefined
-        if (process.platform === 'linux') {
-          const installed = process.env['APPIMAGE']
-          if (!installed) throw new Error('In-app Linux updates require an installed writable AppImage')
-          swap = await prepareAppImageSwap(update, installed)
-        } else if (process.platform === 'win32') {
-          if (!(autoUpdater instanceof updater.NsisUpdater)) throw new Error('Windows updates require the installed NSIS updater')
-          await prepareWindowsUpdate(update, autoUpdater)
-        } else if (process.platform !== 'darwin') throw new Error('This platform cannot install Desktop updates')
-        barrier.assertCurrent()
-        await commitAndStop()
-        homeStopped = true
-        wslHost.assertUpdateIdle()
-        await wslHost.close()
-        barrier.assertCurrent()
-        await recordHandoff()
-        barrier.assertCurrent()
-        // Squirrel may begin applying bytes after native readiness. It is only
-        // allowed to see the offer after the durable, committed stop barrier.
-        if (process.platform === 'darwin') await prepareMacUpdate(update, macUpdater)
-        if (swap) {
-          const executable = await activateAppImageSwap(swap)
-          app.relaunch({ execPath: executable })
-        }
-        quitting = true
-        await lifecycleLease?.release()
-        lifecycleLease = undefined
-        if (process.platform === 'darwin') macUpdater.quitAndInstall()
-        else if (process.platform === 'win32') autoUpdater.quitAndInstall(false, true)
-        else app.exit(0)
-      })
-    } catch (error) {
-      quitting = false
-      barrier.abort()
-      lifecycleLease ??= await acquireLifecycleLease(dataDirectory)
-      if (homeStopped) homeIdentity = await home.start()
-      throw error
-    } finally { restartBarrier = undefined }
-  })
+  await shellUpdater.install((update, record) => restartOwned(event, update.digest, update.offer.version, record, update))
 })))
 ipcMain.handle('desktop:update-restart-reply', (event, reply: unknown) => {
   trustedIpc(event)
@@ -850,9 +886,12 @@ ipcMain.handle('desktop:save-file', async (event, bytes: unknown, suggestedName:
   return saveFile(bytes, suggestedName, parent, revalidate)
 })
 autoUpdater.on('error', () => { void shellLog.append('Desktop updater reported an error; startup update status contains the result.') })
+let startupInterrupted = false
 app.on('before-quit', (event) => {
   lifecycleDiagnostic('before-quit')
   if (quitting) return
+  startupInterrupted = true
+  restartBarrier?.invalidate('Quit requested during restart')
   event.preventDefault()
   setImmediate(() => { void serializeLifecycle(shutdown) })
 })
@@ -863,6 +902,7 @@ const primaryInstance = app.requestSingleInstanceLock({ services })
 lifecycleDiagnostic('instance-lock', { primaryInstance, services })
 if (!primaryInstance) app.quit()
 app.on('second-instance', (_event, argv, _directory, additionalData) => {
+  startupInterrupted = true
   const incoming = (additionalData as { services?: unknown } | undefined)?.services
   if (incoming !== services) { dialog.showErrorBox('Hosted services do not match', `Dinkster is already running with ${services} services. Close it before launching with different services.`); return }
   const link = deepLinkFromArgv(argv)
@@ -881,6 +921,28 @@ if (primaryInstance) app.whenReady().then(async () => {
   applyCredentialHeaders()
   lifecycleDiagnostic('windows-loading')
   await shellUpdater.start()
+  // Before the first window there is no owned Home to stop. A live listener
+  // belongs to someone else; let the normal startup path adopt it instead.
+  if (shellUpdater.automaticInstall && shellUpdater.status.state === 'ready'
+    && !deepLinkFromArgv(process.argv) && !await launcher.pendingRestart()) {
+    const installed = await serializeLifecycle(() => shellUpdater.installOnStartup(async (update, record) => {
+      const requireIdle = async () => {
+        wslHost.assertUpdateIdle()
+        if (await home.status() || preReadyLinks.length || startupInterrupted || quitting || windows.size) {
+          throw new Error('Desktop startup is busy; restart the update later')
+        }
+      }
+      await requireIdle()
+      const swap = await prepareInstaller(update)
+      await requireIdle()
+      await record()
+      await requireIdle()
+      await handoff(update, swap)
+    }))
+    if (installed || startupInterrupted && quitting) return
+    quitting = false
+    lifecycleLease ??= await acquireLifecycleLease(dataDirectory)
+  }
   await createWindows()
   lifecycleDiagnostic('windows-loaded')
   void shellUpdater.check().catch(logFailure)

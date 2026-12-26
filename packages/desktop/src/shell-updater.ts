@@ -38,12 +38,17 @@ export interface ShellUpdaterOptions {
   readonly onStatus?: (status: ShellUpdateStatus) => void
 }
 
+type ShellInstallAction = (update: LocalDesktopUpdate, recordHandoff: () => Promise<void>) => Promise<void>
+
 export class ShellUpdater {
   private statusValue: ShellUpdateStatus = { state: 'idle', detail: 'Updates have not been checked' }
   private startPromise: Promise<ShellUpdateStatus> | undefined
   private checkPromise: Promise<ShellUpdateStatus> | undefined
   private installing = false
   private awaitingHealth = false
+  private automaticInstallValue = false
+  private startupDigest: string | undefined
+  private startupAttempted = false
   private readonly policy: DesktopOfferPolicy
   private readonly store: DesktopUpdateStore
 
@@ -66,6 +71,17 @@ export class ShellUpdater {
     return this.statusValue
   }
 
+  get automaticInstall(): boolean {
+    return this.automaticInstallValue
+  }
+
+  async setAutomaticInstall(enabled: boolean): Promise<void> {
+    await this.start()
+    await this.store.setAutomaticInstall(enabled)
+    this.automaticInstallValue = enabled
+    this.options.onStatus?.(this.status)
+  }
+
   start(): Promise<ShellUpdateStatus> {
     this.startPromise ??= this.startOnce()
     return this.startPromise
@@ -73,6 +89,8 @@ export class ShellUpdater {
 
   /** Reconcile local state only. Discovery never delays opening Home. */
   private async startOnce(): Promise<ShellUpdateStatus> {
+    try { this.automaticInstallValue = await this.store.getAutomaticInstall() }
+    catch { return this.setStatus('failed', 'Desktop update preferences could not be read. Automatic installation is disabled.') }
     if (!this.options.packaged) return this.setStatus('current', 'Update checks are available in installed builds')
     try {
       const marker = JSON.parse(await readFile(join(this.options.dataDirectory, 'updates', 'shell-attempts.json'), 'utf8')) as unknown
@@ -86,7 +104,10 @@ export class ShellUpdater {
         // calls that may contact authorities. Handoff rechecks native trust.
         const recovery = await this.store.reconcile()
         if (recovery.state === 'recovery') return this.setStatus('failed', recovery.detail)
-        if (recovery.state === 'ready') return this.ready(recovery.update)
+        if (recovery.state === 'ready') {
+          if (this.automaticInstallValue) this.startupDigest = recovery.update.digest
+          return this.ready(recovery.update)
+        }
         if (recovery.state === 'health-required') {
           this.awaitingHealth = true
           if (recovery.update.offer.commit !== this.options.installedCommit) return this.setStatus('failed', 'The running Desktop build differs from its staged handoff; use a trusted installer to repair it')
@@ -151,22 +172,42 @@ export class ShellUpdater {
     } finally { if (discovery) await rm(discovery, { recursive: true, force: true }) }
   }
 
-  async install(action?: (update: LocalDesktopUpdate, recordHandoff: () => Promise<void>) => Promise<void>): Promise<ShellUpdateStatus> {
+  async install(action?: ShellInstallAction): Promise<ShellUpdateStatus> {
+    await this.installOnce(action)
+    return this.status
+  }
+
+  /** Only bytes eligible when this startup began may be installed automatically. */
+  async installOnStartup(action: ShellInstallAction): Promise<boolean> {
     await this.start()
-    if (this.awaitingHealth) return this.status
-    if (this.installing) return this.status
+    if (!this.automaticInstallValue || !this.startupDigest || this.startupAttempted || this.installing || this.checkPromise) return false
+    this.startupAttempted = true
+    return this.installOnce(action, this.startupDigest)
+  }
+
+  private async installOnce(action?: ShellInstallAction, startupDigest?: string): Promise<boolean> {
+    await this.start()
+    if (this.awaitingHealth || this.installing) return false
+    if (startupDigest && (!this.automaticInstallValue || this.checkPromise)) return false
     this.installing = true
     try {
-      await this.checkPromise
+      if (!startupDigest) await this.checkPromise
       if (!this.options.packaged || !action) throw new Error('Desktop restart requires every window and owned process to agree. Dinkster will keep running.')
-      const recovery = await this.store.reconcile(true)
+      const recovery = await this.store.reconcile(!startupDigest)
       if (recovery.state !== 'ready') throw new Error('No complete verified Desktop update is ready; check for updates or repair the installation')
+      if (startupDigest && recovery.update.digest !== startupDigest) throw new Error('The queued Desktop update changed after startup; installation is deferred')
       this.setStatus('installing', 'Preparing every Desktop window and owned process for restart',
         { version: recovery.update.offer.version, releaseNotes: recovery.update.offer.notes })
-      await action(recovery.update, async () => { await this.store.beginHandoff(recovery.update.digest, true) })
-      return this.status
+      let recorded = false
+      await action(recovery.update, async () => {
+        await this.store.beginHandoff(recovery.update.digest, { explicitRetry: !startupDigest, automatic: !!startupDigest })
+        recorded = true
+      })
+      if (!recorded) throw new Error('Desktop restart did not record a durable handoff')
+      return true
     } catch (error) {
-      return this.setStatus('blocked', error instanceof Error ? error.message : 'Desktop restart was blocked; Dinkster will keep running')
+      this.setStatus('blocked', error instanceof Error ? error.message : 'Desktop restart was blocked; Dinkster will keep running')
+      return false
     } finally { this.installing = false }
   }
 

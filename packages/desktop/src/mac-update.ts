@@ -58,7 +58,7 @@ export async function verifyMacApp(path: string, version: string, expectedTeam?:
   if (mainHeader.length !== 8 || mainHeader.readUInt32LE(0) !== 0xfeedfacf || mainHeader.readUInt32LE(4) !== 0x0100000c) {
     throw new Error('The Mac update executable must be arm64')
   }
-  await verifyMacTree(root, team)
+  await verifyMacTree(root, team, 'app')
   // Gatekeeper can find an unstapled ticket online. Distribution checks also
   // reject a missing staple, using the stock macOS 14+ system policy tool.
   const policy = await run('/usr/bin/syspolicy_check', ['distribution', root])
@@ -71,17 +71,14 @@ export async function verifyMacApp(path: string, version: string, expectedTeam?:
 
 export async function verifyMacTools(root: string, installed: string, version: string): Promise<void> {
   const team = await verifyMacApp(installed, version)
-  await verifyMacTree(root, team)
-  for (const binary of ['python3', 'uv', 'uvx']) {
-    const path = join(root, 'python', 'bin', binary)
-    await signature(path, `${developerId} and certificate leaf[subject.OU] = "${team}"`)
-    await run('/usr/sbin/spctl', ['--assess', '--type', 'execute', path])
-  }
+  await verifyMacTree(root, team, 'tools')
 }
 
-async function verifyMacTree(root: string, team: string): Promise<void> {
+async function verifyMacTree(root: string, team: string, kind: 'app' | 'tools'): Promise<void> {
   if (!/^[A-Z0-9]{10}$/.test(team)) throw new Error('Invalid trusted Apple team')
-  const requirement = `${developerId} and certificate leaf[subject.OU] = "${team}"`
+  // spctl's app assessment rejects standalone executables as non-apps. Require
+  // Apple's notarization explicitly for each native file in a tools update.
+  const requirement = `${developerId} and certificate leaf[subject.OU] = "${team}"${kind === 'tools' ? ' and notarized' : ''}`
   const pending = [root]
   while (pending.length) {
     const directory = pending.pop()!
@@ -98,5 +95,8 @@ async function verifyMacTree(root: string, team: string): Promise<void> {
         }
       } else throw new Error('The Mac bundle contains an unsupported file')
     }
+  }
+  if (kind === 'tools') {
+    for (const binary of ['python3', 'uv', 'uvx']) await signature(join(root, 'python', 'bin', binary), requirement)
   }
 }

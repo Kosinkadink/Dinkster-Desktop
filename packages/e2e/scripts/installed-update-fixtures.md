@@ -33,8 +33,10 @@ and retains its own data in the evidence directory instead of deleting it.
 ## Two successful upgrades require integrated project health
 
 Set `DINKSTER_UPDATE_POSITIVE=1` with integrated Home and Frontend builds.
-The harness opens the default project, clicks Restart to update in the editor,
-and attaches to each successor over its private loopback debugging endpoint.
+The harness opens the default project and clicks Restart to update in the editor
+for the first upgrade. For the second it opts in, checks that quitting did not
+install the update and launches offline for automatic installation. It attaches
+to each successor over its private loopback debugging endpoint.
 It verifies A -> B -> C, readiness with the update feed unavailable, retained
 data, runtime versions, new Home processes, project health and AppImage bytes.
 Only the real editor can confirm health. The hosted workflow uses published

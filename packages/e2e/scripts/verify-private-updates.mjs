@@ -356,26 +356,42 @@ try {
         const staged = await readJournal()
         assert.equal(staged.queued.version, version)
         assert.equal(staged.attempt, undefined)
+        const automatic = index === 1
+        if (automatic)
+          await page.evaluate(() =>
+            window.dinksterDesktop.setAutomaticInstall(true),
+          )
         await close()
         online = false
-        // Reopening offline must retain verified readiness and not install.
-        await launch(fixture.versions[index])
-        await expect.poll(async () => (await update()).state).toBe('ready')
+        // Normal quit must leave the queued update alone even after opt-in.
         assert.equal((await readJournal()).attempt, undefined)
-        await openProject()
+        if (automatic) {
+          app = await electron.launch({
+            executablePath: executable,
+            args: ['--no-sandbox'],
+            env,
+            timeout: 120_000,
+          })
+          await app.waitForEvent('close', { timeout: 120_000 })
+        } else {
+          await launch(fixture.versions[index])
+          await expect.poll(async () => (await update()).state).toBe('ready')
+          assert.equal((await readJournal()).attempt, undefined)
+          await openProject()
+          await page
+            .getByTestId('app-shell-editor')
+            .getByTestId('settings-button')
+            .click({ timeout: 10_000 })
+          await Promise.all([
+            app.waitForEvent('close', { timeout: 120_000 }),
+            page
+              .getByRole('button', { name: 'Restart to update', exact: true })
+              .click({ timeout: 10_000 }),
+          ])
+        }
+        app = undefined
         const oldHome = homePid
         const oldInstance = homeInstance
-        await page
-          .getByTestId('app-shell-editor')
-          .getByTestId('settings-button')
-          .click({ timeout: 10_000 })
-        await Promise.all([
-          app.waitForEvent('close', { timeout: 120_000 }),
-          page
-            .getByRole('button', { name: 'Restart to update', exact: true })
-            .click({ timeout: 10_000 }),
-        ])
-        app = undefined
         await expect
           .poll(() => processExited(oldHome), { timeout: 30_000 })
           .toBe(true)
@@ -440,7 +456,13 @@ try {
             .digest('hex')
           assert.equal(digest, fixture.archives[index + 1].sha256)
         }
-        results.push({ name: active, version, healthy: true, homePid })
+        results.push({
+          name: active,
+          version,
+          healthy: true,
+          homePid,
+          automatic,
+        })
         if (index === 0) {
           await close()
           await launch(version)

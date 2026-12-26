@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { setTimeout } from 'node:timers/promises'
 import { HomeProcess } from '../../desktop/src/home-process.ts'
 import { acquireEnvironmentTools } from '../../desktop/src/environment-tools.ts'
+import desktop from '../../desktop/package.json' with { type: 'json' }
 
 assert(
   process.env.DINKSTER_DESKTOP_VERIFY_ROOT,
@@ -54,7 +55,13 @@ const occupied = createServer((_request, response) =>
 )
 await new Promise((done) => occupied.listen(0, '127.0.0.1', done))
 const port = occupied.address().port
-const options = { port, frontend, tools, dataDirectory: root }
+const options = {
+  port,
+  frontend,
+  tools,
+  dataDirectory: root,
+  desktopVersion: desktop.version,
+}
 const clients = []
 const client = (overrides = {}) => {
   const home = new HomeProcess({ ...options, ...overrides })

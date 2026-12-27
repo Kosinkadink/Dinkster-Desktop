@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
-import { lstat, open, readdir, realpath } from 'node:fs/promises'
-import { isAbsolute, join, relative, sep } from 'node:path'
+import { lstat, mkdir, open, readdir, realpath } from 'node:fs/promises'
+import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { promisify } from 'node:util'
 
 const execute = promisify(execFile)
@@ -84,6 +84,12 @@ export async function prepareMacTools(root: string): Promise<void> {
     }
   }
   if (required.size) throw new Error('Missing native Mac launcher tools')
+  // Isolated Python children ignore PYTHONDONTWRITEBYTECODE and do not inherit
+  // Home's -B. Reserve empty read-only caches before hashing the entire tree.
+  const files = await readdir(root, { recursive: true })
+  for (const directory of new Set(files.filter(name => name.endsWith('.py')).map(dirname))) {
+    await mkdir(join(root, directory, '__pycache__'), { mode: 0o500 })
+  }
 }
 
 async function* nativeFiles(root: string) {

@@ -165,9 +165,6 @@ export class HomeProcess {
       if (process.platform === 'win32') environment['DINKSTER_DESKTOP_WSL_CONTEXT'] = join(this.options.dataDirectory, 'wsl-context.json')
       const hostPath = Object.entries(environment).find(([name]) => name.toLowerCase() === 'path')?.[1]
       for (const name of Object.keys(environment)) if (name.toLowerCase() === 'path' || /^PYTHON/i.test(name)) delete environment[name]
-      // Home's -B does not reach its library subprocesses. Bytecode additions
-      // would invalidate the selected launcher's tree digest on the next start.
-      if (launcher) environment['PYTHONDONTWRITEBYTECODE'] = '1'
       const toolsPath = [dirname(python), ...(process.platform === 'win32' ? [join(dirname(python), 'Scripts')] : [])].join(delimiter)
       environment['PATH'] = hostPath ? `${toolsPath}${delimiter}${hostPath}` : toolsPath
       child = spawn(toNamespacedPath(python), ['-I', '-B', '-m', 'dinkster_supervisor.home',

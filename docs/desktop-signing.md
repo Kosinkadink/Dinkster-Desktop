@@ -367,23 +367,33 @@ that release for subsequent app pins and downloads. A retained result is only
 reusable for the same source, raw ZIP, wheel, team and reviewed signer; verify
 the original artifact and receipt again rather than rebuilding or repacking it.
 
-`scripts/mac-tools-signing.yml.in` is an inactive template for
-`.github/workflows/mac-tools-signing.yml`. It does not run on pushes or PRs.
-Unlike the encrypted Desktop candidate, its Actions artifacts expose the tools
-and evidence to readers of this public repository. Do not activate it without
-approval for that exposure or an approved private transport. Confirm both
-repositories can read the other's artifacts and attestations with read-only
-job tokens before signing. Never work around a refusal by copying credentials.
+`scripts/mac-transfer.mjs` rehearses the exchange offline. It refuses Actions.
+No build, wheel, evidence or record belongs in public artifacts or logs.
+Use Node 26.15.1, a clean reviewed Desktop checkout and separate private working
+directories (mode 700). Independently pin `DINKSTER_COMMIT`, `DESKTOP_COMMIT`,
+`PREPARE_SHA256`, `MAC_TEAM`, `DESKTOP_RUN_ID` and `DESKTOP_RUN_ATTEMPT=1`.
+Run IDs and workflow paths in a local rehearsal identify the exchange, not
+proof that a hosted job ran. Use disposable keys and synthetic data offline.
 
-For an approved handoff, independently review the Dinkster main export commit
-and exact compact `prepare.json` bytes. Pin `REVIEWED_DINKSTER_WORKFLOW_COMMIT`
-and `REVIEWED_MAC_PREPARE_SHA256` outside the dispatch. Pass only the original
-JSON as `prepare`. Before approving `mac-signing`, check the Desktop main SHA,
-signer digest, input inventory and team. A separate Mac verifies and runs the
-uploaded tools. Only then can a fresh job attest `return.json` from the same
-upload ID. Require a successful first attempt on both sides. Review the return
-digest, Desktop SHA, signer digest and team independently before Dinkster
-resumes. Neither record grants permission to publish.
+1. Run Dinkster's `mac_transfer verify-prepare` at the pinned source on the
+   approved `prepare.json` and adjacent `mac-tools-inputs.zip`. Keep the
+   native siblings on the producer. Use its checked `raw/` output and the
+   original `prepare.json` on the setup Mac. `pack` writes `inputs.bin`.
+2. `unpack` authenticates `inputs.bin` before writing `raw/`. Only the
+   protected signer may sign. `seal` takes the exact ZIP and evidence in
+   `sealed/` and writes `candidate.bin`. The four envelope commands (`pack`,
+   `unpack`, `seal`, `inspect`) take the candidate key on stdin only.
+3. The setup Mac runs `inspect` on `candidate.bin`. Send `inspected/`, the
+   ciphertext, checked raw pair and prepare record privately to a separate
+   Mac. Deliver the printed `INSPECTION_SHA256` over an independent channel.
+   Never transfer the candidate key. Only `verify` on that credential-free
+   Mac runs the relocated tools and produces `return.json` on success.
+4. Return the ciphertext, inspected pair and record privately to Dinkster.
+   Obtain the return and evidence hashes independently from the verifier for
+   `resume`. Require the resulting manifest to select the identical ZIP.
+
+This does not connect the private lanes to a hosted signer. Live work requires
+separate approval of the encrypted transport, run provenance and signing.
 
 ### Promotion requires separate public approval
 

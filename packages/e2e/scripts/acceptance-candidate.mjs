@@ -72,15 +72,17 @@ export async function readSignedRelease(
     assert.equal(channel.engine.release, candidate.engineRelease)
     assert.equal(channel.tools.sha256, candidate.toolsManifestSha256)
     assert.equal(manifest.commit, candidate.sourceCommit)
+    // The bundled Home and editor can advance independently of the engine channel.
+    const bundled = candidate.bootstrap ?? candidate
     if (bootstrap) {
-      assert.equal(toolsPin.commit, candidate.sourceCommit)
-      assert.equal(toolsPin.manifest.sha256, candidate.toolsManifestSha256)
+      assert.equal(toolsPin.commit, bundled.sourceCommit)
+      assert.equal(toolsPin.manifest.sha256, bundled.toolsManifestSha256)
     }
     const frontend = channel.frontend ?? manifest.frontend
     for (const key of ['version', 'sha256']) {
       assert.equal(frontend[key], candidate.frontend[key])
       assert.equal(manifest.frontend[key], candidate.frontend[key])
-      if (bootstrap) assert.equal(frontendPin[key], candidate.frontend[key])
+      if (bootstrap) assert.equal(frontendPin[key], bundled.frontend[key])
     }
   }
   return { channelText, channel, manifest, toolsBytes, toolsManifest }

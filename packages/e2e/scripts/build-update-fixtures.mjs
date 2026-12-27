@@ -53,7 +53,8 @@ const frontend = JSON.parse(
 const tools = JSON.parse(
   await readFile(join(desktop, 'src/environment-tools-release.json'), 'utf8'),
 )
-const [major, minor, patch] = metadata.version.split('.').map(Number)
+const baseline = metadata.version.replace(/-rc\.\d+$/, '')
+const [major, minor, patch] = baseline.split('.').map(Number)
 assert([major, minor, patch].every(Number.isSafeInteger))
 const versions = [1, 2, 3].map(
   (offset) => `${major}.${minor}.${patch + offset}`,
@@ -232,8 +233,8 @@ const wrongChannel = {
 }
 const downgrade = {
   ...b,
-  version: metadata.version,
-  archive: archiveName(metadata.version),
+  version: baseline,
+  archive: archiveName(baseline),
 }
 const incompatible = {
   ...b,

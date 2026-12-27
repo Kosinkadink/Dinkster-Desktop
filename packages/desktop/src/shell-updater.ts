@@ -233,7 +233,7 @@ export class ShellUpdater {
         if (recovery.state === 'ready') return this.ready(recovery.update, 'The verified local update is still ready. Unable to discover a newer release; retry later.')
       }
       const detail = 'Unable to verify the Desktop update. Dinkster will keep running; retry or use a trusted installer.'
-      if (retained.checkedAt) {
+      if (retained.checkedAt && this.status.state !== 'downloading') {
         const { state, detail: previousDetail, ...metadata } = retained
         return this.setStatus(state, previousDetail, { ...metadata, lastCheckError: detail })
       }

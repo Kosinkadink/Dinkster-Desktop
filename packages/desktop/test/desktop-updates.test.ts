@@ -400,12 +400,13 @@ describe.skipIf(process.platform !== 'linux')('AppImage atomic replacement', () 
   it('checks metadata without payloads, revalidates approval, honors independent preferences and reopens the queue offline', async () => {
     const root = await directory()
     let envelope = canonicalDesktopJson(offer())
+    let corrupt = true
     const requests: string[] = []
     const server = createServer((request, response) => {
       requests.push(request.url!)
       if (request.url === '/desktop-stable-linux-x64.json') response.end(envelope)
       else if (request.url === '/Dinkster-2.0.0-linux-x86_64.AppImage') response.end(appImage('2.0.0'))
-      else if (request.url === '/Dinkster-3.0.0-linux-x86_64.AppImage') response.end(appImage('3.0.0'))
+      else if (request.url === '/Dinkster-3.0.0-linux-x86_64.AppImage') response.end(appImage(corrupt ? 'wrong' : '3.0.0'))
       else response.writeHead(404).end()
     })
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -444,10 +445,13 @@ describe.skipIf(process.platform !== 'linux')('AppImage atomic replacement', () 
       await expect(shell.download(reviewed.offerSha256!)).resolves.toMatchObject({ state: 'available', version: '3.0.0', detail: expect.stringContaining('changed') })
       expect(requests.filter(path => path.endsWith('.AppImage'))).toEqual([])
       const latest = await shell.check()
+      await expect(shell.download(latest.offerSha256!)).resolves.toMatchObject({ state: 'failed' })
+      expect((await store(root).reconcile()).state).toBe('empty')
+      corrupt = false
       await expect(shell.download(latest.offerSha256!)).resolves.toMatchObject({ state: 'ready', version: '3.0.0' })
       expect(requests.at(-1)).toBe('/Dinkster-3.0.0-linux-x86_64.AppImage')
       await shell.check()
-      expect(requests.filter(path => path.endsWith('.AppImage'))).toHaveLength(1)
+      expect(requests.filter(path => path.endsWith('.AppImage'))).toHaveLength(2)
       // The default automatic-download setting applies only to automatic checks.
       const automatic = new ShellUpdater({ ...options, dataDirectory: await directory() })
       await automatic.start()

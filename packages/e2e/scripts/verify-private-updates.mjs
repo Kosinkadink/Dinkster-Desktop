@@ -143,6 +143,15 @@ const readJournal = async () => {
 }
 const update = () =>
   page.evaluate(async () => (await window.dinksterDesktop.info()).update)
+async function downloadReviewedUpdate() {
+  const reviewed = await update()
+  assert.equal(reviewed.state, 'available')
+  assert.match(reviewed.offerSha256, /^[a-f0-9]{64}$/)
+  await page.evaluate(
+    (digest) => window.dinksterDesktop.downloadUpdate(digest),
+    reviewed.offerSha256,
+  )
+}
 async function homeStopped() {
   try {
     await fetch(`${homeUrl}/supervisor/status`, {
@@ -259,6 +268,8 @@ async function scenario(name, body) {
   assert(await homeStopped(), 'Leave an existing Home alone')
   try {
     await launch(fixture.versions[0])
+    // Keep the startup check from racing manual approval when the feed opens.
+    await page.evaluate(() => window.dinksterDesktop.setAutomaticChecks(false))
     await body()
     assert.equal(
       await readFile(join(data, 'update-retains-user-data.txt'), 'utf8'),
@@ -294,6 +305,15 @@ try {
       online = true
       const firstRequest = requests.length
       await page.evaluate(() => window.dinksterDesktop.checkForUpdates())
+      const payload = ['corrupt-bytes', 'unsigned-platform'].includes(name)
+      if (payload) {
+        assert(
+          requests
+            .slice(firstRequest)
+            .every((entry) => entry.name === offerName),
+        )
+        await downloadReviewedUpdate()
+      }
       assert.equal((await update()).state, 'failed', name)
       assert.equal((await readJournal())?.queued, undefined, name)
       assert.equal((await readJournal())?.attempt, undefined, name)
@@ -301,8 +321,7 @@ try {
       assert(
         seen.some((entry) => entry.name === offerName && entry.status === 200),
       )
-      if (!['corrupt-bytes', 'unsigned-platform'].includes(name))
-        assert(seen.every((entry) => entry.name === offerName))
+      if (!payload) assert(seen.every((entry) => entry.name === offerName))
       else {
         assert(
           seen.some(
@@ -328,6 +347,7 @@ try {
       active = 'upgrade-b'
       online = true
       await page.evaluate(() => window.dinksterDesktop.checkForUpdates())
+      await downloadReviewedUpdate()
       assert.equal((await update()).state, 'ready')
       const staged = await readJournal()
       assert.equal(staged.queued.version, fixture.versions[1])
@@ -351,6 +371,7 @@ try {
         active = index === 0 ? 'upgrade-b' : 'upgrade-c'
         online = true
         await page.evaluate(() => window.dinksterDesktop.checkForUpdates())
+        await downloadReviewedUpdate()
         await expect
           .poll(async () => (await update()).state, { timeout: 120_000 })
           .toBe('ready')

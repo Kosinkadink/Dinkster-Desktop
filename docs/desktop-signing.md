@@ -108,8 +108,8 @@ if the owner will approve runs they started. Agents never approve a deployment.
 Do not copy secret values into source, workflow inputs, issues or build logs.
 
 The desk applies `Release` to a version PR before its qualified squash merge,
-which tags and dispatches publication. Release candidates publish without moving
-latest; the desk deletes test releases after recording evidence. Once required
+which creates the tag only. Release candidates publish without moving
+latest. Once required
 reviewers are configured, both publication and manual signing
 runs wait for that approval. Before approving, inspect the exact commit and
 workflow source; stop if either differs from the reviewed head. Require
@@ -130,15 +130,16 @@ creates a tag or release and does not run the main validation gate, so it is
 the fastest way to prove the signing setup or to hand testers a signed build.
 Actions -> Windows signed package -> Run workflow -> pick a reviewed branch.
 
-The **Publish Desktop release** workflow runs at an existing version tag,
-dispatched by the merged labelled version PR or by the desk for recovery.
+The desk dispatches **Publish Desktop release** from protected `main` with
+the existing version tag, rehearsal run and final Mac ZIP digest.
 It invokes **Desktop installer builds** at that tag's exact commit, retaining signing, signature and installed-app
 checks, waiting for approval only when required reviewers are enabled. Every
 successful build retains the signed installer and checksums as the
 `desktop-signed-installer` artifact. The version comes from the target's
 [packages/desktop/package.json](../packages/desktop/package.json); the tag is
-`desktop-v<version>`, with `-rc.N` for a release candidate. The publisher uses
-`gh release create --verify-tag` with the five verified assets and no `--target`;
+`desktop-v<version>`, with `-rc.N` for a release candidate. Resume only with
+the reviewed Dinkster signing return. The publisher uses
+`gh release create --verify-tag` with the verified assets and no `--target`;
 it never mutates a ref. Release candidates are prereleases, never latest.
 The complete procedure is in [Publishing installers](desktop.md#publishing-installers).
 
@@ -357,17 +358,16 @@ sealed copy of the pinned tools.
 
 ### Promotion requires separate public approval
 
-Only after approval, protect `mac-promotion` with a required reviewer, no
-administrator bypass and selected **tags** `desktop-v*` only. Set environment
-variables `MAC_RUN` (successful rehearsal run ID), `MAC_SHA256` (tested final
-digest) and `MAC_TEAM` (expected team). Give it only the candidate secret:
+After public approval, the desk tags the tested commit and runs **Publish
+Desktop release** on `main` at that exact commit. Supply `release_tag` (the
+existing version tag), `mac_run` (the successful rehearsal run ID) and
+`mac_sha256` (the tested final ZIP SHA256, not the encrypted artifact digest).
+The protected `mac-signing` job reuses `MAC_TEAM` and `CANDIDATE_KEY`. Do not
+copy credentials or change deployment protections. It does not use the
+certificate or notarization credentials.
 
-```sh
-gh secret set CANDIDATE_KEY -R Kosinkadink/Dinkster-Desktop --env mac-promotion < ~/.dinkster-signing/candidate.key
-```
-
-Only the desk tags the tested commit. Check the exact run, tag and digest
-before approval: this makes verified bytes public. The publisher independently
+Check the exact run, tag, main SHA and digest before approving the environment:
+the verified ZIP becomes public as an Actions artifact. The publisher independently
 checks the stapled app and hashes the final ZIP again without rebuilding it.
 Expired artifacts (30 days), changed source or changed bytes require a fresh
 rehearsal and approval. Never substitute the unsigned validation ZIP.

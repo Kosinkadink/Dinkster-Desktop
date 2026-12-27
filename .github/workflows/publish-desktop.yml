@@ -2,6 +2,28 @@ name: Publish Desktop release
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing desktop-vX.Y.Z or desktop-vX.Y.Z-rc.N tag at the reviewed main commit
+        type: string
+        required: true
+      mac_run:
+        description: Successful private Mac rehearsal run ID
+        type: string
+        required: true
+      mac_sha256:
+        description: Approved SHA256 of the tested final Mac ZIP
+        type: string
+        required: true
+      phase:
+        description: Prepare installers or publish an approved signed return
+        type: choice
+        options: [prepare, resume]
+        default: prepare
+      resume:
+        description: Reviewed JSON from desktop-actions.mjs review (resume only)
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -12,9 +34,12 @@ concurrency:
 
 jobs:
   validate:
-    if: github.repository == 'Kosinkadink/Dinkster-Desktop'
+    if: github.repository == 'Kosinkadink/Dinkster-Desktop' && github.ref == 'refs/heads/main'
     runs-on: ${{ fromJSON(vars.CI_RUNNERS).linux }}
     timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
     outputs:
       source: ${{ steps.validate.outputs.source }}
     steps:
@@ -22,7 +47,7 @@ jobs:
         with:
           clean: true
           persist-credentials: false
-          ref: ${{ github.ref }}
+          ref: ${{ github.sha }}
       - uses: actions/setup-node@v6
         with:
           node-version: 26.15.1
@@ -30,57 +55,63 @@ jobs:
         id: validate
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: node scripts/publish-desktop.mjs validate
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          PHASE: ${{ inputs.phase }}
+          RESUME: ${{ inputs.resume }}
+        run: |
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_REF_PROTECTED" == true ]]
+          [[ ( "$PHASE" == prepare && -z "$RESUME" ) || ( "$PHASE" == resume && -n "$RESUME" ) ]]
+          node scripts/publish-desktop.mjs validate
+      - name: Require a successful rehearsal on the tagged main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.mac_run }}
+          SOURCE: ${{ steps.validate.outputs.source }}
+          APPROVED_SHA256: ${{ inputs.mac_sha256 }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        shell: bash
+        run: |
+          [[ "$RUN" =~ ^[1-9][0-9]*$ ]]
+          [[ "$APPROVED_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" | jq -e --arg sha "$SOURCE" '
+            .path == ".github/workflows/release-desktop.yml" and .event == "workflow_dispatch" and
+            .head_branch == "main" and .head_sha == $sha and .conclusion == "success"'
+          printf 'Public promotion: %s at %s, rehearsal %s, ZIP SHA256 %s\n' \
+            "$RELEASE_TAG" "$SOURCE" "$RUN" "$APPROVED_SHA256" >> "$GITHUB_STEP_SUMMARY"
 
   mac:
     needs: validate
-    environment: mac-promotion
+    if: inputs.phase == 'prepare' && inputs.resume == ''
+    environment: mac-signing
     runs-on: macos-latest
     timeout-minutes: 15
     permissions:
       actions: read
       contents: read
-    outputs:
-      approved: ${{ steps.check.outputs.approved }}
-      team: ${{ steps.check.outputs.team }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: ${{ needs.validate.outputs.source }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: 26.15.1
-      - name: Require a successful rehearsal on the tagged main commit
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUN: ${{ vars.MAC_RUN }}
-          SOURCE: ${{ needs.validate.outputs.source }}
-        run: |
-          [[ "$RUN" =~ ^[1-9][0-9]*$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" | jq -e --arg sha "$SOURCE" '
-            .path == ".github/workflows/release-desktop.yml" and .event == "workflow_dispatch" and
-            .head_branch == "main" and .head_sha == $sha and .conclusion == "success"'
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
           name: desktop-mac-candidate
           github-token: ${{ github.token }}
-          run-id: ${{ vars.MAC_RUN }}
+          run-id: ${{ inputs.mac_run }}
           path: candidate
       - name: Require approved bytes and independently verify signature, team and ticket
-        id: check
         env:
           DESKTOP_SOURCE_COMMIT: ${{ needs.validate.outputs.source }}
-          APPROVED_SHA256: ${{ vars.MAC_SHA256 }}
+          APPROVED_SHA256: ${{ inputs.mac_sha256 }}
           MAC_TEAM: ${{ vars.MAC_TEAM }}
           CANDIDATE_KEY: ${{ secrets.CANDIDATE_KEY }}
         run: |
           node scripts/mac-candidate.mjs promote candidate/candidate.bin macos-release
           unset CANDIDATE_KEY
           python3 -I scripts/mac-release.py verify
-          echo "approved=$APPROVED_SHA256" >> "$GITHUB_OUTPUT"
-          echo "team=$MAC_TEAM" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: desktop-approved-mac
@@ -166,6 +197,27 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Installed tools verification failed' }
           node packages/desktop/scripts/verify-installed-mxc.mjs (Join-Path $destination resources)
           if ($LASTEXITCODE -ne 0) { throw 'Installed MXC verification failed' }
+      - name: Match installed publisher and record the verified installer
+        working-directory: packages/desktop
+        run: |
+          @'
+          import { statSync, writeFileSync } from 'node:fs';
+          import { resolve } from 'node:path';
+          import { verifyWindowsExecutable } from './dist/platform-update.js';
+          import { sha256 } from './dist/io.js';
+          import pkg from './package.json' with { type: 'json' };
+          import frontend from '../../scripts/frontend-release.json' with { type: 'json' };
+          import tools from './src/environment-tools-release.json' with { type: 'json' };
+          const archive = `Dinkster-${pkg.version}-Setup.exe`;
+          const installer = resolve('release', archive);
+          const publisher = await verifyWindowsExecutable(installer);
+          await verifyWindowsExecutable(process.env.DINKSTER_DESKTOP_EXECUTABLE, publisher);
+          const hash = await sha256(installer);
+          writeFileSync('release/desktop-release.json', JSON.stringify({
+            repository: 'Kosinkadink/Dinkster-Desktop', commit: process.env.DESKTOP_SOURCE_COMMIT,
+            version: pkg.version, frontend, tools, publisher, archive, sha256: hash, size: statSync(installer).size,
+          }, null, 2) + '\n');
+          '@ | node --input-type=module
       - run: pnpm --filter @dinkster/desktop verify:installed
       - name: Preserve verification evidence
         if: always()
@@ -176,24 +228,6 @@ jobs:
             ${{ runner.temp }}/dinkster-first-run/*.png
             ${{ runner.temp }}/dinkster-first-run/*.json
           if-no-files-found: ignore
-      - name: Record source and artifact checksums
-        run: |
-          $package = Get-Content packages/desktop/package.json -Raw | ConvertFrom-Json
-          $pin = Get-Content packages/desktop/src/environment-tools-release.json -Raw | ConvertFrom-Json
-          $installer = Get-Item packages/desktop/release/*-Setup.exe
-          $hash = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash.ToLower()
-          @{ repository = 'Kosinkadink/Dinkster-Desktop'; commit = $env:DESKTOP_SOURCE_COMMIT; version = $package.version; tools = $pin; archive = $installer.Name; sha256 = $hash; size = $installer.Length } | ConvertTo-Json -Depth 8 | Set-Content packages/desktop/release/desktop-release.json
-          "$hash  $($installer.Name)" | Set-Content packages/desktop/release/SHA256SUMS
-      - name: Keep the signed installer
-        uses: actions/upload-artifact@v6
-        with:
-          name: desktop-signed-installer
-          path: |
-            packages/desktop/release/*-Setup.exe
-            packages/desktop/release/desktop-release.json
-            packages/desktop/release/SHA256SUMS
-          retention-days: 14
-          if-no-files-found: error
       - name: Acquire the approved Mac installer
         uses: actions/download-artifact@v7
         with:
@@ -204,8 +238,21 @@ jobs:
         with:
           name: desktop-linux-installer
           path: packages/desktop/linux-release
-      - name: Keep the complete verified release asset set
+      - name: Check final receipts and hash all three installers before upload
+        run: node scripts/desktop-offer.mjs checksums packages/desktop
+      - name: Keep the signed installer
         uses: actions/upload-artifact@v6
+        with:
+          name: desktop-signed-installer
+          path: |
+            packages/desktop/release/*-Setup.exe
+            packages/desktop/release/desktop-release.json
+            packages/desktop/release/SHA256SUMS
+          retention-days: 14
+          if-no-files-found: error
+      - name: Keep the complete verified release asset set
+        id: frozen
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: desktop-release-assets
           path: |
@@ -222,13 +269,32 @@ jobs:
             packages/desktop/linux-release/desktop-linux-release.json
           retention-days: 14
           if-no-files-found: error
+      - name: Bind the frozen installer ZIP to this job
+        shell: python
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          UPLOAD_ID: ${{ steps.frozen.outputs.artifact-id }}
+          UPLOAD_SHA256: ${{ steps.frozen.outputs.artifact-digest }}
+        run: |
+          import json, os, re
+          fields = dict(artifactId=int(os.environ['UPLOAD_ID']), artifactSha256=os.environ['UPLOAD_SHA256'],
+                        sourceCommit=os.environ['DESKTOP_SOURCE_COMMIT'], tag=os.environ['RELEASE_TAG'])
+          if fields['artifactId'] <= 0 or not re.fullmatch('[0-9a-f]{64}', fields['artifactSha256']):
+              raise ValueError('Invalid upload output')
+          print('::notice::Desktop upload ' + json.dumps(fields, sort_keys=True, separators=(',', ':')))
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
+              print(f"After success, review `node scripts/desktop-actions.mjs prepare {os.environ['GITHUB_RUN_ID']}` at this tag.", file=out)
 
   publish:
-    needs: [validate, mac, sign]
+    needs: validate
+    if: inputs.phase == 'resume' && inputs.resume != ''
+    environment: mac-signing
     runs-on: ${{ fromJSON(vars.CI_RUNNERS).linux }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: write
+      actions: read
+      checks: read
     steps:
       - uses: actions/checkout@v5
         with:
@@ -238,22 +304,23 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 26.15.1
-      - uses: actions/download-artifact@v7
-        with:
-          name: desktop-release-assets
-          path: release-assets
       - uses: pnpm/action-setup@v5
         with:
           version: 11.28.8
           dest: ${{ runner.tool_cache }}/setup-pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Verify both producing jobs, the latest approval and the original ZIPs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DESKTOP_RESUME: ${{ inputs.resume }}
+        run: node scripts/desktop-actions.mjs resume
       - name: Publish verified assets on the existing tag
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
           DESKTOP_SOURCE_COMMIT: ${{ needs.validate.outputs.source }}
-          APPROVED_SHA256: ${{ needs.mac.outputs.approved }}
-          MAC_TEAM: ${{ needs.mac.outputs.team }}
+          APPROVED_SHA256: ${{ inputs.mac_sha256 }}
+          MAC_TEAM: ${{ vars.MAC_TEAM }}
         run: node scripts/publish-desktop.mjs publish
 
   verify-published:
@@ -261,4 +328,4 @@ jobs:
     uses: ./.github/workflows/verify-published-desktop.yml
     with:
       source: ${{ needs.validate.outputs.source }}
-      release_tag: ${{ github.ref_name }}
+      release_tag: ${{ inputs.release_tag }}

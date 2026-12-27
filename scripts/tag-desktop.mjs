@@ -88,7 +88,7 @@ export async function release(mode, event, env, exec = run) {
   const version = versionAt(source)
   assert.match(version, /^\d+\.\d+\.\d+(?:-rc\.\d+)?$/)
   if (version === versionAt(`${source}^`)) {
-    console.log('Package version unchanged; no tag or release dispatched')
+    console.log('Package version unchanged; no tag created')
     return
   }
   const tag = `desktop-v${version}`
@@ -106,7 +106,7 @@ export async function release(mode, event, env, exec = run) {
       source,
       'Existing release tag points to another commit',
     )
-    console.log('Tag already exists at this source; no repeat dispatch')
+    console.log('Tag already exists at this source')
     return
   }
   gh(
@@ -119,16 +119,9 @@ export async function release(mode, event, env, exec = run) {
     '-f',
     `sha=${source}`,
   )
-  gh(
-    'workflow',
-    'run',
-    'publish-desktop.yml',
-    '--repo',
-    repository,
-    '--ref',
-    tag,
+  console.log(
+    `Tagged ${tag} at ${source}; publication requires an approved Mac rehearsal`,
   )
-  console.log(`Release workflow dispatched for ${tag} at ${source}`)
 }
 
 if (import.meta.main) {

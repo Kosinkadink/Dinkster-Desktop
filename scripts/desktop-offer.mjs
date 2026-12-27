@@ -1,41 +1,138 @@
-import { createPrivateKey } from 'node:crypto'
-import { lstat, readFile, writeFile } from 'node:fs/promises'
-import { basename, resolve } from 'node:path'
-import { signDesktopOffer } from '../packages/desktop/src/desktop-offer.ts'
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { lstat, readFile, readdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import {
+  DESKTOP_OFFER_KEYS,
+  verifyDesktopOffer,
+} from '../packages/desktop/src/desktop-offer.ts'
 import { sha256 } from '../packages/desktop/src/io.ts'
+import pkg from '../packages/desktop/package.json' with { type: 'json' }
+import tools from '../packages/desktop/src/environment-tools-release.json' with { type: 'json' }
+import frontend from './frontend-release.json' with { type: 'json' }
 
-// Local producer only. It neither acquires credentials nor publishes anything.
-const [metadataPath, archivePath, outputPath] = process.argv.slice(2)
-if (
-  !metadataPath ||
-  !archivePath ||
-  !outputPath ||
-  !process.env.DINKSTER_DESKTOP_OFFER_KEY_FILE
-) {
-  throw new Error(
-    'Pass metadata.json archive output.json and set DINKSTER_DESKTOP_OFFER_KEY_FILE to a local Ed25519 PEM file',
-  )
+async function inspectInstallers(root, source, version) {
+  const installers = []
+  for (const [platform, arch, folder, suffix] of [
+    ['windows', 'x64', 'release', '-Setup.exe'],
+    ['linux', 'x64', 'linux-release', '-linux-x86_64.AppImage'],
+    ['macos', 'arm64', 'macos-release', '-macos-arm64.zip'],
+  ]) {
+    const location = join(root, folder)
+    const metadata = join(location, `desktop-${folder}.json`)
+    assert((await lstat(location)).isDirectory())
+    assert((await lstat(metadata)).isFile())
+    const receipt = JSON.parse(await readFile(metadata, 'utf8'))
+    assert.equal(receipt.repository, 'Kosinkadink/Dinkster-Desktop')
+    assert.equal(receipt.version, version)
+    assert.equal(receipt.commit, source)
+    assert.equal(receipt.archive, `Dinkster-${version}${suffix}`)
+    const archive = join(location, receipt.archive)
+    const file = await lstat(archive)
+    assert(file.isFile() && file.size > 0 && file.size === receipt.size)
+    assert.equal(await sha256(archive), receipt.sha256)
+    assert.deepEqual(receipt.tools, tools)
+    assert.deepEqual(receipt.frontend, frontend)
+    if (platform === 'windows') assert.match(receipt.publisher, /.+/)
+    else assert.deepEqual(receipt.platform, { os: platform, arch })
+    if (platform === 'macos') assert.match(receipt.team, /^[A-Z0-9]{10}$/)
+    installers.push({ platform, arch, receipt })
+  }
+  return {
+    installers,
+    sums: join(root, 'release/SHA256SUMS'),
+    expected: installers.map(
+      ({ receipt }) => `${receipt.sha256}  ${receipt.archive}`,
+    ),
+  }
 }
-const archive = resolve(archivePath)
-const details = await lstat(archive)
-if (!details.isFile())
-  throw new Error('The Desktop archive must be a regular file')
-const metadata = JSON.parse(await readFile(metadataPath, 'utf8'))
-if (['archive', 'sha256', 'size'].some((key) => key in metadata))
-  throw new Error('Archive identity comes from the file, not producer metadata')
-const key = createPrivateKey(
-  await readFile(process.env.DINKSTER_DESKTOP_OFFER_KEY_FILE),
-)
-const envelope = signDesktopOffer(
-  {
-    ...metadata,
-    archive: basename(archive),
-    size: details.size,
-    sha256: await sha256(archive),
-  },
-  key,
-)
-await writeFile(outputPath, envelope, { flag: 'wx', mode: 0o600 })
-console.log(
-  `Wrote signed Desktop offer to ${resolve(outputPath)}; nothing was published`,
-)
+
+export async function writeInstallerChecksums(root, source, version) {
+  const { sums, expected } = await inspectInstallers(root, source, version)
+  await writeFile(sums, `${expected.join('\n')}\n`, { flag: 'wx' })
+}
+
+export async function verifyInstallers(root, source, version) {
+  const { installers, sums, expected } = await inspectInstallers(
+    root,
+    source,
+    version,
+  )
+  const info = await lstat(sums)
+  assert(info.isFile() && info.size <= 1024, 'Invalid SHA256SUMS')
+  const lines = (await readFile(sums, 'utf8')).split(/\r?\n/)
+  if (lines.at(-1) === '') lines.pop()
+  assert.deepEqual(
+    lines.sort(),
+    expected.sort(),
+    'SHA256SUMS must match all three installers exactly',
+  )
+  return installers
+}
+
+// The channel publisher signs the final bytes, after native signing. Reuse
+// the installed client's parser and public root, never keys from the bundle.
+export async function verifyReleaseOffers(
+  root,
+  source,
+  version,
+  keys = DESKTOP_OFFER_KEYS,
+  expectedRelease,
+) {
+  const channel = version.includes('-rc.') ? 'rc' : 'stable'
+  const directory = join(root, 'offers')
+  assert((await lstat(directory)).isDirectory())
+  const paths = []
+  let shared
+  const installers = await verifyInstallers(root, source, version)
+  for (const { platform, arch, receipt } of installers) {
+    const name = `desktop-${channel}-${platform}-${arch}.json`
+    const path = join(directory, name)
+    const info = await lstat(path)
+    assert(info.isFile() && info.size <= 128 * 1024, `Invalid ${name}`)
+    const offer = verifyDesktopOffer(
+      await readFile(path, 'utf8'),
+      { keys, currentVersion: version, platform, arch },
+      true,
+    )
+    assert.equal(offer.version, version)
+    assert.equal(offer.commit, source)
+    if (expectedRelease !== undefined)
+      assert.equal(offer.release, expectedRelease)
+    assert.equal(offer.archive, receipt.archive)
+    assert.equal(offer.size, receipt.size)
+    assert.equal(offer.sha256, receipt.sha256)
+    if (platform === 'windows')
+      assert.equal(offer.publisher.identity, receipt.publisher)
+    if (platform === 'macos')
+      assert.equal(offer.publisher.identity, receipt.team)
+    const { release, notes, compatibility } = offer
+    assert.deepEqual(compatibility.frontend, {
+      version: frontend.version,
+      sha256: frontend.sha256,
+    })
+    assert.equal(compatibility.tools.manifestSha256, tools.manifest.sha256)
+    const common = { release, notes, compatibility }
+    shared ??= common
+    assert.deepEqual(common, shared, 'Mixed Desktop release offers')
+    paths.push(path)
+  }
+  assert.equal((await readdir(directory)).length, paths.length)
+  return paths
+}
+
+if (import.meta.main) {
+  const source = execFileSync('git', ['rev-parse', 'HEAD'], {
+    encoding: 'utf8',
+  }).trim()
+  if (process.argv[2] === 'checksums') {
+    await writeInstallerChecksums(process.argv[3], source, pkg.version)
+  } else {
+    const paths = await verifyReleaseOffers(
+      process.argv[2],
+      source,
+      pkg.version,
+    )
+    console.log(`Verified ${paths.length} Desktop offers for ${source}`)
+  }
+}

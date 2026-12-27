@@ -37,7 +37,7 @@ function fixture({ prs = [pr], events = [labeled, merged], parents = before, ver
   }
 }
 
-it.each(['0.2.5', '0.2.5-rc.2'])('authorizes a fresh %s tag at the pushed SHA before dispatch', async (version) => {
+it.each(['0.2.5', '0.2.5-rc.2'])('creates a fresh %s tag without dispatching publication', async (version) => {
   const { check, tag, writes } = fixture({ version })
   const approved = await check()
   expect(approved).toBe(`desktop-v${version}`)
@@ -45,7 +45,6 @@ it.each(['0.2.5', '0.2.5-rc.2'])('authorizes a fresh %s tag at the pushed SHA be
   await tag(approved)
   expect(writes).toEqual([
     `api --method POST repos/${repo}/git/refs -f ref=refs/tags/${approved} -f sha=${source}`,
-    `workflow run publish-desktop.yml --repo ${repo} --ref ${approved}`,
   ])
 })
 
@@ -78,7 +77,7 @@ it('diagnoses merge commits, multi-commit pushes and forced updates on release P
   await expect(fixture().check({ ...event, forced: true })).rejects.toThrow(/squash merge/)
 })
 
-it('never dispatches for an existing, conflicting or concurrently created tag', async () => {
+it('does not overwrite an existing, conflicting or concurrently created tag', async () => {
   for (const options of [{ existing: source }, { existing: before }, { race: true }]) {
     const { tag, writes } = fixture(options)
     const result = tag('desktop-v0.2.5')

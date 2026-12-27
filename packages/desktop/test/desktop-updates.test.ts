@@ -1,11 +1,14 @@
+import { execFileSync } from 'node:child_process'
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
-import { execFile } from 'node:child_process'
-import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { promisify } from 'node:util'
+import { basename, join } from 'node:path'
+import { desktopHandoff } from '../../../scripts/desktop-handoff.mjs'
+import { verifyReleaseOffers, writeInstallerChecksums } from '../../../scripts/desktop-offer.mjs'
+import { macHops } from '../../e2e/scripts/verify-mac-hops.mjs'
+import frontend from '../../../scripts/frontend-release.json' with { type: 'json' }
+import tools from '../src/environment-tools-release.json' with { type: 'json' }
 import { afterEach, describe, expect, it } from 'vitest'
 import { activateAppImageSwap, prepareAppImageSwap, restoreAppImageSwap, verifyAppImage } from '../src/appimage-update.js'
 import { canonicalDesktopJson, DESKTOP_OFFER_KEYS, desktopKeyId, signDesktopOffer, verifyDesktopOffer, type DesktopOffer, type DesktopOfferPolicy } from '../src/desktop-offer.js'
@@ -82,23 +85,169 @@ function shellUpdater(root: string, updateFeed?: string): ShellUpdater {
 }
 
 describe('independently signed Desktop offers', () => {
-  it('produces an offline offer from actual archive bytes using only an isolated fixture key', async () => {
+  it('checks each private Mac hop against its predecessor and the reviewed bytes', async () => {
     const root = await directory()
-    const { archive: name, size: _size, sha256: _sha256, ...metadata } = offer()
-    const archive = join(root, name)
-    const key = join(root, 'fixture-key.pem')
-    const input = join(root, 'metadata.json')
-    const output = join(root, 'offer.json')
-    await writeFile(archive, appImage('2.0.0'))
-    await writeFile(key, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 })
-    await writeFile(input, JSON.stringify(metadata))
-    const producer = fileURLToPath(new URL('../../../scripts/desktop-offer.mjs', import.meta.url))
-    await promisify(execFile)(process.execPath, ['--import', 'tsx', producer, input, archive, output],
-      { timeout: 10_000, env: { ...process.env, DINKSTER_DESKTOP_OFFER_KEY_FILE: key } })
-    expect(verifyDesktopOffer(await readFile(output, 'utf8'), policy())).toEqual(offer())
-    await expect(promisify(execFile)(process.execPath, ['--import', 'tsx', producer, input, archive, output],
-      { timeout: 10_000, env: { ...process.env, DINKSTER_DESKTOP_OFFER_KEY_FILE: key } })).rejects.toThrow()
-    expect(verifyDesktopOffer(await readFile(output, 'utf8'), policy())).toEqual(offer())
+    const team = 'ABC1234567'
+    const hash = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex')
+    const builds = []
+    for (const [index, label] of ['A', 'B', 'C'].entries()) {
+      const version = `1.${index}.0`
+      const commit = label.toLowerCase().repeat(40)
+      const archive = `Dinkster-${version}-macos-arm64.zip`
+      const base = offer(20 + index, version)
+      const row: DesktopOffer = { ...base, commit, platform: 'macos', arch: 'arm64', archive,
+        publisher: { kind: 'apple-team', identity: team }, compatibility: { ...base.compatibility,
+          minimumDesktop: index === 2 ? '1.1.0' : '1.0.0', frontend: { version: frontend.version, sha256: frontend.sha256 },
+          tools: { manifestSha256: tools.manifest.sha256 } } }
+      const folder = join(root, label, 'macos-release')
+      await mkdir(folder, { recursive: true })
+      const receipt = JSON.stringify({ ...row, platform: { os: 'macos', arch: 'arm64' }, team, signed: true, notarized: true, frontend, tools })
+      await writeFile(join(folder, 'desktop-macos-release.json'), receipt)
+      await writeFile(join(folder, archive), appImage(version))
+      const pin = { version, commit, receiptSha256: hash(receipt), sha256: row.sha256 }
+      if (!index) { builds.push(pin); continue }
+      const path = join(root, label, 'offers', 'desktop-stable-macos-arm64.json')
+      await mkdir(join(root, label, 'offers'))
+      const envelope = signDesktopOffer(row, privateKey)
+      await writeFile(path, envelope)
+      builds.push({ ...pin, offerSha256: hash(envelope), release: row.release })
+    }
+    const check = () => macHops(root, { builds, team, channel: 'stable' }, keys)
+    expect((await check()).map((step) => step.identity?.fromVersion)).toEqual([undefined, '1.0.0', '1.1.0'])
+    await expect(macHops(root, { builds, team, channel: 'stable' })).rejects.toThrow(/signature/)
+    const path = join(root, 'C', 'offers', 'desktop-stable-macos-arm64.json')
+    const { signed } = JSON.parse(await readFile(path, 'utf8'))
+    for (const release of [21, 22]) {
+      const envelope = signDesktopOffer({ ...signed, release, compatibility: { ...signed.compatibility,
+        minimumDesktop: release === 21 ? '1.1.0' : '1.2.0' } }, privateKey)
+      await writeFile(path, envelope)
+      Object.assign(builds[2]!, { release, offerSha256: hash(envelope) })
+      await expect(check()).rejects.toThrow(release === 21 ? /Stale release/ : /intermediate/)
+    }
+    await writeFile(join(root, 'A', 'macos-release', 'Dinkster-1.0.0-macos-arm64.zip'), appImage('other'))
+    await expect(check()).rejects.toThrow(/equal/)
+  })
+
+  it.each(['2.0.0', '2.0.0-rc.1'])('binds all signed offers to the same final %s archives and pins', async (version) => {
+    const root = await directory()
+    await mkdir(join(root, 'offers'))
+    const channel = version.includes('-rc.') ? 'rc' : 'stable'
+    const base = offer(20, version)
+    const compatibility = { ...base.compatibility, frontend: { version: frontend.version, sha256: frontend.sha256 }, tools: { manifestSha256: tools.manifest.sha256 } }
+    const linux: DesktopOffer = { ...base, channel, compatibility }
+    const windows: DesktopOffer = { ...linux, platform: 'windows', archive: `Dinkster-${version}-Setup.exe`, publisher: { kind: 'authenticode', identity: 'CN=Fixture' } }
+    const mac: DesktopOffer = { ...linux, platform: 'macos', arch: 'arm64', archive: `Dinkster-${version}-macos-arm64.zip`, publisher: { kind: 'apple-team', identity: 'ABC1234567' } }
+    const path = (row: DesktopOffer) => join(root, 'offers', `desktop-${channel}-${row.platform}-${row.arch}.json`)
+    for (const [folder, row] of [['release', windows], ['linux-release', linux], ['macos-release', mac]] as const) {
+      await mkdir(join(root, folder))
+      await writeFile(join(root, folder, row.archive), appImage(version))
+      const receipt = row === windows ? { ...row, publisher: windows.publisher.identity }
+        : { ...row, platform: { os: row.platform, arch: row.arch }, team: mac.publisher.identity }
+      await writeFile(join(root, folder, `desktop-${folder}.json`), JSON.stringify({ ...receipt, frontend, tools }))
+      await writeFile(path(row), signDesktopOffer(row, privateKey))
+    }
+    const sums = [windows, linux, mac].map(row => `${row.sha256}  ${row.archive}\n`).join('')
+    const checksumPath = join(root, 'release/SHA256SUMS')
+    await writeInstallerChecksums(root, base.commit, version)
+    expect(await readFile(checksumPath, 'utf8')).toBe(sums)
+    await expect(writeInstallerChecksums(root, base.commit, version)).rejects.toThrow(/EEXIST/)
+    const check = () => verifyReleaseOffers(root, base.commit, version, keys)
+    expect(await check()).toEqual([windows, linux, mac].map(path))
+    await expect(verifyReleaseOffers(root, base.commit, version)).rejects.toThrow(/signature/)
+    if (channel === 'stable') {
+      const hash = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex')
+      const bundle = async (cwd: string, name: string, ...folders: string[]) => {
+        const target = join(root, `${name}.zip`)
+        execFileSync(process.platform === 'win32' ? 'python' : 'python3', ['-c', `
+import pathlib, sys, zipfile
+with zipfile.ZipFile(sys.argv[1], 'w') as archive:
+    for folder in sys.argv[2:]:
+        for path in pathlib.Path(folder).rglob('*'):
+            if path.is_file(): archive.write(path)
+`, target, ...folders], { cwd })
+        return hash(await readFile(target))
+      }
+      for (const name of ['release/latest.yml', 'linux-release/latest-linux.yml', `release/${windows.archive}.blockmap`]) {
+        await writeFile(join(root, name), name)
+      }
+      const run = { workflow: '.github/workflows/prepare.yml', workflowCommit: 'c'.repeat(40), runId: 11, runAttempt: 2,
+        artifactId: 21, artifactSha256: '' }
+      const evidence = join(root, 'evidence')
+      await mkdir(evidence)
+      const observe = async (pin: typeof run, name: string, repo: string, binding = {}) => {
+        const { runId, runAttempt, artifactId, artifactSha256 } = pin
+        const repository = { full_name: repo, id: repo === base.repository ? 100 : 200 }
+        const jobId = runId + 1000
+        const status = { head_sha: pin.workflowCommit, run_attempt: runAttempt, status: 'completed', conclusion: 'success' }
+        const save = (part: string, data: object) => writeFile(join(evidence, `${name}.${part}.json`), JSON.stringify(data))
+        await save('run', { ...status, id: runId, path: pin.workflow, event: 'workflow_dispatch', repository, head_repository: repository })
+        await save('job', { ...status, id: jobId, run_id: runId, url: `https://api.github.com/repos/${repo}/actions/jobs/${jobId}` })
+        await save('upload', { jobId, runId, runAttempt, artifactId, artifactSha256, sourceCommit: base.commit, tag: `desktop-v${version}`, ...binding })
+        await save('artifact', { id: artifactId, name, digest: `sha256:${artifactSha256}`, expired: false,
+          expires_at: new Date(Date.now() + 60000).toISOString(), workflow_run: { id: runId, head_sha: pin.workflowCommit,
+            repository_id: repository.id, head_repository_id: repository.id } })
+      }
+      const freeze = async (contents: string) => {
+        await writeFile(checksumPath, contents)
+        run.artifactSha256 = await bundle(root, 'desktop-release-assets', 'release', 'macos-release', 'linux-release')
+        await observe(run, 'desktop-release-assets', base.repository)
+        return desktopHandoff('prepare', root, root, { prepare: { ...run, jobId: 1011 } }, base.commit, version, evidence)
+      }
+      for (const invalid of ['fixture release/SHA256SUMS', `${windows.sha256}  ${windows.archive}\n`, sums.replace(mac.sha256, '0'.repeat(64)), sums.replace(mac.archive, linux.archive)]) {
+        await expect(freeze(invalid)).rejects.toThrow(/SHA256SUMS/)
+      }
+      const prepared = await freeze(sums)
+      await copyFile(join(prepared.root, 'prepare.json'), join(root, 'prepare.json'))
+      const producer = { workflow: '.github/workflows/offers.yml', workflowCommit: 'd'.repeat(40), runId: 12, runAttempt: 1,
+        artifactId: 22, artifactSha256: await bundle(join(root, 'offers'), 'desktop-offers', '.') }
+      await observe(producer, 'desktop-offers', 'Kosinkadink/Dinkster', { channel, release: 20, prepareSha256: prepared.prepareSha256 })
+      const counters = join(evidence, 'previous-releases.json')
+      await writeFile(counters, JSON.stringify({ stable: 19, rc: 30 }))
+      const files: Record<string, { size: number; sha256: string }> = {}
+      for (const name of await readdir(join(root, 'offers'))) {
+        const bytes = await readFile(join(root, 'offers', name))
+        files[name] = { size: bytes.length, sha256: hash(bytes) }
+      }
+      const record = canonicalDesktopJson({ ...producer, repository: 'Kosinkadink/Dinkster', artifactName: 'desktop-offers',
+        files, channel, release: 20, sourceCommit: base.commit, tag: `desktop-v${version}`, prepareSha256: prepared.prepareSha256 })
+      await writeFile(join(root, 'offers.json'), record)
+      const prepare = { ...run, jobId: 1011, recordSha256: prepared.prepareSha256 }
+      const offers = { ...producer, jobId: 1012, release: 20, recordSha256: hash(record) }
+      const resume = (a = prepare, b = offers) => desktopHandoff('resume', root, root, { prepare: a, offers: b }, base.commit, version, evidence, keys)
+      const resumed = await resume()
+      expect(await readFile(join(resumed.root, 'release', windows.archive))).toEqual(appImage(version))
+      expect(await readFile(join(resumed.root, 'release/SHA256SUMS'), 'utf8')).toBe(sums)
+      const publish = (pin = offers) => desktopHandoff('publish', root, root, { prepare, offers: pin }, base.commit, version, evidence, keys)
+      await expect(publish({ ...offers, recordSha256: prepare.recordSha256 })).rejects.toThrow(/Unapproved transfer/)
+      const staged = await publish()
+      expect(await readFile(join(staged.root, 'offers', basename(path(linux))))).toEqual(await readFile(path(linux)))
+      await expect(resume({ ...prepare, runId: 13 })).rejects.toThrow(/approved run/)
+      await expect(resume(prepare, { ...offers, artifactId: 23 })).rejects.toThrow(/approved run/)
+      for (const name of ['desktop-release-assets', 'desktop-offers']) {
+        const path = join(evidence, `${name}.job.json`)
+        const job = JSON.parse(await readFile(path, 'utf8'))
+        await writeFile(path, JSON.stringify({ ...job, run_attempt: job.run_attempt + 1 }))
+        await expect(resume()).rejects.toThrow()
+        const uploadPath = join(evidence, `${name}.upload.json`)
+        const upload = JSON.parse(await readFile(uploadPath, 'utf8'))
+        const substitute = job.id + 100
+        await writeFile(path, JSON.stringify({ ...job, id: substitute, url: job.url.replace(/\d+$/, String(substitute)) }))
+        await writeFile(uploadPath, JSON.stringify({ ...upload, jobId: substitute }))
+        await expect(resume()).rejects.toThrow(/approved job/)
+        await writeFile(uploadPath, JSON.stringify(upload))
+        await writeFile(path, JSON.stringify(job))
+      }
+      await writeFile(counters, JSON.stringify({ stable: 20, rc: 19 }))
+      await expect(resume()).rejects.toThrow(/Stale/)
+      await writeFile(counters, JSON.stringify({ stable: 19 }))
+      await writeFile(join(root, 'desktop-offers.zip'), 'changed')
+      await expect(resume()).rejects.toThrow(/Changed Actions ZIP/)
+    }
+    await writeFile(path(mac), signDesktopOffer({ ...mac, release: 21 }, privateKey))
+    await expect(check()).rejects.toThrow(/Mixed/)
+    await writeFile(path(mac), signDesktopOffer(mac, privateKey))
+    await writeFile(join(root, 'release', windows.archive), appImage('replaced'))
+    await expect(check()).rejects.toThrow()
   })
 
   it('uses canonical ASCII envelopes and never trusts a test or channel key by default', () => {

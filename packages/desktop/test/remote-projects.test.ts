@@ -25,3 +25,20 @@ it('keeps project IPC narrow and discards pending replies when the requesting co
   await expect(remoteProjectsRequest('openOriginal', { handle, id: item.id }, current, unavailable)).rejects.toThrow()
   expect(await remoteProjectsRequest('openOriginal', { handle, ...item }, current, unavailable)).toEqual({ status: 'unavailable' })
 })
+
+it('pins run receipts to the selected job without forwarding renderer authority or private outputs', async () => {
+  const current = async () => 'home'
+  const key = { clientId: crypto.randomUUID(), jobId: crypto.randomUUID() }
+  const choice = { handle: 'a'.repeat(64), id: 'film', uid: 'original', ...key }
+  const graph = { nodes: { model: { nodeType: 'OfflineModel', inputs: {} } } }
+  const receipt = { ...key, state: 'queued' }
+  const submit = { ...choice, graph, targets: ['model'] }
+  expect(await remoteProjectsRequest('submit', { ...submit, destination: 'other', scope: 'local' }, current, async body => {
+    expect(JSON.parse(body)).toEqual({ operation: 'submit', ...submit })
+    return Response.json({ ...receipt, outputs: ['private'] })
+  })).toEqual(receipt)
+  await expect(remoteProjectsRequest('lookup', submit, current, async body => {
+    expect(JSON.parse(body)).toEqual({ operation: 'lookup', ...choice })
+    return Response.json({ ...receipt, jobId: crypto.randomUUID() })
+  })).rejects.toThrow()
+})

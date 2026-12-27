@@ -1,7 +1,12 @@
-import type { RemoteProjects } from './types.js'
+import type { RemoteProjects, RemoteRuns } from './types.js'
 import { validProjectId } from './window-layout.js'
 
-type Operation = Exclude<keyof RemoteProjects, 'onHomesChanged' | 'onInspectionInterrupted'>
+type Operation = Exclude<keyof (RemoteProjects & RemoteRuns), 'onHomesChanged' | 'onInspectionInterrupted' | 'onChanged'>
+
+function uuid(value: unknown): string {
+  if (typeof value !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)) throw new Error('Invalid job key')
+  return value
+}
 
 function text(value: unknown): string {
   if (typeof value !== 'string' || !value || value.length > 2048) throw new Error('Invalid remote project field')
@@ -22,13 +27,16 @@ function project(value: unknown): { id: string; uid: string } {
 // Only pass the bridge's fields in either direction, including on older or mismatched hosts.
 export async function remoteProjectsRequest(
   operation: Operation, input: unknown, current: () => Promise<string>, send: (body: string) => Promise<Response>,
-): Promise<Awaited<ReturnType<RemoteProjects[Operation]>>> {
+): Promise<Awaited<ReturnType<(RemoteProjects & RemoteRuns)[Operation]>>> {
   try {
-    const args = input as { handle?: unknown; cursor?: unknown } | null
+    const args = input as Partial<Parameters<RemoteRuns['submit']>[0]> & { cursor?: unknown } | null
+    const run = operation === 'submit' || operation === 'lookup'
     const body = {
       operation,
-      ...(operation === 'listHomes' ? {} : { handle: opaque(args?.handle) }),
-      ...(operation === 'openOriginal' ? project(input) : {}),
+      ...(operation === 'listHomes' || operation === 'listDestinations' ? {} : { handle: opaque(args?.handle) }),
+      ...(operation === 'openOriginal' || run ? project(input) : {}),
+      ...(run ? { clientId: uuid(args?.clientId), jobId: uuid(args?.jobId) } : {}),
+      ...(operation === 'submit' ? { graph: args?.graph, targets: args?.targets } : {}),
       ...(operation === 'listProjects' && args?.cursor !== undefined ? { cursor: opaque(args.cursor) } : {}),
     }
     const home = await current()
@@ -36,6 +44,17 @@ export async function remoteProjectsRequest(
     if (response.status !== 200) throw new Error()
     const result = await response.json() as Record<string, unknown>
     if (home !== await current()) throw new Error()
+    if (operation === 'listDestinations' && Array.isArray(result.items)) {
+      return { items: result.items.map(row => ({ ...project(row), name: text(row.name), handle: opaque(row.handle),
+        homeLabel: text(row.homeLabel), installationLabel: text(row.installationLabel) })) }
+    }
+    if (run) {
+      const { clientId, jobId, state } = result
+      if (clientId !== body.clientId || jobId !== body.jobId) throw new Error()
+      if (state !== 'queued' && state !== 'running' && state !== 'completed' && state !== 'failed'
+        && state !== 'cancelled' && state !== 'refused' && state !== 'unknown') throw new Error()
+      return { clientId: uuid(clientId), jobId: uuid(jobId), state }
+    }
     if (operation === 'checkInspection') return result.current === true
     if (operation === 'listHomes' && Array.isArray(result.homes)) {
       return { homes: result.homes.map(row => {

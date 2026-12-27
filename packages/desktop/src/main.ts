@@ -520,6 +520,9 @@ function routeDeepLink(link: DesktopDeepLink): Promise<void> {
 }
 
 for (const [channel, operation] of [
+  ['desktop:remote-destinations', 'listDestinations'],
+  ['desktop:remote-submit', 'submit'],
+  ['desktop:remote-lookup', 'lookup'],
   ['desktop:remote-homes', 'listHomes'],
   ['desktop:remote-projects', 'listProjects'],
   ['desktop:remote-inspection', 'inspectWorkflow'],

@@ -14,6 +14,12 @@ import type {
 } from './types.js'
 
 const bridge: DesktopBridge = {
+  remoteRuns: {
+    listDestinations: () => ipcRenderer.invoke('desktop:remote-destinations'),
+    submit: (input) => ipcRenderer.invoke('desktop:remote-submit', input),
+    lookup: (input) => ipcRenderer.invoke('desktop:remote-lookup', input),
+    onChanged: (listener) => bridge.remoteProjects.onHomesChanged(listener),
+  },
   remoteProjects: {
     listHomes: () => ipcRenderer.invoke('desktop:remote-homes'),
     inspectWorkflow: (input) => ipcRenderer.invoke('desktop:remote-inspection', input),

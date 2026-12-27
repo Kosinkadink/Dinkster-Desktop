@@ -1,7 +1,7 @@
 import type { RemoteProjects } from './types.js'
 import { validProjectId } from './window-layout.js'
 
-type Operation = Exclude<keyof RemoteProjects, 'onHomesChanged'>
+type Operation = Exclude<keyof RemoteProjects, 'onHomesChanged' | 'onInspectionInterrupted'>
 
 function text(value: unknown): string {
   if (typeof value !== 'string' || !value || value.length > 2048) throw new Error('Invalid remote project field')
@@ -36,6 +36,7 @@ export async function remoteProjectsRequest(
     if (response.status !== 200) throw new Error()
     const result = await response.json() as Record<string, unknown>
     if (home !== await current()) throw new Error()
+    if (operation === 'checkInspection') return result.current === true
     if (operation === 'listHomes' && Array.isArray(result.homes)) {
       return { homes: result.homes.map(row => {
         const state: unknown = row.state

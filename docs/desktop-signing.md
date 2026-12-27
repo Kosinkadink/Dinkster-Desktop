@@ -108,7 +108,7 @@ if the owner will approve runs they started. Agents never approve a deployment.
 Do not copy secret values into source, workflow inputs, issues or build logs.
 
 The desk applies `Release` to a version PR before its qualified squash merge,
-which tags and dispatches publication. Release candidates publish without moving
+which creates the tag only. Release candidates publish without moving
 latest; the desk deletes test releases after recording evidence. Once required
 reviewers are configured, both publication and manual signing
 runs wait for that approval. Before approving, inspect the exact commit and
@@ -357,17 +357,16 @@ sealed copy of the pinned tools.
 
 ### Promotion requires separate public approval
 
-Only after approval, protect `mac-promotion` with a required reviewer, no
-administrator bypass and selected **tags** `desktop-v*` only. Set environment
-variables `MAC_RUN` (successful rehearsal run ID), `MAC_SHA256` (tested final
-digest) and `MAC_TEAM` (expected team). Give it only the candidate secret:
+After public approval, the desk tags the tested commit and runs **Publish
+Desktop release** on `main` at that exact commit. Supply `release_tag` (the
+existing version tag), `mac_run` (the successful rehearsal run ID) and
+`mac_sha256` (the tested final ZIP SHA256, not the encrypted artifact digest).
+The protected `mac-signing` job reuses `MAC_TEAM` and `CANDIDATE_KEY`. Do not
+copy credentials or change deployment protections. It does not use the
+certificate or notarization credentials.
 
-```sh
-gh secret set CANDIDATE_KEY -R Kosinkadink/Dinkster-Desktop --env mac-promotion < ~/.dinkster-signing/candidate.key
-```
-
-Only the desk tags the tested commit. Check the exact run, tag and digest
-before approval: this makes verified bytes public. The publisher independently
+Check the exact run, tag, main SHA and digest before approving the environment:
+the verified ZIP becomes public as an Actions artifact. The publisher independently
 checks the stapled app and hashes the final ZIP again without rebuilding it.
 Expired artifacts (30 days), changed source or changed bytes require a fresh
 rehearsal and approval. Never substitute the unsigned validation ZIP.

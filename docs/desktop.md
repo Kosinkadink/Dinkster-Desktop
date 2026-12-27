@@ -148,21 +148,20 @@ second as the merge are ambiguous and block release. A later label cannot
 authorize an earlier merge. Without the label or a change to the package
 version, no write job runs.
 
-Only the job that creates `desktop-vX.Y.Z` or `desktop-vX.Y.Z-rc.N` at that
-exact commit dispatches **Publish Desktop release**. An existing tag at the
-same commit skips dispatch; a different commit fails. If dispatch fails after
-creation, use desk recovery rather than rerunning the tag job. The publisher
-refuses unrelated prefixes, version/source mismatches and existing releases
-before building.
+The job creates `desktop-vX.Y.Z` or `desktop-vX.Y.Z-rc.N` at that exact
+commit and stops. An existing tag at the same commit is a no-op; a different
+commit fails. The desk dispatches **Publish Desktop release** separately on
+`main` with the existing tag, approved rehearsal run ID and final ZIP digest.
+The publisher refuses unrelated prefixes, version/source mismatches and
+existing releases before building.
 It creates no refs and uses `gh release create --verify-tag`, never `--target`.
-The desk can dispatch the publisher for recovery; owners do not dispatch or
-rerun release workflows during validation.
+Owners do not dispatch or rerun release workflows during validation.
 
 The publisher first requires a protected Mac promotion for the tagged commit.
 For a private rehearsal leave the version PR unlabeled. Rehearse on main;
 only after separate public approval can the desk tag that exact commit and
-dispatch publication. A label-triggered dispatch without an approved candidate
-stops before building. The reusable installer builds retain Windows Artifact
+dispatch publication. Keep main at the rehearsed commit until dispatch.
+The reusable installer builds retain Windows Artifact
 Signing, signature and isolated-install checks.
 Only publication has `contents: write`. Releases carry the Windows NSIS
 installer, Linux x64 AppImage and notarized Apple Silicon ZIP, source metadata

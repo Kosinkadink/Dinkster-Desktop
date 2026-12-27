@@ -133,7 +133,29 @@ export interface RemoteProjects {
   onHomesChanged(listener: () => void): () => void
 }
 
+interface RunKey {
+  handle: string
+  id: string
+  uid: string
+  clientId: string
+  jobId: string
+}
+
+interface RunReceipt {
+  clientId: string
+  jobId: string
+  state: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'refused' | 'unknown'
+}
+
+export interface RemoteRuns {
+  listDestinations(): Promise<{ items: { handle: string; homeLabel: string; installationLabel: string; id: string; uid: string; name: string }[] }>
+  submit(input: RunKey & { graph: object; targets: readonly string[] }): Promise<RunReceipt>
+  lookup(input: RunKey): Promise<RunReceipt>
+  onChanged(listener: () => void): () => void
+}
+
 export interface DesktopBridge {
+  readonly remoteRuns: RemoteRuns
   readonly remoteProjects: RemoteProjects
   wslStatus(): Promise<WslStatus>
   prepareWsl(): Promise<WslJob>

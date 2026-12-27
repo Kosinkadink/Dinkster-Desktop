@@ -160,7 +160,7 @@ Owners do not dispatch or rerun release workflows during validation.
 The publisher first requires a protected Mac promotion for the tagged commit.
 For a private rehearsal leave the version PR unlabeled. Rehearse on main;
 only after separate public approval can the desk tag that exact commit and
-dispatch publication. Keep main at the rehearsed commit until dispatch.
+dispatch publication. Keep main at the rehearsed commit through both dispatches.
 The reusable installer builds retain Windows Artifact
 Signing, signature and isolated-install checks.
 Only publication has `contents: write`. Releases carry the Windows NSIS
@@ -184,14 +184,27 @@ Developer ID, a stapled ticket and successful system policy checks.
 
 Only Dinkster channel publication signs Desktop offers. Desktop never takes
 the channel private key. Sign the final installers once: rebuilding after
-approval changes the bytes. Place the three canonical envelopes in `offers/`
-beside `release/`, `linux-release/` and `macos-release/` in the extracted
-`desktop-release-assets` tree. From the matching Desktop source checkout,
-run `node scripts/desktop-offer.mjs release-assets` to check the signatures,
-receipts, component pins and archive bytes offline. The release script requires
-that same set before uploading anything. It cannot publish from the installer
-artifact alone. The single-run publisher does not yet receive a separately
-authenticated return artifact. Keep publication on hold.
+approval changes the bytes. Dispatch both phases from protected `main` with
+the same `release_tag`, `mac_run` and `mac_sha256`. Start a new dispatch
+instead of rerunning a job. Run the read-only commands from that checkout with
+frozen dependencies and authenticated GitHub CLI access to both repositories'
+Actions artifacts, checks and contents. Never put credentials in the inputs.
+
+1. Run **Publish Desktop release** with `phase=prepare` and an empty `resume`.
+   This stops after freezing all ten files.
+   Run `node scripts/desktop-actions.mjs prepare DESKTOP_RUN_ID` after success.
+   Review the printed installer hashes, publishers and prepare pin against the
+   approved builds. Use these fields in Dinkster's next channel approval with
+   its release number, previous identity, compatibility and release notes.
+2. After Dinkster signs that reviewed approval, run
+   `node scripts/desktop-actions.mjs review DINKSTER_RUN_ID`. Verify the printed
+   job, attempt, commit, release and artifact against the approved signing run.
+3. After publication approval, select `phase=resume` and paste that one JSON
+   object into `resume`. This skips all builds and signing. It rechecks both
+   jobs, notices, raw ZIPs, approval on protected main, Mac promotion settings,
+   previous triplet and installed-client signatures before publishing. Keep
+   the original artifacts available until verification finishes. An expired
+   artifact or changed approval stops the release; never substitute a rebuild.
 
 ### Offline handoff
 
@@ -229,8 +242,8 @@ workflow. For each upload, collect four files in EVIDENCE prefixed with
   and `prepareSha256`. Never infer the upload from an artifact name search.
 
 For resume, refresh both sets and `EVIDENCE/previous-releases.json` from
-independent trusted sources. The latter maps each channel to its last published
-counter (zero only for a confirmed new channel). An unchanged unpublished
+independent trusted sources. The latter maps each channel to its last issued
+counter (zero only for an explicitly approved unsigned baseline). An unchanged unpublished
 transfer can be retried. Once its counter is published, resume rejects it.
 The offline command cannot authenticate Actions, refresh a stale evidence
 directory or allocate a release number. Do not use evidence from an archive.

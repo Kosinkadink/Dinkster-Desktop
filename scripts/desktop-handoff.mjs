@@ -19,7 +19,7 @@ const digest = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
 // The artifact API identifies the run, not its attempt. Only the producing
 // job's independently collected output links the upload to that attempt.
-async function verifyUpload(evidence, identity, jobId, expected) {
+export async function verifyUpload(evidence, identity, jobId, expected) {
   const { repository, artifactName, ...binding } = expected
   const read = async (kind) =>
     JSON.parse(
@@ -128,16 +128,14 @@ async function unpack(input, root, evidence, pin, expected, names) {
 }
 
 async function checkRecord(path, evidence, expected) {
-  const bytes = await readFile(path)
+  const canonical = Buffer.from(canonicalDesktopJson(expected))
+  const bytes = path ? await readFile(path) : canonical
   assert.equal(
     digest(bytes),
     evidence.recordSha256,
     'Unapproved transfer record',
   )
-  assert(
-    bytes.equals(Buffer.from(canonicalDesktopJson(expected))),
-    'Transfer differs from approved run or files',
-  )
+  assert(bytes.equals(canonical), 'Transfer differs from approved run or files')
 }
 
 export async function desktopHandoff(
@@ -150,7 +148,7 @@ export async function desktopHandoff(
   evidence,
   keys,
 ) {
-  assert(['prepare', 'resume'].includes(mode))
+  assert(['prepare', 'resume', 'publish'].includes(mode))
   assert.match(source, /^[0-9a-f]{40}$/)
   assert.match(version, /^\d+\.\d+\.\d+(?:-rc\.\d+)?$/)
   const tag = `desktop-v${version}`
@@ -189,7 +187,10 @@ export async function desktopHandoff(
       await writeFile(join(root, 'prepare.json'), bytes, { flag: 'wx' })
       return { root, prepareSha256: digest(bytes) }
     }
-    await checkRecord(join(input, 'prepare.json'), approval.prepare, prepared)
+    // Actions supplies independently pinned record digests, not loose JSON files.
+    const record = (name) =>
+      mode === 'publish' ? undefined : join(input, name)
+    await checkRecord(record('prepare.json'), approval.prepare, prepared)
     const { release, ...offers } = approval.offers
     const previous = JSON.parse(
       await readFile(join(evidence, 'previous-releases.json'), 'utf8'),
@@ -219,7 +220,7 @@ export async function desktopHandoff(
         (target) => `desktop-${channel}-${target}.json`,
       ),
     )
-    await checkRecord(join(input, 'offers.json'), approval.offers, returned)
+    await checkRecord(record('offers.json'), approval.offers, returned)
     await verifyReleaseOffers(root, source, version, keys, release)
     return { root, prepareSha256: approval.prepare.recordSha256 }
   } catch (error) {
@@ -231,6 +232,7 @@ export async function desktopHandoff(
 if (import.meta.main) {
   const [mode, input, destination, approvalPath, evidence] =
     process.argv.slice(2)
+  assert(['prepare', 'resume'].includes(mode))
   const source = execFileSync('git', ['rev-parse', 'HEAD'], {
     encoding: 'utf8',
   }).trim()

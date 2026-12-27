@@ -3,7 +3,7 @@ import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { desktopHandoff } from '../../../scripts/desktop-handoff.mjs'
 import { verifyReleaseOffers, writeInstallerChecksums } from '../../../scripts/desktop-offer.mjs'
 import { macHops } from '../../e2e/scripts/verify-mac-hops.mjs'
@@ -217,6 +217,10 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
       const resumed = await resume()
       expect(await readFile(join(resumed.root, 'release', windows.archive))).toEqual(appImage(version))
       expect(await readFile(join(resumed.root, 'release/SHA256SUMS'), 'utf8')).toBe(sums)
+      const publish = (pin = offers) => desktopHandoff('publish', root, root, { prepare, offers: pin }, base.commit, version, evidence, keys)
+      await expect(publish({ ...offers, recordSha256: prepare.recordSha256 })).rejects.toThrow(/Unapproved transfer/)
+      const staged = await publish()
+      expect(await readFile(join(staged.root, 'offers', basename(path(linux))))).toEqual(await readFile(path(linux)))
       await expect(resume({ ...prepare, runId: 13 })).rejects.toThrow(/approved run/)
       await expect(resume(prepare, { ...offers, artifactId: 23 })).rejects.toThrow(/approved run/)
       for (const name of ['desktop-release-assets', 'desktop-offers']) {

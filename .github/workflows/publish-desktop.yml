@@ -15,6 +15,15 @@ on:
         description: Approved SHA256 of the tested final Mac ZIP
         type: string
         required: true
+      phase:
+        description: Prepare installers or publish an approved signed return
+        type: choice
+        options: [prepare, resume]
+        default: prepare
+      resume:
+        description: Reviewed JSON from desktop-actions.mjs review (resume only)
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -47,7 +56,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
-        run: node scripts/publish-desktop.mjs validate
+          PHASE: ${{ inputs.phase }}
+          RESUME: ${{ inputs.resume }}
+        run: |
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_REF_PROTECTED" == true ]]
+          [[ ( "$PHASE" == prepare && -z "$RESUME" ) || ( "$PHASE" == resume && -n "$RESUME" ) ]]
+          node scripts/publish-desktop.mjs validate
       - name: Require a successful rehearsal on the tagged main commit
         env:
           GH_TOKEN: ${{ github.token }}
@@ -67,15 +81,13 @@ jobs:
 
   mac:
     needs: validate
+    if: inputs.phase == 'prepare' && inputs.resume == ''
     environment: mac-signing
     runs-on: macos-latest
     timeout-minutes: 15
     permissions:
       actions: read
       contents: read
-    outputs:
-      approved: ${{ steps.check.outputs.approved }}
-      team: ${{ steps.check.outputs.team }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -91,7 +103,6 @@ jobs:
           run-id: ${{ inputs.mac_run }}
           path: candidate
       - name: Require approved bytes and independently verify signature, team and ticket
-        id: check
         env:
           DESKTOP_SOURCE_COMMIT: ${{ needs.validate.outputs.source }}
           APPROVED_SHA256: ${{ inputs.mac_sha256 }}
@@ -101,8 +112,6 @@ jobs:
           node scripts/mac-candidate.mjs promote candidate/candidate.bin macos-release
           unset CANDIDATE_KEY
           python3 -I scripts/mac-release.py verify
-          echo "approved=$APPROVED_SHA256" >> "$GITHUB_OUTPUT"
-          echo "team=$MAC_TEAM" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: desktop-approved-mac
@@ -242,7 +251,8 @@ jobs:
           retention-days: 14
           if-no-files-found: error
       - name: Keep the complete verified release asset set
-        uses: actions/upload-artifact@v6
+        id: frozen
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: desktop-release-assets
           path: |
@@ -259,13 +269,32 @@ jobs:
             packages/desktop/linux-release/desktop-linux-release.json
           retention-days: 14
           if-no-files-found: error
+      - name: Bind the frozen installer ZIP to this job
+        shell: python
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          UPLOAD_ID: ${{ steps.frozen.outputs.artifact-id }}
+          UPLOAD_SHA256: ${{ steps.frozen.outputs.artifact-digest }}
+        run: |
+          import json, os, re
+          fields = dict(artifactId=int(os.environ['UPLOAD_ID']), artifactSha256=os.environ['UPLOAD_SHA256'],
+                        sourceCommit=os.environ['DESKTOP_SOURCE_COMMIT'], tag=os.environ['RELEASE_TAG'])
+          if fields['artifactId'] <= 0 or not re.fullmatch('[0-9a-f]{64}', fields['artifactSha256']):
+              raise ValueError('Invalid upload output')
+          print('::notice::Desktop upload ' + json.dumps(fields, sort_keys=True, separators=(',', ':')))
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
+              print(f"After success, review `node scripts/desktop-actions.mjs prepare {os.environ['GITHUB_RUN_ID']}` at this tag.", file=out)
 
   publish:
-    needs: [validate, mac, sign]
+    needs: validate
+    if: inputs.phase == 'resume' && inputs.resume != ''
+    environment: mac-signing
     runs-on: ${{ fromJSON(vars.CI_RUNNERS).linux }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: write
+      actions: read
+      checks: read
     steps:
       - uses: actions/checkout@v5
         with:
@@ -275,22 +304,23 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 26.15.1
-      - uses: actions/download-artifact@v7
-        with:
-          name: desktop-release-assets
-          path: release-assets
       - uses: pnpm/action-setup@v5
         with:
           version: 11.28.8
           dest: ${{ runner.tool_cache }}/setup-pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Verify both producing jobs, the latest approval and the original ZIPs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DESKTOP_RESUME: ${{ inputs.resume }}
+        run: node scripts/desktop-actions.mjs resume
       - name: Publish verified assets on the existing tag
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
           DESKTOP_SOURCE_COMMIT: ${{ needs.validate.outputs.source }}
-          APPROVED_SHA256: ${{ needs.mac.outputs.approved }}
-          MAC_TEAM: ${{ needs.mac.outputs.team }}
+          APPROVED_SHA256: ${{ inputs.mac_sha256 }}
+          MAC_TEAM: ${{ vars.MAC_TEAM }}
         run: node scripts/publish-desktop.mjs publish
 
   verify-published:

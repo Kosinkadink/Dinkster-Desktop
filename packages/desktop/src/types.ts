@@ -123,7 +123,40 @@ export type DesktopSaveResult =
   | { readonly status: 'saved'; readonly name: string }
   | { readonly status: 'closed' }
 
+export interface RemoteProjects {
+  listHomes(): Promise<{ homes: { handle: string; label: string; installationLabel?: string; inspectionProject?: string; state: 'ready' | 'offline' | 'revoked' }[] }>
+  checkInspection(input: { handle: string }): Promise<boolean>
+  onInspectionInterrupted(listener: () => void): () => void
+  inspectWorkflow(input: { handle: string }): Promise<{ nodes: { label: string; x: number; y: number }[]; links: { from: number; to: number }[] }>
+  listProjects(input: { handle: string; cursor?: string }): Promise<{ items: { id: string; uid: string; name: string }[]; cursor: string | null }>
+  openOriginal(input: { handle: string; id: string; uid: string }): Promise<{ status: 'unavailable' }>
+  onHomesChanged(listener: () => void): () => void
+}
+
+interface RunKey {
+  handle: string
+  id: string
+  uid: string
+  clientId: string
+  jobId: string
+}
+
+interface RunReceipt {
+  clientId: string
+  jobId: string
+  state: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'refused' | 'unknown'
+}
+
+export interface RemoteRuns {
+  listDestinations(): Promise<{ items: { handle: string; homeLabel: string; installationLabel: string; id: string; uid: string; name: string; saved?: { name: string; owner: string; record: string; revision: number } }[] }>
+  submit(input: RunKey & ({ graph: object; targets: readonly string[] } | { graph?: never; targets?: never })): Promise<RunReceipt>
+  lookup(input: RunKey): Promise<RunReceipt & { outputs?: Record<string, Record<string, string | number | boolean | null>> }>
+  onChanged(listener: () => void): () => void
+}
+
 export interface DesktopBridge {
+  readonly remoteRuns: RemoteRuns
+  readonly remoteProjects: RemoteProjects
   wslStatus(): Promise<WslStatus>
   prepareWsl(): Promise<WslJob>
   wslProjectRoot(id: string): Promise<string>

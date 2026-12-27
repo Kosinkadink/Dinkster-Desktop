@@ -9,7 +9,11 @@ import { pathToFileURL } from 'node:url'
 import { _electron as electron, expect } from '@playwright/test'
 import { acquireEnvironmentTools } from '../../desktop/dist/environment-tools.js'
 import toolsPin from '../../desktop/src/environment-tools-release.json' with { type: 'json' }
-import { readCandidate, readSignedRelease } from './acceptance-candidate.mjs'
+import {
+  readCandidate,
+  readSignedRelease,
+  selectDefaultInstallation,
+} from './acceptance-candidate.mjs'
 import { forwardMirror } from './forward-mirror.mjs'
 
 assert.equal(
@@ -503,6 +507,7 @@ with fetched_git_source(sys.argv[1]) as (checkout, provenance):
     )
     .toBe('ready')
   assert.equal(typeof receipt.ready.installationFrontend, 'string')
+  await selectDefaultInstallation(page.request, homeUrl, installation)
   const editorUrl = new URL(receipt.ready.installationFrontend)
   editorUrl.searchParams.set('dinksterProject', 'default')
   await page.evaluate((url) => {

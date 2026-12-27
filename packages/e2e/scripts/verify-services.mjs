@@ -16,7 +16,11 @@ import { delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { _electron as electron, chromium, expect } from '@playwright/test'
-import { readCandidate, readSignedRelease } from './acceptance-candidate.mjs'
+import {
+  readCandidate,
+  readSignedRelease,
+  selectDefaultInstallation,
+} from './acceptance-candidate.mjs'
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
 const sourceOnly = process.env.DINKSTER_SERVICES_SOURCE_ONLY === '1'
@@ -921,6 +925,7 @@ try {
           )
           .toBe('ready')
         assert.equal(typeof installationFrontend, 'string')
+        await selectDefaultInstallation(engine.request, homeUrl, project.root)
         const editorUrl = new URL(installationFrontend)
         editorUrl.searchParams.set('dinksterProject', 'default')
         // Home can replace the document while restoring the previous workspace.

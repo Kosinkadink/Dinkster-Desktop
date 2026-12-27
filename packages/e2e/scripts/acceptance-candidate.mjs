@@ -4,6 +4,20 @@ import { createHash } from 'node:crypto'
 import toolsPin from '../../desktop/src/environment-tools-release.json' with { type: 'json' }
 import frontendPin from '../../../scripts/frontend-release.json' with { type: 'json' }
 
+// Starting an engine does not choose it for a portable project.
+export async function selectDefaultInstallation(request, homeUrl, root) {
+  const url = `${homeUrl}/supervisor/projects/default/installation`
+  const response = await request.get(url)
+  assert.equal(response.status(), 200)
+  const choice = await response.json()
+  if (choice.root === root) return
+  const saved = await request.put(url, {
+    data: { root, revision: choice.project.revision },
+  })
+  assert.equal(saved.status(), 200, await saved.text())
+  assert.equal((await saved.json()).root, root)
+}
+
 export function readCandidate(text) {
   if (!text) return undefined
   const candidate = JSON.parse(text)

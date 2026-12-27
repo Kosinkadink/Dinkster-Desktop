@@ -405,6 +405,9 @@ try {
             .getByTestId('app-shell-editor')
             .getByTestId('settings-button')
             .click({ timeout: 10_000 })
+          await page
+            .getByRole('button', { name: 'Open Updates', exact: true })
+            .click({ timeout: 10_000 })
           await Promise.all([
             app.waitForEvent('close', { timeout: 120_000 }),
             page

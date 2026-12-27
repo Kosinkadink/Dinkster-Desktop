@@ -14,6 +14,40 @@ import type {
 } from './types.js'
 
 const bridge: DesktopBridge = {
+  remoteProjects: {
+    listHomes: () => ipcRenderer.invoke('desktop:remote-homes'),
+    inspectWorkflow: (input) => ipcRenderer.invoke('desktop:remote-inspection', input),
+    checkInspection: (input) => ipcRenderer.invoke('desktop:check-inspection', input),
+    onInspectionInterrupted: (listener) => {
+      const interrupt = () => listener()
+      ipcRenderer.on('desktop:inspection-interrupted', interrupt)
+      return () => { ipcRenderer.removeListener('desktop:inspection-interrupted', interrupt) }
+    },
+    listProjects: (input) => ipcRenderer.invoke('desktop:remote-projects', input),
+    openOriginal: (input) => ipcRenderer.invoke('desktop:remote-original', input),
+    onHomesChanged: (listener) => {
+      let previous: string | undefined
+      let stopped = false
+      let timer: ReturnType<typeof setTimeout>
+      const check = async (): Promise<void> => {
+        const current = await bridge.remoteProjects.listHomes().then(value => JSON.stringify(value), () => '')
+        if (stopped) return
+        const changed = previous !== undefined && previous !== current
+        previous = current
+        timer = setTimeout(check, 15000)
+        if (changed) listener()
+      }
+      // Retain the baseline so a second change before the next poll is not lost.
+      const invalidate = () => listener()
+      ipcRenderer.on('desktop:remote-homes-changed', invalidate)
+      void check()
+      return () => {
+        stopped = true
+        clearTimeout(timer)
+        ipcRenderer.removeListener('desktop:remote-homes-changed', invalidate)
+      }
+    },
+  },
   wslStatus: () => ipcRenderer.invoke('desktop:wsl-status'),
   prepareWsl: () => ipcRenderer.invoke('desktop:wsl-prepare'),
   wslProjectRoot: (id) => ipcRenderer.invoke('desktop:wsl-project-root', id),

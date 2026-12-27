@@ -1,8 +1,8 @@
 {
   "channel": "stable",
   "bootstrap": {
-    "sourceCommit": "0a83823cb44f8bd4ceb40801688f8ebb0d3da969",
-    "toolsManifestSha256": "78f619ca8a736a1a955e95f874930ac328f9631ee05bc565b77e3df192c13116",
+    "sourceCommit": "30615f6e11d95a4efd4ed597c1201b3a3250c9c4",
+    "toolsManifestSha256": "75292d6e345a2c569a3ec08bd292629a7d25fe0e5ee6f9287f14acc3753560d0",
     "frontend": {
       "version": "0.1.2",
       "sha256": "a7c62f8ae2a413271b1a48e20598689107fe4d7e5eaa458d8aad24dab24379f9"

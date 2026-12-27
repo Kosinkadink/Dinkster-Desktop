@@ -1,7 +1,7 @@
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
-import { app, autoUpdater as macUpdater, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, safeStorage, screen, session, shell, Tray } from 'electron'
+import { app, autoUpdater as macUpdater, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, powerMonitor, safeStorage, screen, session, shell, Tray } from 'electron'
 import updater from 'electron-updater'
 import { applicationIcon, showAbout, trayIcon, windowBackground } from './branding.js'
 import { defaultDataDirectory, desktopStorageBytes, redactDiagnosticText } from './desktop-manager.js'
@@ -523,6 +523,7 @@ for (const [channel, operation] of [
   ['desktop:remote-homes', 'listHomes'],
   ['desktop:remote-projects', 'listProjects'],
   ['desktop:remote-inspection', 'inspectWorkflow'],
+  ['desktop:check-inspection', 'checkInspection'],
   ['desktop:remote-original', 'openOriginal'],
 ] as const) {
   ipcMain.handle(channel, async (event, input: unknown) => {
@@ -949,6 +950,13 @@ if (primaryInstance) app.whenReady().then(async () => {
   nativeTheme.on('updated', () => { for (const managed of windows.values()) managed.setBackgroundColor(windowBackground()) })
   credentialStore = await CredentialStore.open(join(dataDirectory, 'credentials.json'), desktopCredentialCipher())
   applyCredentialHeaders()
+  const interruptInspection = () => {
+    for (const managed of windows.values()) {
+      if (!managed.isDestroyed()) managed.webContents.send('desktop:inspection-interrupted')
+    }
+  }
+  powerMonitor.on('suspend', interruptInspection)
+  powerMonitor.on('resume', interruptInspection)
   session.defaultSession.cookies.on('changed', (_event, cookie) => {
     if (cookie.name !== 'dinkster_account' || cookie.domain !== '127.0.0.1') return
     accountRevision++

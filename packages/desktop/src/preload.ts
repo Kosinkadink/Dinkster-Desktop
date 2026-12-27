@@ -17,6 +17,12 @@ const bridge: DesktopBridge = {
   remoteProjects: {
     listHomes: () => ipcRenderer.invoke('desktop:remote-homes'),
     inspectWorkflow: (input) => ipcRenderer.invoke('desktop:remote-inspection', input),
+    checkInspection: (input) => ipcRenderer.invoke('desktop:check-inspection', input),
+    onInspectionInterrupted: (listener) => {
+      const interrupt = () => listener()
+      ipcRenderer.on('desktop:inspection-interrupted', interrupt)
+      return () => { ipcRenderer.removeListener('desktop:inspection-interrupted', interrupt) }
+    },
     listProjects: (input) => ipcRenderer.invoke('desktop:remote-projects', input),
     openOriginal: (input) => ipcRenderer.invoke('desktop:remote-original', input),
     onHomesChanged: (listener) => {

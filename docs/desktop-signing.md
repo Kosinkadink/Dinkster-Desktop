@@ -367,6 +367,24 @@ that release for subsequent app pins and downloads. A retained result is only
 reusable for the same source, raw ZIP, wheel, team and reviewed signer; verify
 the original artifact and receipt again rather than rebuilding or repacking it.
 
+`scripts/mac-tools-signing.yml.in` is an inactive template for
+`.github/workflows/mac-tools-signing.yml`. It does not run on pushes or PRs.
+Unlike the encrypted Desktop candidate, its Actions artifacts expose the tools
+and evidence to readers of this public repository. Do not activate it without
+approval for that exposure or an approved private transport. Confirm both
+repositories can read the other's artifacts and attestations with read-only
+job tokens before signing. Never work around a refusal by copying credentials.
+
+For an approved handoff, independently review the Dinkster main export commit
+and exact compact `prepare.json` bytes. Pin `REVIEWED_DINKSTER_WORKFLOW_COMMIT`
+and `REVIEWED_MAC_PREPARE_SHA256` outside the dispatch. Pass only the original
+JSON as `prepare`. Before approving `mac-signing`, check the Desktop main SHA,
+signer digest, input inventory and team. A separate Mac verifies and runs the
+uploaded tools. Only then can a fresh job attest `return.json` from the same
+upload ID. Require a successful first attempt on both sides. Review the return
+digest, Desktop SHA, signer digest and team independently before Dinkster
+resumes. Neither record grants permission to publish.
+
 ### Promotion requires separate public approval
 
 Only after approval, protect `mac-promotion` with a required reviewer, no

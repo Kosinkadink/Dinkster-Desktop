@@ -1,0 +1,164 @@
+# Inactive. Public Actions artifacts require explicit approval before activation.
+name: Notarize standalone Home tools
+on:
+  workflow_dispatch:
+    inputs:
+      prepare:
+        description: Exact compact Dinkster prepare.json
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  PREPARE: ${{ inputs.prepare }}
+  PREPARE_SHA256: ${{ vars.REVIEWED_MAC_PREPARE_SHA256 }}
+  TOOLS_COMMIT: ${{ vars.REVIEWED_DINKSTER_WORKFLOW_COMMIT }}
+
+jobs:
+  preflight:
+    if: >-
+      github.run_attempt == '1' && github.event_name == 'workflow_dispatch' &&
+      github.workflow_ref == 'Kosinkadink/Dinkster-Desktop/.github/workflows/mac-tools-signing.yml@refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+    outputs:
+      relay: ${{ steps.relay.outputs.artifact-id }}
+    steps:
+      - name: Require independent approval before checkout
+        run: |
+          [[ $TOOLS_COMMIT =~ ^[0-9a-f]{40}$ && $PREPARE_SHA256 =~ ^[0-9a-f]{64}$ ]]
+          [[ $(printf %s "$PREPARE" | sha256sum) == "$PREPARE_SHA256  -" ]]
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: Kosinkadink/Dinkster
+          ref: ${{ env.TOOLS_COMMIT }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+        with:
+          version: '0.13.9'
+          python-version: '3.12'
+          enable-cache: false
+      - name: Authenticate producer, attestation and exact input ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DINKSTER_COMMIT: ${{ env.TOOLS_COMMIT }}
+        run: uv run --locked --no-dev --package dinkster-supervisor --with sigstore==4.6.0 python -m scripts.staging.mac_transfer verify-prepare
+      - id: relay
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: verified-inputs
+          path: .release/mac-tools-inputs/
+          compression-level: 0
+          if-no-files-found: error
+
+  sign:
+    needs: preflight
+    if: github.run_attempt == '1'
+    environment: mac-signing
+    runs-on: macos-latest
+    timeout-minutes: 60
+    outputs:
+      id: ${{ steps.seal.outputs.artifact-id }}
+      digest: ${{ steps.seal.outputs.artifact-digest }}
+      team: ${{ steps.team.outputs.team }}
+    steps:
+      - &desktop
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - &python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - &inputs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.preflight.outputs.relay || 'missing' }}
+          merge-multiple: true
+          digest-mismatch: error
+          path: raw
+      - id: team
+        env:
+          MAC_TEAM: ${{ vars.MAC_TEAM }}
+        run: |
+          python3 -I scripts/mac-transfer.py inputs
+          [[ $MAC_TEAM =~ ^[A-Z0-9]{10}$ ]]
+          echo "team=$MAC_TEAM" >> "$GITHUB_OUTPUT"
+      - name: Sign without running the payload
+        env:
+          MAC_TEAM: ${{ steps.team.outputs.team }}
+          P12_BASE64: ${{ secrets.P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
+          NOTARY_BASE64: ${{ secrets.NOTARY_BASE64 }}
+          NOTARY_ID: ${{ secrets.NOTARY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+        run: python3 -I scripts/mac-release.py sign-tools raw/dinkster-tools-macos-arm64.zip raw/*.whl sealed
+      - id: seal
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: mac-tools-sealed
+          path: sealed/
+          compression-level: 0
+          if-no-files-found: error
+
+  verify:
+    needs: [preflight, sign]
+    if: github.run_attempt == '1'
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - *desktop
+      - *python
+      - *inputs
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.sign.outputs.id || 'missing' }}
+          merge-multiple: true
+          digest-mismatch: error
+          path: sealed
+      - name: Require notarization before running relocated tools
+        env:
+          MAC_TEAM: ${{ needs.sign.outputs.team }}
+        run: |
+          python3 -I scripts/mac-transfer.py inputs
+          python3 -I scripts/mac-release.py verify-tools raw/dinkster-tools-macos-arm64.zip raw/*.whl sealed
+
+  attest:
+    needs: [sign, verify]
+    if: github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      attestations: write
+      id-token: write
+    steps:
+      - *desktop
+      - name: Rehash the immutable upload without executing any of its contents
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SEALED_ID: ${{ needs.sign.outputs.id }}
+          SEALED_SHA256: ${{ needs.sign.outputs.digest }}
+          MAC_TEAM: ${{ needs.sign.outputs.team }}
+        run: |
+          [[ $SEALED_ID =~ ^[1-9][0-9]*$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$SEALED_ID/zip" > sealed.zip
+          python3 -I scripts/mac-transfer.py return
+          sha256sum return.json
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a
+        with:
+          subject-path: return.json
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: mac-tools-return
+          path: return.json
+          if-no-files-found: error

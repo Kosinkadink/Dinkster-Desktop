@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { lstat, readFile, readdir } from 'node:fs/promises'
+import { lstat, readFile, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   DESKTOP_OFFER_KEYS,
@@ -11,7 +11,7 @@ import pkg from '../packages/desktop/package.json' with { type: 'json' }
 import tools from '../packages/desktop/src/environment-tools-release.json' with { type: 'json' }
 import frontend from './frontend-release.json' with { type: 'json' }
 
-export async function verifyInstallers(root, source, version) {
+async function inspectInstallers(root, source, version) {
   const installers = []
   for (const [platform, arch, folder, suffix] of [
     ['windows', 'x64', 'release', '-Setup.exe'],
@@ -38,16 +38,33 @@ export async function verifyInstallers(root, source, version) {
     if (platform === 'macos') assert.match(receipt.team, /^[A-Z0-9]{10}$/)
     installers.push({ platform, arch, receipt })
   }
-  const sums = join(root, 'release/SHA256SUMS')
+  return {
+    installers,
+    sums: join(root, 'release/SHA256SUMS'),
+    expected: installers.map(
+      ({ receipt }) => `${receipt.sha256}  ${receipt.archive}`,
+    ),
+  }
+}
+
+export async function writeInstallerChecksums(root, source, version) {
+  const { sums, expected } = await inspectInstallers(root, source, version)
+  await writeFile(sums, `${expected.join('\n')}\n`, { flag: 'wx' })
+}
+
+export async function verifyInstallers(root, source, version) {
+  const { installers, sums, expected } = await inspectInstallers(
+    root,
+    source,
+    version,
+  )
   const info = await lstat(sums)
   assert(info.isFile() && info.size <= 1024, 'Invalid SHA256SUMS')
   const lines = (await readFile(sums, 'utf8')).split(/\r?\n/)
   if (lines.at(-1) === '') lines.pop()
   assert.deepEqual(
     lines.sort(),
-    installers
-      .map(({ receipt }) => `${receipt.sha256}  ${receipt.archive}`)
-      .sort(),
+    expected.sort(),
     'SHA256SUMS must match all three installers exactly',
   )
   return installers
@@ -108,6 +125,14 @@ if (import.meta.main) {
   const source = execFileSync('git', ['rev-parse', 'HEAD'], {
     encoding: 'utf8',
   }).trim()
-  const paths = await verifyReleaseOffers(process.argv[2], source, pkg.version)
-  console.log(`Verified ${paths.length} Desktop offers for ${source}`)
+  if (process.argv[2] === 'checksums') {
+    await writeInstallerChecksums(process.argv[3], source, pkg.version)
+  } else {
+    const paths = await verifyReleaseOffers(
+      process.argv[2],
+      source,
+      pkg.version,
+    )
+    console.log(`Verified ${paths.length} Desktop offers for ${source}`)
+  }
 }

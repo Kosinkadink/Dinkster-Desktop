@@ -186,7 +186,6 @@ jobs:
             repository: 'Kosinkadink/Dinkster-Desktop', commit: process.env.DESKTOP_SOURCE_COMMIT,
             version: pkg.version, frontend, tools, publisher, archive, sha256: hash, size: statSync(installer).size,
           }, null, 2) + '\n');
-          writeFileSync('release/SHA256SUMS', `${hash}  ${archive}\n`);
           '@ | node --input-type=module
       - run: pnpm --filter @dinkster/desktop verify:installed
       - name: Preserve verification evidence
@@ -198,16 +197,6 @@ jobs:
             ${{ runner.temp }}/dinkster-first-run/*.png
             ${{ runner.temp }}/dinkster-first-run/*.json
           if-no-files-found: ignore
-      - name: Keep the signed installer
-        uses: actions/upload-artifact@v6
-        with:
-          name: desktop-signed-installer
-          path: |
-            packages/desktop/release/*-Setup.exe
-            packages/desktop/release/desktop-release.json
-            packages/desktop/release/SHA256SUMS
-          retention-days: 14
-          if-no-files-found: error
       - name: Acquire the approved Mac installer
         uses: actions/download-artifact@v7
         with:
@@ -218,6 +207,18 @@ jobs:
         with:
           name: desktop-linux-installer
           path: packages/desktop/linux-release
+      - name: Check final receipts and hash all three installers before upload
+        run: node scripts/desktop-offer.mjs checksums packages/desktop
+      - name: Keep the signed installer
+        uses: actions/upload-artifact@v6
+        with:
+          name: desktop-signed-installer
+          path: |
+            packages/desktop/release/*-Setup.exe
+            packages/desktop/release/desktop-release.json
+            packages/desktop/release/SHA256SUMS
+          retention-days: 14
+          if-no-files-found: error
       - name: Keep the complete verified release asset set
         uses: actions/upload-artifact@v6
         with:

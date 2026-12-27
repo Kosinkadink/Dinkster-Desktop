@@ -191,7 +191,8 @@ beside `release/`, `linux-release/` and `macos-release/` in the extracted
 run `node scripts/desktop-offer.mjs release-assets` to check the signatures,
 receipts, component pins and archive bytes offline. The release script requires
 that same set before uploading anything. It cannot publish from the installer
-artifact alone. The producer handoff is not automated yet.
+artifact alone. The single-run publisher does not yet receive a separately
+authenticated return artifact. Keep publication on hold.
 
 ### Offline handoff
 
@@ -202,7 +203,9 @@ The command reads `desktop-release-assets.zip` and its detached
 original files and a `prepare.json` inventory. Approve that record's exact
 SHA256 independently before Dinkster prepares the signed offers.
 
-Before upload, assemble `release/SHA256SUMS` with exactly one line per final
+Before upload, the signing job runs `node scripts/desktop-offer.mjs checksums packages/desktop`
+after acquiring all three installers. It verifies receipts and pins, then
+creates `release/SHA256SUMS` exclusively with exactly one line per final
 Windows, Linux and macOS archive: lowercase SHA256, two spaces and the file
 name. Order is immaterial. A Windows-only file fails preparation. Resume and
 publication verify the original bytes without rewriting them.
@@ -227,6 +230,16 @@ each path to `size` and `sha256`. The return adds `channel`, `release` and
 checks all files and installed-client signatures, and returns a fresh tree.
 Do not rebuild, re-sign, or substitute another run on failure. This check
 neither invokes native signing nor publishes a release.
+
+For a disposable cross-repository rehearsal, use a reviewed Dinkster checkout
+with `tests.fixtures.desktop_offers`, its contributor Python environment and
+Desktop's pinned Node dependencies. From Desktop run
+`python packages/e2e/scripts/verify-desktop-handoff.py /path/to/Dinkster`.
+The fixture checks Stable and RC using synthetic run evidence, non-executable
+archives and a fresh in-memory signing key per channel. It checks the frozen
+inventory independently, rejects a changed publisher and a return for another
+prepare digest, and verifies both feeds and the ten original files on resume.
+It does not authenticate Actions, check native signatures or accept live keys.
 
 ### Private Apple Silicon rehearsal
 

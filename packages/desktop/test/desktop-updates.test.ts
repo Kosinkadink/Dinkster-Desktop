@@ -5,7 +5,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { desktopHandoff } from '../../../scripts/desktop-handoff.mjs'
-import { verifyReleaseOffers } from '../../../scripts/desktop-offer.mjs'
+import { verifyReleaseOffers, writeInstallerChecksums } from '../../../scripts/desktop-offer.mjs'
 import { macHops } from '../../e2e/scripts/verify-mac-hops.mjs'
 import frontend from '../../../scripts/frontend-release.json' with { type: 'json' }
 import tools from '../src/environment-tools-release.json' with { type: 'json' }
@@ -146,9 +146,11 @@ describe('independently signed Desktop offers', () => {
       await writeFile(join(root, folder, `desktop-${folder}.json`), JSON.stringify({ ...receipt, frontend, tools }))
       await writeFile(path(row), signDesktopOffer(row, privateKey))
     }
-    const sums = [mac, linux, windows].map(row => `${row.sha256}  ${row.archive}\n`).join('')
+    const sums = [windows, linux, mac].map(row => `${row.sha256}  ${row.archive}\n`).join('')
     const checksumPath = join(root, 'release/SHA256SUMS')
-    await writeFile(checksumPath, sums)
+    await writeInstallerChecksums(root, base.commit, version)
+    expect(await readFile(checksumPath, 'utf8')).toBe(sums)
+    await expect(writeInstallerChecksums(root, base.commit, version)).rejects.toThrow(/EEXIST/)
     const check = () => verifyReleaseOffers(root, base.commit, version, keys)
     expect(await check()).toEqual([windows, linux, mac].map(path))
     await expect(verifyReleaseOffers(root, base.commit, version)).rejects.toThrow(/signature/)

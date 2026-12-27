@@ -187,12 +187,13 @@ async function launch(selection, installedRoot) {
   await expect(page).toHaveURL(
     new RegExp(`^${homeUrl.replaceAll('.', '\\.')}[/?]`),
   )
+  // A restored project can start its engine before mounting the toolbar.
   await expect(page.locator('.dinkster-window-toolbar-host')).toHaveAttribute(
     'data-desktop-chrome',
     '',
+    installedRoot ? { timeout: 120_000 } : {},
   )
   let status
-  // A restored editor document can reopen its installation during startup.
   await expect
     .poll(
       async () => {
@@ -838,6 +839,8 @@ try {
             { timeout: 30 * 60_000 },
           )
           .toBe('completed')
+        // Bind before the next launch can restore the previous channel.
+        await selectDefaultInstallation(home.request, homeUrl, project.root)
         progress('setup applied; closing Desktop', channel)
         await quit()
       }
@@ -925,7 +928,6 @@ try {
           )
           .toBe('ready')
         assert.equal(typeof installationFrontend, 'string')
-        await selectDefaultInstallation(engine.request, homeUrl, project.root)
         const editorUrl = new URL(installationFrontend)
         editorUrl.searchParams.set('dinksterProject', 'default')
         // Home can replace the document while restoring the previous workspace.

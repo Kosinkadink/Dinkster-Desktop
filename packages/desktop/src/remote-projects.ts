@@ -41,8 +41,21 @@ export async function remoteProjectsRequest(
         const state: unknown = row.state
         if (state !== 'ready' && state !== 'offline' && state !== 'revoked') throw new Error()
         return { handle: opaque(row.handle), label: text(row.label), state,
+          ...(state === 'ready' && validProjectId(row.inspectionProject) ? { inspectionProject: row.inspectionProject } : {}),
           ...(row.installationLabel === undefined ? {} : { installationLabel: text(row.installationLabel) }) }
       }) }
+    }
+    if (operation === 'inspectWorkflow' && Array.isArray(result.nodes) && Array.isArray(result.links)) {
+      if (!result.nodes.length || result.nodes.length > 256 || result.links.length > 256) throw new Error()
+      const nodes = result.nodes.map(({ label, x, y }) => {
+        if (!Number.isFinite(x) || !Number.isFinite(y) || Math.abs(x) > 1e7 || Math.abs(y) > 1e7) throw new Error()
+        return { label: text(label), x, y }
+      })
+      const links = result.links.map(({ from, to }) => {
+        if (![from, to].every(i => Number.isInteger(i) && i >= 0 && i < nodes.length)) throw new Error()
+        return { from, to }
+      })
+      return { nodes, links }
     }
     if (operation === 'listProjects' && Array.isArray(result.items)) {
       return { items: result.items.map(row => ({ ...project(row), name: text(row.name) })),

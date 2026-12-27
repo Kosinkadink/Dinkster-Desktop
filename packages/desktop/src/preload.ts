@@ -16,6 +16,7 @@ import type {
 const bridge: DesktopBridge = {
   remoteProjects: {
     listHomes: () => ipcRenderer.invoke('desktop:remote-homes'),
+    inspectWorkflow: (input) => ipcRenderer.invoke('desktop:remote-inspection', input),
     listProjects: (input) => ipcRenderer.invoke('desktop:remote-projects', input),
     openOriginal: (input) => ipcRenderer.invoke('desktop:remote-original', input),
     onHomesChanged: (listener) => {
@@ -30,7 +31,8 @@ const bridge: DesktopBridge = {
         timer = setTimeout(check, 15000)
         if (changed) listener()
       }
-      const invalidate = () => { previous = undefined; listener() }
+      // Retain the baseline so a second change before the next poll is not lost.
+      const invalidate = () => listener()
       ipcRenderer.on('desktop:remote-homes-changed', invalidate)
       void check()
       return () => {

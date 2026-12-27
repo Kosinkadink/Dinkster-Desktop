@@ -12,6 +12,12 @@ it('keeps project IPC narrow and discards pending replies when the requesting co
     return Response.json({ items: [{ ...item, root: '/private', extensions: ['script'] }], cursor: null, token: 'private' })
   })
   expect(await read()).toEqual({ items: [item], cursor: null })
+  const node = { label: 'Preview', x: 10, y: 20 }
+  const overview = await remoteProjectsRequest('inspectWorkflow', { handle, record: 'other' }, current, async body => {
+    expect(JSON.parse(body)).toEqual({ operation: 'inspectWorkflow', handle })
+    return Response.json({ nodes: [{ ...node, values: { image: '/private' } }], links: [], document: 'private' })
+  })
+  expect(overview).toEqual({ nodes: [node], links: [] })
   const pending = read()
   context = 'changed'
   await expect(pending).rejects.toThrow('Remote project access changed')

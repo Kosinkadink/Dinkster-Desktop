@@ -66,7 +66,7 @@ interface Slot {
 }
 
 /** Stage into a fresh cache: the normal interpreter cache evicts other payloads. */
-async function stageLauncher(root: string, desktop: string, currentLabel: string, envelope: string | null, downloading: (version: string) => void, macApp?: string) {
+async function stageLauncher(root: string, desktop: string, currentLabel: string, envelope: string | null, revalidate: () => Promise<void>, macApp?: string) {
   if (envelope === null) return undefined
   const offer = stableLauncherOffer(envelope, desktop, currentLabel)
   if (!offer) return undefined
@@ -75,11 +75,11 @@ async function stageLauncher(root: string, desktop: string, currentLabel: string
   let retained = false
   try {
     await writeFileAtomic(join(directory, 'stable.json'), envelope)
-    downloading(offer.version)
     if (process.platform === 'darwin') {
       if (!macApp) throw new Error('Launcher updates require an installed Mac app')
       await verifyMacApp(macApp, desktop)
     }
+    await revalidate()
     const result = await acquireEnvironmentTools({ ...offer, cacheRoot: directory })
     if (process.platform === 'darwin') await prepareMacTools(join(result.directory, 'payload'))
     const slot: Slot = { cache: basename(directory), allocation: basename(result.directory),
@@ -107,15 +107,27 @@ export class LauncherSelection {
   private staged: Awaited<ReturnType<typeof stageLauncher>>
   private state: DesktopInfo['tools']['state'] = 'idle'
   private version: string | undefined
+  private offer: { envelope: string; digest: string; manifest: string } | undefined
+  private checking: Promise<void> | undefined
+  private checkedAt: string | undefined
+  private lastCheckError: string | undefined
+  private detail = 'Manager updates have not been checked'
   constructor(dataDirectory: string, private readonly desktop: string, private readonly bundled: string) {
     this.root = join(dataDirectory, 'updates', 'launcher')
     this.journal = join(this.root, 'selection.json')
     this.running = bundled
   }
 
-  status(owned: boolean): DesktopInfo['tools'] {
+  status(owned: boolean, bundledManifest?: string): DesktopInfo['tools'] {
     if (!owned) return { state: 'adopted', runningVersion: '' }
-    return { runningVersion: stableVersion(this.running), state: this.state, ...(this.version ? { version: this.version } : {}) }
+    if (this.offer?.manifest === bundledManifest && ['available', 'ready', 'blocked'].includes(this.state)) {
+      return { runningVersion: stableVersion(this.running), state: 'bundled', version: this.version!,
+        detail: 'Included in the Desktop update; no separate manager download is needed',
+        ...(this.checkedAt ? { checkedAt: this.checkedAt } : {}) }
+    }
+    return { runningVersion: stableVersion(this.running), state: this.state, detail: this.detail,
+      ...(this.version ? { version: this.version } : {}), ...(this.offer ? { offerSha256: this.offer.digest } : {}),
+      ...(this.checkedAt ? { checkedAt: this.checkedAt } : {}), ...(this.lastCheckError ? { lastCheckError: this.lastCheckError } : {}) }
   }
 
   async pendingRestart(): Promise<boolean> {
@@ -123,32 +135,64 @@ export class LauncherSelection {
     catch (error) { return (error as NodeJS.ErrnoException).code !== 'ENOENT' }
   }
 
-  async check(select: () => Promise<string | null>, notify: () => void, macApp?: string): Promise<void> {
+  check(select: () => Promise<string | null>, notify: () => void): Promise<void> {
+    if (this.checking) return this.checking
+    this.checking = this.checkOnce(select, notify).finally(() => { this.checking = undefined })
+    return this.checking
+  }
+
+  private async checkOnce(select: () => Promise<string | null>, notify: () => void): Promise<void> {
     if (this.attempt || ['checking', 'downloading', 'installing'].includes(this.state)) return
-    if (this.staged) {
-      this.state = 'ready'
-      notify()
-      return
-    }
+    const retained = this.state
     this.state = 'checking'
-    this.version = undefined
     notify()
     try {
-      const retained = [this.selected.active, this.selected.previous, this.selected.pending].map(slot => slot?.cache)
-      await mkdir(this.root, { recursive: true })
-      for (const name of await readdir(this.root)) {
-        if (/^candidate-[A-Za-z0-9]{6}$/.test(name) && !retained.includes(name)) {
-          await rm(join(this.root, name), { recursive: true, force: true })
-        }
-      }
-      this.staged = await stageLauncher(this.root, this.desktop, this.running, await select(), (version) => {
-        this.state = 'downloading'
-        this.version = version
-        notify()
-      }, macApp)
-      this.state = this.staged ? 'ready' : 'current'
+      const envelope = await select()
+      const offer = envelope === null ? undefined : stableLauncherOffer(envelope, this.desktop, this.running)
+      this.offer = offer ? { envelope: envelope!, digest: createHash('sha256').update(envelope!).digest('hex'), manifest: offer.sha256 } : undefined
+      this.version = offer?.version
+      this.checkedAt = new Date().toISOString()
+      this.lastCheckError = undefined
+      this.state = !offer ? 'current' : this.staged?.offer.sha256 === offer.sha256 ? 'ready' : 'available'
+      this.detail = !offer ? 'The manager is up to date' : `Manager ${offer.version} is available for this owned Home. Download and restart updates the manager; project software and data stay unchanged.`
     } catch (error) {
-      this.state = 'failed'
+      this.state = retained
+      this.lastCheckError = 'Unable to check manager updates; the last result is unchanged'
+      throw error
+    } finally { notify() }
+  }
+
+  async downloadAndRestart(offerSha256: string, select: () => Promise<string | null>,
+    restart: (digest: string, version: string, approve: () => Promise<void>) => Promise<void>, notify: () => void,
+    revalidate: () => Promise<void>, bundledManifest?: () => string | undefined, macApp?: string): Promise<void> {
+    if (!this.offer || this.offer.digest !== offerSha256 || !['available', 'ready', 'blocked'].includes(this.state)) throw new Error('Review the manager offer before downloading')
+    await this.check(select, notify)
+    await revalidate()
+    if (this.lastCheckError || this.offer?.digest !== offerSha256 || this.offer.manifest === bundledManifest?.()
+      || !['available', 'ready', 'blocked'].includes(this.state)) throw new Error('The manager offer changed. Review it before downloading.')
+    this.state = 'downloading'
+    notify()
+    try {
+      if (this.staged?.offer.sha256 !== this.offer.manifest) {
+        const retained = [this.selected.active, this.selected.previous, this.selected.pending].map(slot => slot?.cache)
+        await mkdir(this.root, { recursive: true })
+        for (const name of await readdir(this.root)) {
+          if (/^candidate-[A-Za-z0-9]{6}$/.test(name) && !retained.includes(name)) await rm(join(this.root, name), { recursive: true, force: true })
+        }
+        this.staged = await stageLauncher(this.root, this.desktop, this.running, this.offer.envelope, async () => {
+          await revalidate()
+          if (this.offer?.manifest === bundledManifest?.()) throw new Error('The manager is now included in the Desktop update')
+        }, macApp)
+      }
+      await revalidate()
+      if (this.offer.manifest === bundledManifest?.()) throw new Error('The manager is now included in the Desktop update')
+      this.state = 'ready'
+      await this.install(async (digest, version, approve) => {
+        await revalidate()
+        await restart(digest, version, approve)
+      }, notify)
+    } catch (error) {
+      if (this.state === 'downloading') this.state = this.staged ? 'blocked' : 'failed'
       throw error
     } finally { notify() }
   }
@@ -176,7 +220,7 @@ export class LauncherSelection {
     return { label: offer.label, python: join(directory, 'payload', process.platform === 'win32' ? 'python/python.exe' : 'python/bin/python3') }
   }
 
-  async install(restart: (digest: string, version: string, approve: () => Promise<void>) => Promise<void>, notify: () => void): Promise<void> {
+  private async install(restart: (digest: string, version: string, approve: () => Promise<void>) => Promise<void>, notify: () => void): Promise<void> {
     if (!this.staged || this.state !== 'ready' || this.selected.pending) throw new Error('No verified launcher update is ready')
     const { slot, offer } = this.staged
     this.state = 'installing'

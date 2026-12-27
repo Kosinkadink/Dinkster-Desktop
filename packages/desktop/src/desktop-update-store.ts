@@ -84,28 +84,36 @@ export class DesktopUpdateStore {
     if (await readFile(path, 'utf8') !== text) throw new Error('Desktop update journal did not persist')
   }
 
-  private async readAutomaticInstall(): Promise<boolean> {
+  private async readPreferences(): Promise<{ automaticInstall: boolean; automaticChecks: boolean; automaticDownload: boolean }> {
     let value: unknown
     try { value = JSON.parse(await readFile(join(this.options.dataDirectory, 'updates', 'preferences.json'), 'utf8')) }
     catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { automaticInstall: false, automaticChecks: true, automaticDownload: true }
       throw new Error('Desktop update preferences are unreadable')
     }
-    const row = value as { format?: unknown; automaticInstall?: unknown } | null
+    const row = value as { format?: unknown; automaticInstall?: unknown; automaticChecks?: unknown; automaticDownload?: unknown } | null
     if (!row || row.format !== 'dinkster.desktop-preferences/1' || typeof row.automaticInstall !== 'boolean') throw new Error('Invalid Desktop update preferences')
-    return row.automaticInstall
-  }
-
-  getAutomaticInstall(): Promise<boolean> {
-    return this.writer.run(() => this.readAutomaticInstall())
+    for (const key of ['automaticChecks', 'automaticDownload'] as const) {
+      if (row[key] !== undefined && typeof row[key] !== 'boolean') throw new Error('Invalid Desktop update preferences')
+    }
+    return { automaticInstall: row.automaticInstall, automaticChecks: row.automaticChecks !== false, automaticDownload: row.automaticDownload !== false }
   }
 
   setAutomaticInstall(enabled: boolean): Promise<void> {
+    return this.setPreference('automaticInstall', enabled)
+  }
+
+  getPreferences() {
+    return this.writer.run(() => this.readPreferences())
+  }
+
+  setPreference(key: 'automaticInstall' | 'automaticChecks' | 'automaticDownload', enabled: boolean): Promise<void> {
     return this.writer.run(async () => {
       if (typeof enabled !== 'boolean') throw new Error('Automatic Desktop installation requires a boolean preference')
+      const preferences = { ...await this.readPreferences(), [key]: enabled }
       await writeFileAtomic(join(this.options.dataDirectory, 'updates', 'preferences.json'),
-        JSON.stringify({ format: 'dinkster.desktop-preferences/1', automaticInstall: enabled }))
-      if (await this.readAutomaticInstall() !== enabled) throw new Error('Desktop update preferences did not persist')
+        JSON.stringify({ format: 'dinkster.desktop-preferences/1', ...preferences }))
+      if ((await this.readPreferences())[key] !== enabled) throw new Error('Desktop update preferences did not persist')
     })
   }
 
@@ -208,7 +216,7 @@ export class DesktopUpdateStore {
   /** Called only after the native lifecycle barrier and installer readiness. */
   beginHandoff(digest: string, options: { readonly explicitRetry?: boolean; readonly automatic?: boolean } = {}): Promise<LocalDesktopUpdate> {
     return this.writer.run(async () => {
-      if (options.automatic && !(await this.readAutomaticInstall())) throw new Error('Automatic Desktop installation is disabled')
+      if (options.automatic && !(await this.readPreferences()).automaticInstall) throw new Error('Automatic Desktop installation is disabled')
       const journal = await this.readJournal()
       const queued = journal.queued
       if (!queued || queued.digest !== digest || queued.digest !== journal.highest?.digest

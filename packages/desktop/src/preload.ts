@@ -13,7 +13,65 @@ import type {
   DesktopWindowLayout,
 } from './types.js'
 
+function remoteList(channel: string) {
+  // Compare polls with the editor's last read, not a separate successful poll.
+  let observed: string | undefined
+  let generation = 0
+  const list = async () => {
+    const request = ++generation
+    try {
+      const result = await ipcRenderer.invoke(channel)
+      if (request === generation) observed = JSON.stringify(result)
+      return result
+    } catch (error) {
+      if (request === generation) observed = ''
+      throw error
+    }
+  }
+  const watch = (listener: () => void) => {
+    let stopped = false
+    const check = async (): Promise<void> => {
+      const request = generation
+      const current = await ipcRenderer.invoke(channel).then(value => JSON.stringify(value), () => '')
+      if (stopped) return
+      timer = setTimeout(check, 15000)
+      if (request === generation && observed !== current) listener()
+    }
+    let timer = setTimeout(check, 15000)
+    const invalidate = () => listener()
+    ipcRenderer.on('desktop:remote-homes-changed', invalidate)
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+      ipcRenderer.removeListener('desktop:remote-homes-changed', invalidate)
+    }
+  }
+  return { list, watch }
+}
+
+const destinations = remoteList('desktop:remote-destinations')
+const homes = remoteList('desktop:remote-homes')
+
 const bridge: DesktopBridge = {
+  remoteRuns: {
+    listDestinations: destinations.list,
+    submit: (input) => ipcRenderer.invoke('desktop:remote-submit', input),
+    lookup: (input) => ipcRenderer.invoke('desktop:remote-lookup', input),
+    onChanged: destinations.watch,
+  },
+  remoteProjects: {
+    listHomes: homes.list,
+    inspectWorkflow: (input) => ipcRenderer.invoke('desktop:remote-inspection', input),
+    checkInspection: (input) => ipcRenderer.invoke('desktop:check-inspection', input),
+    onInspectionInterrupted: (listener) => {
+      const interrupt = () => listener()
+      ipcRenderer.on('desktop:inspection-interrupted', interrupt)
+      return () => { ipcRenderer.removeListener('desktop:inspection-interrupted', interrupt) }
+    },
+    listProjects: (input) => ipcRenderer.invoke('desktop:remote-projects', input),
+    openOriginal: (input) => ipcRenderer.invoke('desktop:remote-original', input),
+    onHomesChanged: homes.watch,
+  },
   wslStatus: () => ipcRenderer.invoke('desktop:wsl-status'),
   prepareWsl: () => ipcRenderer.invoke('desktop:wsl-prepare'),
   wslProjectRoot: (id) => ipcRenderer.invoke('desktop:wsl-project-root', id),

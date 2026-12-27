@@ -148,7 +148,7 @@ interface RunReceipt {
 }
 
 export interface RemoteRuns {
-  listDestinations(): Promise<{ items: { handle: string; homeLabel: string; installationLabel: string; id: string; uid: string; name: string; saved?: { name: string; record: string; revision: number } }[] }>
+  listDestinations(): Promise<{ items: { handle: string; homeLabel: string; installationLabel: string; id: string; uid: string; name: string; saved?: { name: string; owner: string; record: string; revision: number } }[] }>
   submit(input: RunKey & ({ graph: object; targets: readonly string[] } | { graph?: never; targets?: never })): Promise<RunReceipt>
   lookup(input: RunKey): Promise<RunReceipt & { outputs?: Record<string, Record<string, string | number | boolean | null>> }>
   onChanged(listener: () => void): () => void

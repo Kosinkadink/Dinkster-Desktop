@@ -46,9 +46,10 @@ it('pins run receipts to the selected job without forwarding renderer authority 
 it('submits a saved choice by handle and releases only bounded scalar lookup results', async () => {
   const current = async () => 'signed-in'
   const row = { id: 'film', uid: 'original', name: 'Film', handle: 'a'.repeat(64), homeLabel: 'Home', installationLabel: 'Studio' }
-  const saved = { record: 'b'.repeat(32), name: 'Sunset', revision: 3 }
+  const saved = { record: 'b'.repeat(32), name: 'Sunset', owner: '@alice', revision: 3 }
   const items = [{ ...row, saved }]
   expect(await remoteProjectsRequest('listDestinations', {}, current, async () => Response.json({ items }))).toEqual({ items })
+  await expect(remoteProjectsRequest('listDestinations', {}, current, async () => Response.json({ items: [{ ...row, saved: { ...saved, owner: '' } }] }))).rejects.toThrow()
   const key = { clientId: crypto.randomUUID(), jobId: crypto.randomUUID() }
   const choice = { handle: row.handle, id: row.id, uid: row.uid, ...key }
   const receipt = { ...key, state: 'completed' }

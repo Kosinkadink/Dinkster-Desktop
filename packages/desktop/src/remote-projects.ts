@@ -49,9 +49,10 @@ export async function remoteProjectsRequest(
         const item = { ...project(row), name: text(row.name), handle: opaque(row.handle),
           homeLabel: text(row.homeLabel), installationLabel: text(row.installationLabel) }
         if (row.saved === undefined) return item
-        const { name, record, revision } = row.saved
+        const { name, owner, record, revision } = row.saved
+        if (!/^@[^@\s]+$/.test(text(owner))) throw new Error()
         if (typeof record !== 'string' || !/^[0-9a-f]{32}$/.test(record) || !Number.isSafeInteger(revision) || revision < 1) throw new Error()
-        return { ...item, saved: { name: text(name), record, revision } }
+        return { ...item, saved: { name: text(name), owner, record, revision } }
       }) }
     }
     if (run) {

@@ -13,12 +13,34 @@ import type {
   DesktopWindowLayout,
 } from './types.js'
 
+function watchRemote(read: () => Promise<unknown>, listener: () => void): () => void {
+  let previous: string | undefined
+  let stopped = false
+  let timer: ReturnType<typeof setTimeout>
+  const check = async (): Promise<void> => {
+    const current = await read().then(value => JSON.stringify(value), () => '')
+    if (stopped) return
+    const changed = previous !== undefined && previous !== current
+    previous = current
+    timer = setTimeout(check, 15000)
+    if (changed) listener()
+  }
+  const invalidate = () => listener()
+  ipcRenderer.on('desktop:remote-homes-changed', invalidate)
+  void check()
+  return () => {
+    stopped = true
+    clearTimeout(timer)
+    ipcRenderer.removeListener('desktop:remote-homes-changed', invalidate)
+  }
+}
+
 const bridge: DesktopBridge = {
   remoteRuns: {
     listDestinations: () => ipcRenderer.invoke('desktop:remote-destinations'),
     submit: (input) => ipcRenderer.invoke('desktop:remote-submit', input),
     lookup: (input) => ipcRenderer.invoke('desktop:remote-lookup', input),
-    onChanged: (listener) => bridge.remoteProjects.onHomesChanged(listener),
+    onChanged: (listener) => watchRemote(bridge.remoteRuns.listDestinations, listener),
   },
   remoteProjects: {
     listHomes: () => ipcRenderer.invoke('desktop:remote-homes'),
@@ -31,28 +53,7 @@ const bridge: DesktopBridge = {
     },
     listProjects: (input) => ipcRenderer.invoke('desktop:remote-projects', input),
     openOriginal: (input) => ipcRenderer.invoke('desktop:remote-original', input),
-    onHomesChanged: (listener) => {
-      let previous: string | undefined
-      let stopped = false
-      let timer: ReturnType<typeof setTimeout>
-      const check = async (): Promise<void> => {
-        const current = await bridge.remoteProjects.listHomes().then(value => JSON.stringify(value), () => '')
-        if (stopped) return
-        const changed = previous !== undefined && previous !== current
-        previous = current
-        timer = setTimeout(check, 15000)
-        if (changed) listener()
-      }
-      // Retain the baseline so a second change before the next poll is not lost.
-      const invalidate = () => listener()
-      ipcRenderer.on('desktop:remote-homes-changed', invalidate)
-      void check()
-      return () => {
-        stopped = true
-        clearTimeout(timer)
-        ipcRenderer.removeListener('desktop:remote-homes-changed', invalidate)
-      }
-    },
+    onHomesChanged: (listener) => watchRemote(bridge.remoteProjects.listHomes, listener),
   },
   wslStatus: () => ipcRenderer.invoke('desktop:wsl-status'),
   prepareWsl: () => ipcRenderer.invoke('desktop:wsl-prepare'),

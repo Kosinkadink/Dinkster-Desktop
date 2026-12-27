@@ -1,0 +1,21 @@
+import { expect, it } from 'vitest'
+import { remoteProjectsRequest } from '../src/remote-projects.js'
+
+it('keeps project IPC narrow and discards pending replies when the requesting context changes', async () => {
+  const handle = 'a'.repeat(64)
+  const cursor = 'b'.repeat(64)
+  const item = { id: 'film', uid: 'original', name: 'Film' }
+  let context = 'signed-in'
+  const current = async () => context
+  const read = () => remoteProjectsRequest('listProjects', { handle, cursor, operation: 'submit', url: '/other' }, current, async body => {
+    expect(JSON.parse(body)).toEqual({ operation: 'listProjects', handle, cursor })
+    return Response.json({ items: [{ ...item, root: '/private', extensions: ['script'] }], cursor: null, token: 'private' })
+  })
+  expect(await read()).toEqual({ items: [item], cursor: null })
+  const pending = read()
+  context = 'changed'
+  await expect(pending).rejects.toThrow('Remote project access changed')
+  const unavailable = async () => Response.json({ status: 'unavailable', url: '/local' })
+  await expect(remoteProjectsRequest('openOriginal', { handle, id: item.id }, current, unavailable)).rejects.toThrow()
+  expect(await remoteProjectsRequest('openOriginal', { handle, ...item }, current, unavailable)).toEqual({ status: 'unavailable' })
+})

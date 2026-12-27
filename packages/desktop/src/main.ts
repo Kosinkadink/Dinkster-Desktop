@@ -10,6 +10,7 @@ import { LifecycleQueue } from './lifecycle-queue.js'
 import { HomeProcess, type HomeStatus } from './home-process.js'
 import { LauncherSelection } from './launcher-tools.js'
 import { isTrustedDesktopIpc } from './ipc-security.js'
+import { remoteProjectsRequest } from './remote-projects.js'
 import { assetLocations, chooseDirectory, importNativeFile, nativeFileCapabilities, requireLocalFiles, resolveDroppedPath, revealFile, revealModelLocation } from './local-files.js'
 import { saveFile } from './save-file.js'
 import { CredentialStore, credentialOrigin, hasAuthorizationHeader, type CredentialCipher } from './credential-store.js'
@@ -493,6 +494,8 @@ function requestOrigin(url: string): string | undefined {
   return protocol === 'http:' || protocol === 'https:' ? `${protocol}//${parsed.host}` : undefined
 }
 
+let accountRevision = 0
+
 function applyCredentialHeaders(): void {
   session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] }, (details, callback) => {
     const origin = requestOrigin(details.url)
@@ -514,6 +517,32 @@ function routeDeepLink(link: DesktopDeepLink): Promise<void> {
     const managed = windows.get(target.id)
     if (managed && !managed.isDestroyed()) { managed.show(); managed.focus(); managed.webContents.send('desktop:deep-link-pending') }
   }).catch(logFailure)
+}
+
+for (const [channel, operation] of [
+  ['desktop:remote-homes', 'listHomes'],
+  ['desktop:remote-projects', 'listProjects'],
+  ['desktop:remote-original', 'openOriginal'],
+] as const) {
+  ipcMain.handle(channel, async (event, input: unknown) => {
+    trustedIpc(event)
+    const id = senderWindowId(event)
+    const document = documents.get(id)
+    const revision = accountRevision
+    const current = async () => {
+      const status = await currentHome()
+      trustedIpc(event)
+      if (!document || documents.get(id) !== document || accountRevision !== revision || !status.homeId
+        || (document.origin !== home.url && (!status.installationFrontend || new URL(status.installationFrontend).origin !== document.origin))) {
+        throw new Error('The requesting account or document changed')
+      }
+      return status.homeId
+    }
+    return remoteProjectsRequest(operation, input, current, (body) => event.sender.session.fetch(`${home.url}/api/account/remote-projects`, {
+      method: 'POST', credentials: 'include', redirect: 'error', headers: { 'Content-Type': 'application/json' },
+      body, signal: AbortSignal.timeout(60000),
+    }))
+  })
 }
 
 ipcMain.handle('desktop:locale', (event) => { trustedIpc(event); return app.getLocale() })
@@ -919,6 +948,13 @@ if (primaryInstance) app.whenReady().then(async () => {
   nativeTheme.on('updated', () => { for (const managed of windows.values()) managed.setBackgroundColor(windowBackground()) })
   credentialStore = await CredentialStore.open(join(dataDirectory, 'credentials.json'), desktopCredentialCipher())
   applyCredentialHeaders()
+  session.defaultSession.cookies.on('changed', (_event, cookie) => {
+    if (cookie.name !== 'dinkster_account' || cookie.domain !== '127.0.0.1') return
+    accountRevision++
+    for (const managed of windows.values()) {
+      if (!managed.isDestroyed()) managed.webContents.send('desktop:remote-homes-changed')
+    }
+  })
   lifecycleDiagnostic('windows-loading')
   await shellUpdater.start()
   // Before the first window there is no owned Home to stop. A live listener

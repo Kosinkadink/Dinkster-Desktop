@@ -269,9 +269,12 @@ function logFailure(error: unknown): void {
 
 async function desktopInfo(): Promise<DesktopInfo> {
   const storageBytes = await desktopStorageBytes(dataDirectory)
+  const restartBlockedReason = !app.isPackaged ? 'Manager updates require an installed Desktop build'
+    : launcher.attempt || shellUpdater.status.state === 'health-required' ? 'Open a project to confirm the current Desktop and owned Home before updating the manager' : undefined
   return { appVersion: app.getVersion(), storageBytes, automaticInstall: shellUpdater.automaticInstall,
     automaticChecks: shellUpdater.automaticChecks, automaticDownload: shellUpdater.automaticDownload,
-    tools: launcher.status(home.owned, bundledManagerManifest()), update: home.owned && launcher.attempt
+    tools: { ...launcher.status(home.owned, bundledManagerManifest()),
+      ...(home.owned && restartBlockedReason ? { restartBlockedReason } : {}) }, update: home.owned && launcher.attempt
     ? { state: 'health-required', detail: 'Open a project to confirm Home health', healthAttempt: launcher.attempt }
     : shellUpdater.status }
 }

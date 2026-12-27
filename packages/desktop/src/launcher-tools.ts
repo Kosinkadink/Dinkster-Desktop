@@ -111,6 +111,7 @@ export class LauncherSelection {
   private checking: Promise<void> | undefined
   private checkedAt: string | undefined
   private lastCheckError: string | undefined
+  private lastRestartError: string | undefined
   private detail = 'Manager updates have not been checked'
   constructor(dataDirectory: string, private readonly desktop: string, private readonly bundled: string) {
     this.root = join(dataDirectory, 'updates', 'launcher')
@@ -119,15 +120,17 @@ export class LauncherSelection {
   }
 
   status(owned: boolean, bundledManifest?: string): DesktopInfo['tools'] {
-    if (!owned) return { state: 'adopted', runningVersion: '' }
+    if (!owned) return { ownership: 'external', state: 'adopted', runningVersion: '',
+      restartBlockedReason: 'This Home was started outside Desktop. Update it from the host that started it.' }
     if (this.offer?.manifest === bundledManifest && ['available', 'ready', 'blocked'].includes(this.state)) {
-      return { runningVersion: stableVersion(this.running), state: 'bundled', version: this.version!,
+      return { ownership: 'owned', runningVersion: stableVersion(this.running), state: 'bundled', version: this.version!,
         detail: 'Included in the Desktop update; no separate manager download is needed',
         ...(this.checkedAt ? { checkedAt: this.checkedAt } : {}) }
     }
-    return { runningVersion: stableVersion(this.running), state: this.state, detail: this.detail,
+    return { ownership: 'owned', runningVersion: stableVersion(this.running), state: this.state, detail: this.detail,
       ...(this.version ? { version: this.version } : {}), ...(this.offer ? { offerSha256: this.offer.digest } : {}),
-      ...(this.checkedAt ? { checkedAt: this.checkedAt } : {}), ...(this.lastCheckError ? { lastCheckError: this.lastCheckError } : {}) }
+      ...(this.checkedAt ? { checkedAt: this.checkedAt } : {}), ...(this.lastCheckError ? { lastCheckError: this.lastCheckError } : {}),
+      ...(this.lastRestartError ? { lastRestartError: this.lastRestartError } : {}) }
   }
 
   async pendingRestart(): Promise<boolean> {
@@ -223,6 +226,7 @@ export class LauncherSelection {
   private async install(restart: (digest: string, version: string, approve: () => Promise<void>) => Promise<void>, notify: () => void): Promise<void> {
     if (!this.staged || this.state !== 'ready' || this.selected.pending) throw new Error('No verified launcher update is ready')
     const { slot, offer } = this.staged
+    this.lastRestartError = undefined
     this.state = 'installing'
     notify()
     try {
@@ -237,6 +241,7 @@ export class LauncherSelection {
       await restart(offer.sha256, offer.version, () => this.save({ ...this.selected, pending: slot }))
     } catch (error) {
       this.state = 'blocked'
+      this.lastRestartError = error instanceof Error ? error.message : 'The manager restart was blocked'
       throw error
     } finally { notify() }
   }

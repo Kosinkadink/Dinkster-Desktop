@@ -77,9 +77,10 @@ it.skipIf(process.platform !== 'linux')('only acquires the reviewed independent 
   try {
     await Promise.all([manager.check(select, notify), manager.check(select, notify)])
     const reviewed = manager.status(true)
-    expect(reviewed).toMatchObject({ state: 'available', runningVersion: '0.0.19', version: '0.0.20',
+    expect(reviewed).toMatchObject({ ownership: 'owned', state: 'available', runningVersion: '0.0.19', version: '0.0.20',
       detail: expect.stringContaining('project software and data stay unchanged'), checkedAt: expect.any(String) })
-    expect(manager.status(false)).toEqual({ state: 'adopted', runningVersion: '' })
+    expect(manager.status(false)).toEqual({ ownership: 'external', state: 'adopted', runningVersion: '',
+      restartBlockedReason: 'This Home was started outside Desktop. Update it from the host that started it.' })
     expect(requests).toEqual(['/stable.json'])
     await expect(manager.downloadAndRestart('a'.repeat(64), select, unexpectedRestart, notify, revalidate)).rejects.toThrow('Review')
     offered = channel('0.0.21')
@@ -102,13 +103,14 @@ it.skipIf(process.platform !== 'linux')('only acquires the reviewed independent 
     expect(manager.status(true)).toMatchObject({ state: 'available', version: '0.0.21', lastCheckError: expect.any(String) })
     offline = false
     await expect(manager.downloadAndRestart(approved, select, async () => { throw new Error('Later') }, notify, revalidate)).rejects.toThrow('Later')
-    expect(manager.status(true).state).toBe('blocked')
+    expect(manager.status(true)).toMatchObject({ state: 'blocked', lastRestartError: 'Later' })
     expect(requests.filter(path => path.endsWith('.zip'))).toHaveLength(1)
     expect(await manager.pendingRestart()).toBe(false)
     await manager.downloadAndRestart(approved, select, async (_digest, version, approve) => {
       expect(version).toBe('0.0.21')
       await approve()
     }, notify, revalidate)
+    expect(manager.status(true).lastRestartError).toBeUndefined()
     expect(requests.filter(path => path.endsWith('.zip'))).toHaveLength(1)
     expect(await manager.pendingRestart()).toBe(true)
     const reopened = new LauncherSelection(root, '0.2.10', bundled)

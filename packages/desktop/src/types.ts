@@ -8,6 +8,7 @@ export interface DesktopInfo {
   readonly automaticChecks: boolean
   readonly automaticDownload: boolean
   readonly tools: {
+    readonly ownership: 'owned' | 'external'
     readonly runningVersion: string
     readonly state: 'idle' | 'checking' | 'available' | 'bundled' | 'downloading' | 'ready' | 'current' | 'installing' | 'blocked' | 'failed' | 'adopted'
     readonly version?: string
@@ -16,6 +17,8 @@ export interface DesktopInfo {
     readonly offerSha256?: string
     readonly checkedAt?: string
     readonly lastCheckError?: string
+    readonly restartBlockedReason?: string
+    readonly lastRestartError?: string
   }
   readonly update: ShellUpdateStatus
 }

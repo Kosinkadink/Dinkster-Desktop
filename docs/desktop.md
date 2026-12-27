@@ -223,6 +223,13 @@ manager bytes. It revalidates the reviewed offer and the requesting document's
 owned Home authority before staging, then uses the same restart agreement.
 Changed offers require fresh review. Later retains verified staged bytes.
 
+Manager status reports `ownership` as `owned` or `external` explicitly.
+`restartBlockedReason` identifies known current native blockers: an external
+Home, a development build or pending health confirmation. `lastRestartError`
+reports the previous failed restart attempt separately. Neither the absence of
+a blocker nor available metadata proves that queues and setup jobs are idle;
+the native restart agreement obtains fresh idle proof when invoked.
+
 Desktop keeps the previous confirmed tools until the new Home opens a project.
 A corrupt or unconfirmed candidate falls back on launch. A newer compatible
 confirmed manager survives a Desktop upgrade with an older bundled manager.

@@ -42,3 +42,23 @@ it('pins run receipts to the selected job without forwarding renderer authority 
     return Response.json({ ...receipt, jobId: crypto.randomUUID() })
   })).rejects.toThrow()
 })
+
+it('submits a saved choice by handle and releases only bounded scalar lookup results', async () => {
+  const current = async () => 'signed-in'
+  const row = { id: 'film', uid: 'original', name: 'Film', handle: 'a'.repeat(64), homeLabel: 'Home', installationLabel: 'Studio' }
+  const saved = { record: 'b'.repeat(32), name: 'Sunset', revision: 3 }
+  const items = [{ ...row, saved }]
+  expect(await remoteProjectsRequest('listDestinations', {}, current, async () => Response.json({ items }))).toEqual({ items })
+  const key = { clientId: crypto.randomUUID(), jobId: crypto.randomUUID() }
+  const choice = { handle: row.handle, id: row.id, uid: row.uid, ...key }
+  const receipt = { ...key, state: 'completed' }
+  const outputs = { result: { score: 0.8, label: 'sunset', ready: true, missing: null } }
+  expect(await remoteProjectsRequest('submit', { ...choice, saved }, current, async body => {
+    expect(JSON.parse(body)).toEqual({ operation: 'submit', ...choice })
+    return Response.json({ ...receipt, outputs })
+  })).toEqual(receipt)
+  const lookup = (value: unknown) => remoteProjectsRequest('lookup', choice, current, async () => Response.json({ ...receipt, outputs: value }))
+  expect(await lookup(outputs)).toEqual({ ...receipt, outputs })
+  await expect(lookup({ result: { nested: { path: '/private' } } })).rejects.toThrow()
+  await expect(lookup({ result: { message: 'x'.repeat(7168) } })).rejects.toThrow()
+})

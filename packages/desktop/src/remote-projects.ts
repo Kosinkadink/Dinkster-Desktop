@@ -45,14 +45,31 @@ export async function remoteProjectsRequest(
     const result = await response.json() as Record<string, unknown>
     if (home !== await current()) throw new Error()
     if (operation === 'listDestinations' && Array.isArray(result.items)) {
-      return { items: result.items.map(row => ({ ...project(row), name: text(row.name), handle: opaque(row.handle),
-        homeLabel: text(row.homeLabel), installationLabel: text(row.installationLabel) })) }
+      return { items: result.items.map(row => {
+        const item = { ...project(row), name: text(row.name), handle: opaque(row.handle),
+          homeLabel: text(row.homeLabel), installationLabel: text(row.installationLabel) }
+        if (row.saved === undefined) return item
+        const { name, record, revision } = row.saved
+        if (typeof record !== 'string' || !/^[0-9a-f]{32}$/.test(record) || !Number.isSafeInteger(revision) || revision < 1) throw new Error()
+        return { ...item, saved: { name: text(name), record, revision } }
+      }) }
     }
     if (run) {
       const { clientId, jobId, state } = result
       if (clientId !== body.clientId || jobId !== body.jobId) throw new Error()
       if (state !== 'queued' && state !== 'running' && state !== 'completed' && state !== 'failed'
         && state !== 'cancelled' && state !== 'refused' && state !== 'unknown') throw new Error()
+      const { outputs } = result
+      if (operation === 'lookup' && state === 'completed' && outputs !== undefined) {
+        if (!outputs || typeof outputs !== 'object' || Array.isArray(outputs) || Buffer.byteLength(JSON.stringify(outputs)) > 7168) throw new Error()
+        for (const ports of Object.values(outputs)) {
+          if (!ports || typeof ports !== 'object' || Array.isArray(ports)) throw new Error()
+          for (const value of Object.values(ports)) {
+            if (value !== null && typeof value !== 'string' && typeof value !== 'boolean' && !Number.isFinite(value)) throw new Error()
+          }
+        }
+        return { clientId: uuid(clientId), jobId: uuid(jobId), state, outputs: outputs as NonNullable<Awaited<ReturnType<RemoteRuns['lookup']>>['outputs']> }
+      }
       return { clientId: uuid(clientId), jobId: uuid(jobId), state }
     }
     if (operation === 'checkInspection') return result.current === true

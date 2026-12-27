@@ -1259,7 +1259,13 @@ try {
   throw error
 } finally {
   try {
-    await app?.close()
+    // A failed navigation can already have shut down Electron. Do not wait
+    // for a debugger acknowledgement from a process that has exited.
+    const child = app?.process()
+    if (child && child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise((done) => child.once('exit', done))
+      await Promise.race([exited, app.close()])
+    }
   } finally {
     try {
       for (const [channel, directory] of runtimeRoots) {

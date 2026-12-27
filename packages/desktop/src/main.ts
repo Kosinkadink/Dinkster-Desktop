@@ -522,6 +522,7 @@ function routeDeepLink(link: DesktopDeepLink): Promise<void> {
 for (const [channel, operation] of [
   ['desktop:remote-homes', 'listHomes'],
   ['desktop:remote-projects', 'listProjects'],
+  ['desktop:remote-inspection', 'inspectWorkflow'],
   ['desktop:remote-original', 'openOriginal'],
 ] as const) {
   ipcMain.handle(channel, async (event, input: unknown) => {
@@ -539,7 +540,7 @@ for (const [channel, operation] of [
       return status.homeId
     }
     return remoteProjectsRequest(operation, input, current, (body) => event.sender.session.fetch(`${home.url}/api/account/remote-projects`, {
-      method: 'POST', credentials: 'include', redirect: 'error', headers: { 'Content-Type': 'application/json' },
+      method: 'POST', credentials: 'include', redirect: 'error', cache: 'no-store', headers: { 'Content-Type': 'application/json' },
       body, signal: AbortSignal.timeout(60000),
     }))
   })

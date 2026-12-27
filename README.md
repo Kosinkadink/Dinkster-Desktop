@@ -92,6 +92,10 @@ Development interpreter and manifest overrides, tools verification and the
 real process/native-window checks are documented under
 [Tools and development](docs/desktop.md#tools-and-development). Isolate HOME,
 the shared library/model registry and Desktop data when running those checks.
+For isolated non-credential smoke tests on macOS, including ad hoc runs, pass
+`--use-mock-keychain` and a private `--user-data-dir` at launch. Verify both in
+Electron's `process.argv` on every start. Do not use these runs to validate
+credential storage or change the user's Keychain to dismiss a prompt.
 Pull requests run formatting, types, unit tests, a Linux build, cross-platform
 process ownership and Linux/Windows native-window checks. Installer and update
 validation remain separate workflows; local checks never publish releases.

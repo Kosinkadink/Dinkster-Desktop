@@ -212,8 +212,11 @@ publication verify the original bytes without rewriting them.
 
 The approval object has a `prepare` pin: `workflow` (repo-relative path),
 `workflowCommit`, `runId`, `runAttempt`, `artifactId` and `artifactSha256`
-(raw Actions ZIP). Pin the workflow revision separately from the installer
-source. For each upload, collect four files in EVIDENCE prefixed with
+(raw Actions ZIP). Both approval pins also require the independently approved
+numeric `jobId`. It belongs to approval only, not the six transfer fields.
+Never derive these pins from returned evidence. The fixture workflow path and
+revision are synthetic; the producer checkout does not identify a protected
+workflow. For each upload, collect four files in EVIDENCE prefixed with
 `desktop-release-assets` (Desktop) or `desktop-offers` (Dinkster):
 
 - `.run.json`: current Actions run by ID. Require the approved path, commit,

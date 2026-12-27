@@ -57,7 +57,7 @@ def upload(root, folder, name, repo, commit, run, binding):
     record(evidence / f'{name}.artifact.json', dict(id=pin['artifactId'], name=name,
            digest='sha256:' + pin['artifactSha256'], expired=False, expires_at=expires.isoformat(),
            workflow_run=dict(id=run, head_sha=commit, repository_id=owner['id'], head_repository_id=owner['id'])))
-    return pin, dict(**identity, files=files)
+    return dict(pin, jobId=run + 300), dict(**identity, files=files)
 
 
 def rehearse(root, version, channel):
@@ -136,7 +136,8 @@ def rehearse(root, version, channel):
     record(root / 'keys.json', json.loads(keys))
     record(evidence / 'previous-releases.json', policy['previous_releases'])
     binding.update(channel=channel, release=policy['release'], prepareSha256=prepare['recordSha256'])
-    offers, returned = upload(root, output, 'desktop-offers', 'Kosinkadink/Dinkster', head(producer), 102, binding)
+    # The producer checkout is not an approved signing workflow revision.
+    offers, returned = upload(root, output, 'desktop-offers', 'Kosinkadink/Dinkster', 'b' * 40, 102, binding)
     offers['release'] = policy['release']
     returned.update(sourceCommit=source, tag=tag, channel=channel, release=offers['release'])
     offers['recordSha256'] = record(root / 'offers.json', dict(returned, prepareSha256='0' * 64))

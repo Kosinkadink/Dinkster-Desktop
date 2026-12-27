@@ -191,7 +191,7 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
         await writeFile(checksumPath, contents)
         run.artifactSha256 = await bundle(root, 'desktop-release-assets', 'release', 'macos-release', 'linux-release')
         await observe(run, 'desktop-release-assets', base.repository)
-        return desktopHandoff('prepare', root, root, { prepare: run }, base.commit, version, evidence)
+        return desktopHandoff('prepare', root, root, { prepare: { ...run, jobId: 1011 } }, base.commit, version, evidence)
       }
       for (const invalid of ['fixture release/SHA256SUMS', `${windows.sha256}  ${windows.archive}\n`, sums.replace(mac.sha256, '0'.repeat(64)), sums.replace(mac.archive, linux.archive)]) {
         await expect(freeze(invalid)).rejects.toThrow(/SHA256SUMS/)
@@ -211,8 +211,8 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
       const record = canonicalDesktopJson({ ...producer, repository: 'Kosinkadink/Dinkster', artifactName: 'desktop-offers',
         files, channel, release: 20, sourceCommit: base.commit, tag: `desktop-v${version}`, prepareSha256: prepared.prepareSha256 })
       await writeFile(join(root, 'offers.json'), record)
-      const prepare = { ...run, recordSha256: prepared.prepareSha256 }
-      const offers = { ...producer, release: 20, recordSha256: hash(record) }
+      const prepare = { ...run, jobId: 1011, recordSha256: prepared.prepareSha256 }
+      const offers = { ...producer, jobId: 1012, release: 20, recordSha256: hash(record) }
       const resume = (a = prepare, b = offers) => desktopHandoff('resume', root, root, { prepare: a, offers: b }, base.commit, version, evidence, keys)
       const resumed = await resume()
       expect(await readFile(join(resumed.root, 'release', windows.archive))).toEqual(appImage(version))
@@ -224,6 +224,13 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
         const job = JSON.parse(await readFile(path, 'utf8'))
         await writeFile(path, JSON.stringify({ ...job, run_attempt: job.run_attempt + 1 }))
         await expect(resume()).rejects.toThrow()
+        const uploadPath = join(evidence, `${name}.upload.json`)
+        const upload = JSON.parse(await readFile(uploadPath, 'utf8'))
+        const substitute = job.id + 100
+        await writeFile(path, JSON.stringify({ ...job, id: substitute, url: job.url.replace(/\d+$/, String(substitute)) }))
+        await writeFile(uploadPath, JSON.stringify({ ...upload, jobId: substitute }))
+        await expect(resume()).rejects.toThrow(/approved job/)
+        await writeFile(uploadPath, JSON.stringify(upload))
         await writeFile(path, JSON.stringify(job))
       }
       await writeFile(counters, JSON.stringify({ stable: 20, rc: 19 }))

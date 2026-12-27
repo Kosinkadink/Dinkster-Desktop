@@ -19,7 +19,7 @@ const digest = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
 // The artifact API identifies the run, not its attempt. Only the producing
 // job's independently collected output links the upload to that attempt.
-async function verifyUpload(evidence, identity, expected) {
+async function verifyUpload(evidence, identity, jobId, expected) {
   const { repository, artifactName, ...binding } = expected
   const read = async (kind) =>
     JSON.parse(
@@ -36,7 +36,7 @@ async function verifyUpload(evidence, identity, expected) {
     artifactId,
     artifactSha256,
   } = identity
-  for (const id of [runId, runAttempt, artifactId, job.id, run.repository.id])
+  for (const id of [runId, runAttempt, artifactId, jobId, run.repository.id])
     assert(Number.isSafeInteger(id) && id > 0)
   assert.match(workflow, /^\.github\/workflows\/[\w-]+\.ya?ml$/)
   assert.match(workflowCommit, /^[0-9a-f]{40}$/)
@@ -53,16 +53,17 @@ async function verifyUpload(evidence, identity, expected) {
     assert.equal(result.status, 'completed')
     assert.equal(result.conclusion, 'success')
   }
+  assert.equal(job.id, jobId, 'Producer differs from approved job')
   assert.equal(
     job.url,
-    `https://api.github.com/repos/${repository}/actions/jobs/${job.id}`,
+    `https://api.github.com/repos/${repository}/actions/jobs/${jobId}`,
   )
   assert.equal(job.run_id, runId)
   assert.equal(job.run_attempt, runAttempt)
   assert.deepEqual(
     upload,
     {
-      jobId: job.id,
+      jobId,
       runId,
       runAttempt,
       artifactId,
@@ -83,7 +84,7 @@ async function verifyUpload(evidence, identity, expected) {
 }
 
 async function unpack(input, root, evidence, pin, expected, names) {
-  const { recordSha256, ...identity } = pin
+  const { recordSha256, jobId, ...identity } = pin
   assert.deepEqual(Object.keys(identity).sort(), [
     'artifactId',
     'artifactSha256',
@@ -92,7 +93,7 @@ async function unpack(input, root, evidence, pin, expected, names) {
     'workflow',
     'workflowCommit',
   ])
-  await verifyUpload(evidence, identity, expected)
+  await verifyUpload(evidence, identity, jobId, expected)
   const zip = join(input, `${expected.artifactName}.zip`)
   assert.equal(
     await sha256(zip),

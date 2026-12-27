@@ -306,6 +306,12 @@ get JIT. The signed ZIP must be Accepted by Apple. The job staples the app,
 rebuilds the ZIP with ditto and checks an extracted copy, including tool
 signatures and rejection after modification. An outage stops the job.
 
+After sealing, a separate step checks the final ZIP digest and extracts a fresh
+copy on the disposable Mac. Desktop uses a mock keychain and receives only
+isolated data paths and the system search path. Upload requires a loaded
+primary window, a live Home child and a clean quit of both processes. Test
+browser quarantine, real Keychain behavior and MPS separately on Apple Silicon.
+
 The repository is public. Only encrypted signed bytes and evidence go into
 `desktop-mac-candidate`. Download that artifact, unpack its `candidate.bin`
 outside the checkout and use Node 26.15.1 on the private setup Mac:
@@ -337,6 +343,17 @@ Silicon Mac running macOS 14 or later. Never share the decryption key.
 3. Modify a sealed resource in a disposable copy and require
    `codesign --verify --deep --strict` to reject it. Return the receipt and
    clean-install results privately for a decision. Failure means no promotion.
+
+### Standalone Home tools
+
+Standalone tools need no Apple credentials. Desktop verifies the installed app,
+the signed Stable offer, the manifest digest and the archive size and digest.
+Only in a fresh extraction, Desktop gives native files that fail local signature
+verification an ad hoc signature and checks them again. It preserves valid
+signatures, the downloaded ZIP and quarantine. Desktop records the resulting
+tree digest and checks it again before restart and at startup. It never repairs
+an altered staged installation. The signed app carries its own separately
+sealed copy of the pinned tools.
 
 ### Promotion requires separate public approval
 

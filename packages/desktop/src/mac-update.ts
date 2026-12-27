@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
-import { lstat, open, readdir, realpath } from 'node:fs/promises'
-import { isAbsolute, join, relative, sep } from 'node:path'
+import { lstat, mkdir, open, readdir, realpath } from 'node:fs/promises'
+import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { promisify } from 'node:util'
 
 const execute = promisify(execFile)
@@ -58,7 +58,8 @@ export async function verifyMacApp(path: string, version: string, expectedTeam?:
   if (mainHeader.length !== 8 || mainHeader.readUInt32LE(0) !== 0xfeedfacf || mainHeader.readUInt32LE(4) !== 0x0100000c) {
     throw new Error('The Mac update executable must be arm64')
   }
-  await verifyMacTree(root, team)
+  const requirement = `${developerId} and certificate leaf[subject.OU] = "${team}"`
+  for await (const file of nativeFiles(root)) await signature(file, requirement)
   // Gatekeeper can find an unstapled ticket online. Distribution checks also
   // reject a missing staple, using the stock macOS 14+ system policy tool.
   const policy = await run('/usr/bin/syspolicy_check', ['distribution', root])
@@ -69,19 +70,29 @@ export async function verifyMacApp(path: string, version: string, expectedTeam?:
   return team
 }
 
-export async function verifyMacTools(root: string, installed: string, version: string): Promise<void> {
-  const team = await verifyMacApp(installed, version)
-  await verifyMacTree(root, team)
-  for (const binary of ['python3', 'uv', 'uvx']) {
-    const path = join(root, 'python', 'bin', binary)
-    await signature(path, `${developerId} and certificate leaf[subject.OU] = "${team}"`)
-    await run('/usr/sbin/spctl', ['--assess', '--type', 'execute', path])
+/** Only for fresh extractions of an authenticated archive, never a cached launcher. */
+export async function prepareMacTools(root: string): Promise<void> {
+  const required = new Set(['python3', 'uv', 'uvx'].map(name => join(root, 'python', 'bin', name)))
+  for await (const file of nativeFiles(root)) {
+    required.delete(file)
+    const verify = ['--verify', '--strict', '--all-architectures', file]
+    try {
+      await run('/usr/bin/codesign', verify)
+    } catch {
+      await run('/usr/bin/codesign', ['--force', '--sign', '-', '--timestamp=none', file])
+      await run('/usr/bin/codesign', verify)
+    }
+  }
+  if (required.size) throw new Error('Missing native Mac launcher tools')
+  // Isolated Python children ignore PYTHONDONTWRITEBYTECODE and do not inherit
+  // Home's -B. Reserve empty read-only caches before hashing the entire tree.
+  const files = await readdir(root, { recursive: true })
+  for (const directory of new Set(files.filter(name => name.endsWith('.py')).map(dirname))) {
+    await mkdir(join(root, directory, '__pycache__'), { mode: 0o500 })
   }
 }
 
-async function verifyMacTree(root: string, team: string): Promise<void> {
-  if (!/^[A-Z0-9]{10}$/.test(team)) throw new Error('Invalid trusted Apple team')
-  const requirement = `${developerId} and certificate leaf[subject.OU] = "${team}"`
+async function* nativeFiles(root: string) {
   const pending = [root]
   while (pending.length) {
     const directory = pending.pop()!
@@ -94,7 +105,7 @@ async function verifyMacTree(root: string, team: string): Promise<void> {
       else if (entry.isFile()) {
         const bytes = await header(file)
         if (bytes.length >= 4 && [0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe, 0xcafebabe, 0xbebafeca, 0xcafebabf, 0xbfbafeca].includes(bytes.readUInt32BE(0))) {
-          await signature(file, requirement)
+          yield file
         }
       } else throw new Error('The Mac bundle contains an unsupported file')
     }

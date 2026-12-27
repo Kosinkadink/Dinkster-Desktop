@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setTimeout } from 'node:timers/promises'
 import { HomeProcess } from '../../desktop/src/home-process.ts'
 import { acquireEnvironmentTools } from '../../desktop/src/environment-tools.ts'
+import { prepareMacTools } from '../../desktop/src/mac-update.ts'
+import { sha256 } from '../../desktop/src/io.ts'
 import desktop from '../../desktop/package.json' with { type: 'json' }
 
 assert(
@@ -177,7 +180,31 @@ try {
   await stopped(replacement)
   results.push('A stale launcher leaves a replacement process alone')
 
-  const { python } = await acquireEnvironmentTools(tools)
+  const { python, directory } = await acquireEnvironmentTools(tools)
+  if (process.platform === 'darwin') {
+    const fresh = await acquireEnvironmentTools({
+      manifest: join(directory, 'tools-manifest.json'),
+      sha256: tools.sha256,
+      release: directory,
+      cacheRoot: join(root, 'Mac tools'),
+    })
+    const fixture = join(fresh.directory, 'payload')
+    const bin = dirname(fresh.python)
+    const uv = join(bin, 'uv')
+    const uvx = join(bin, 'uvx')
+    const original = await sha256(uv)
+    execFileSync('/usr/bin/codesign', ['--remove-signature', uvx])
+    await prepareMacTools(fixture)
+    assert.equal(await sha256(uv), original)
+    assert.match(execFileSync(uvx, ['--version'], { encoding: 'utf8' }), /^uv/)
+    const before = (await readdir(fixture, { recursive: true })).sort()
+    execFileSync(fresh.python, ['-I', '-m', 'dinkster_library', '--describe'])
+    assert.deepEqual(
+      (await readdir(fixture, { recursive: true })).sort(),
+      before,
+    )
+    results.push('Unsigned uvx runs and isolated helpers leave the tree intact')
+  }
   const first = client({ python })
   const second = client({ python })
   const [a, b] = await Promise.all([first.start(), second.start()])

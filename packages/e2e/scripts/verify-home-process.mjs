@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setTimeout } from 'node:timers/promises'
 import { HomeProcess } from '../../desktop/src/home-process.ts'
 import { acquireEnvironmentTools } from '../../desktop/src/environment-tools.ts'
+import { prepareMacTools } from '../../desktop/src/mac-update.ts'
+import { sha256 } from '../../desktop/src/io.ts'
 import desktop from '../../desktop/package.json' with { type: 'json' }
 
 assert(
@@ -178,6 +181,22 @@ try {
   results.push('A stale launcher leaves a replacement process alone')
 
   const { python } = await acquireEnvironmentTools(tools)
+  if (process.platform === 'darwin') {
+    const fixture = join(root, 'Mac tools')
+    const bin = join(fixture, 'python/bin')
+    await mkdir(bin, { recursive: true })
+    for (const name of ['python3', 'uv', 'uvx']) {
+      await copyFile(join(dirname(python), name), join(bin, name))
+    }
+    const uv = join(bin, 'uv')
+    const uvx = join(bin, 'uvx')
+    const original = await sha256(uv)
+    execFileSync('/usr/bin/codesign', ['--remove-signature', uvx])
+    await prepareMacTools(fixture)
+    assert.equal(await sha256(uv), original)
+    assert.match(execFileSync(uvx, ['--version'], { encoding: 'utf8' }), /^uv/)
+    results.push('Unsigned uvx runs locally and signed uv is unchanged')
+  }
   const first = client({ python })
   const second = client({ python })
   const [a, b] = await Promise.all([first.start(), second.start()])

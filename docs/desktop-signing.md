@@ -299,13 +299,9 @@ After review and authorized integration, run **Desktop installer builds** on
 review. No release label, tag or publisher is involved. PRs exercise ad hoc
 signing on a disposable copy. The protected job uses a fresh hosted Mac, no
 dependency install, a temporary keychain and a dedicated notary credential.
-For the original unsigned 0.0.19 tools digest only, it signs Mach-O files
-inside the tools ZIP and refreshes the bundled manifest and app-sealed pin.
-For a standalone release, it checks every native file against the app team,
-hardened runtime, timestamp and notarization requirements. It preserves the
-verified ZIP, manifest and pin byte for byte. A failed check stops the build;
-it never repairs a rejected standalone release by signing it again.
-The job then signs Electron libraries, helpers, frameworks and the outer app. Only Electron apps
+It signs Mach-O files inside the pinned tools ZIP (Python, uv, uvx, extension
+modules and dylibs), refreshes its manifest and app-sealed pin, then signs
+Electron libraries, helpers, frameworks and the outer app. Only Electron apps
 get JIT. The signed ZIP must be Accepted by Apple. The job staples the app,
 rebuilds the ZIP with ditto and checks an extracted copy, including tool
 signatures and rejection after modification. An outage stops the job.
@@ -350,22 +346,14 @@ Silicon Mac running macOS 14 or later. Never share the decryption key.
 
 ### Standalone Home tools
 
-Desktop starts its bundled Home without a separate tools download. An installed
-Desktop that owns Home can later request a newer launcher from the signed Stable
-channel. It checks the channel's tools manifest and downloads the Mac arm64 ZIP
-from that release. The CLI also downloads that ZIP. The app signature does not
-cover downloaded code: Desktop checks each extracted native file against the
-installed app's publisher and requires notarization before staging a restart.
-
-Only Desktop's existing `mac-signing` environment may sign the standalone ZIP.
-Keep the Dinkster build and finalizer free of Apple credentials. Bind the raw
-ZIP and supervisor wheel to their reviewed source and immutable producer run.
-Run `sign-tools` once, then `verify-tools` on a separate Mac without signing
-credentials. Preserve the accepted ZIP and evidence together. Finalize the
-manifest from those exact bytes and the original Linux and Windows ZIPs. Reuse
-that release for subsequent app pins and downloads. A retained result is only
-reusable for the same source, raw ZIP, wheel, team and reviewed signer; verify
-the original artifact and receipt again rather than rebuilding or repacking it.
+Standalone tools need no Apple credentials. Desktop verifies the installed app,
+the signed Stable offer, the manifest digest and the archive size and digest.
+Only in a fresh extraction, Desktop gives native files that fail local signature
+verification an ad hoc signature and checks them again. It preserves valid
+signatures, the downloaded ZIP and quarantine. Desktop records the resulting
+tree digest and checks it again before restart and at startup. It never repairs
+an altered staged installation. The signed app carries its own separately
+sealed copy of the pinned tools.
 
 ### Promotion requires separate public approval
 

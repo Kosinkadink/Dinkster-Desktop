@@ -25,12 +25,17 @@ const view = () =>
   )
 assert.equal(
   process.env.GITHUB_REF,
-  `refs/tags/${tag}`,
-  'Publication requires a tag ref',
+  'refs/heads/main',
+  'Publication requires a main dispatch',
 )
 const source = execFileSync('git', ['rev-parse', 'HEAD'], {
   encoding: 'utf8',
 }).trim()
+assert.equal(
+  source,
+  process.env.GITHUB_SHA,
+  'Checkout differs from the main dispatch',
+)
 const pkg = JSON.parse(readFileSync('packages/desktop/package.json', 'utf8'))
 assert.equal(
   tag,
@@ -65,7 +70,7 @@ assert.equal(
 )
 const mode = process.argv[2]
 if (mode === 'validate') {
-  appendFileSync(process.env.GITHUB_OUTPUT, `source=${source}\n`)
+  appendFileSync(process.env.GITHUB_OUTPUT, `source=${tagged.sha}\n`)
 } else {
   assert.equal(mode, 'publish', 'Expected validate or publish')
   assert.equal(

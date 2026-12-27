@@ -39,7 +39,6 @@ jobs:
     if: needs.eligibility.outputs.tag != ''
     permissions:
       contents: write
-      actions: write
     runs-on: ${{ fromJSON(vars.CI_RUNNERS).linux }}
     timeout-minutes: 5
     steps:
@@ -52,7 +51,7 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 26.15.1
-      - name: Tag the changed version and dispatch publication
+      - name: Tag the changed version
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.eligibility.outputs.tag }}

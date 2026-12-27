@@ -2,6 +2,19 @@ name: Publish Desktop release
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing desktop-vX.Y.Z or desktop-vX.Y.Z-rc.N tag at the reviewed main commit
+        type: string
+        required: true
+      mac_run:
+        description: Successful private Mac rehearsal run ID
+        type: string
+        required: true
+      mac_sha256:
+        description: Approved SHA256 of the tested final Mac ZIP
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -12,9 +25,12 @@ concurrency:
 
 jobs:
   validate:
-    if: github.repository == 'Kosinkadink/Dinkster-Desktop'
+    if: github.repository == 'Kosinkadink/Dinkster-Desktop' && github.ref == 'refs/heads/main'
     runs-on: ${{ fromJSON(vars.CI_RUNNERS).linux }}
     timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
     outputs:
       source: ${{ steps.validate.outputs.source }}
     steps:
@@ -22,7 +38,7 @@ jobs:
         with:
           clean: true
           persist-credentials: false
-          ref: ${{ github.ref }}
+          ref: ${{ github.sha }}
       - uses: actions/setup-node@v6
         with:
           node-version: 26.15.1
@@ -30,12 +46,28 @@ jobs:
         id: validate
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: node scripts/publish-desktop.mjs validate
+      - name: Require a successful rehearsal on the tagged main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.mac_run }}
+          SOURCE: ${{ steps.validate.outputs.source }}
+          APPROVED_SHA256: ${{ inputs.mac_sha256 }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        shell: bash
+        run: |
+          [[ "$RUN" =~ ^[1-9][0-9]*$ ]]
+          [[ "$APPROVED_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" | jq -e --arg sha "$SOURCE" '
+            .path == ".github/workflows/release-desktop.yml" and .event == "workflow_dispatch" and
+            .head_branch == "main" and .head_sha == $sha and .conclusion == "success"'
+          printf 'Public promotion: %s at %s, rehearsal %s, ZIP SHA256 %s\n' \
+            "$RELEASE_TAG" "$SOURCE" "$RUN" "$APPROVED_SHA256" >> "$GITHUB_STEP_SUMMARY"
 
   mac:
     needs: validate
-    environment: mac-promotion
+    environment: mac-signing
     runs-on: macos-latest
     timeout-minutes: 15
     permissions:
@@ -47,32 +79,22 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: ${{ needs.validate.outputs.source }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: 26.15.1
-      - name: Require a successful rehearsal on the tagged main commit
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUN: ${{ vars.MAC_RUN }}
-          SOURCE: ${{ needs.validate.outputs.source }}
-        run: |
-          [[ "$RUN" =~ ^[1-9][0-9]*$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" | jq -e --arg sha "$SOURCE" '
-            .path == ".github/workflows/release-desktop.yml" and .event == "workflow_dispatch" and
-            .head_branch == "main" and .head_sha == $sha and .conclusion == "success"'
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
           name: desktop-mac-candidate
           github-token: ${{ github.token }}
-          run-id: ${{ vars.MAC_RUN }}
+          run-id: ${{ inputs.mac_run }}
           path: candidate
       - name: Require approved bytes and independently verify signature, team and ticket
         id: check
         env:
           DESKTOP_SOURCE_COMMIT: ${{ needs.validate.outputs.source }}
-          APPROVED_SHA256: ${{ vars.MAC_SHA256 }}
+          APPROVED_SHA256: ${{ inputs.mac_sha256 }}
           MAC_TEAM: ${{ vars.MAC_TEAM }}
           CANDIDATE_KEY: ${{ secrets.CANDIDATE_KEY }}
         run: |
@@ -265,7 +287,7 @@ jobs:
       - name: Publish verified assets on the existing tag
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
           DESKTOP_SOURCE_COMMIT: ${{ needs.validate.outputs.source }}
           APPROVED_SHA256: ${{ needs.mac.outputs.approved }}
           MAC_TEAM: ${{ needs.mac.outputs.team }}
@@ -276,4 +298,4 @@ jobs:
     uses: ./.github/workflows/verify-published-desktop.yml
     with:
       source: ${{ needs.validate.outputs.source }}
-      release_tag: ${{ github.ref_name }}
+      release_tag: ${{ inputs.release_tag }}

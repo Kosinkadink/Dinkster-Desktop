@@ -38,7 +38,7 @@ it.skipIf(process.platform !== 'linux')('only acquires the reviewed independent 
   const channel = (version: string) => {
     const manifest = JSON.stringify({ format: 'dinkster.tools/1', repository: 'Kosinkadink/Dinkster', commit: 'b'.repeat(40),
       version, builtAt: '2026-12-27T00:00:00Z', label: `2026-12-27-${version}`,
-      artifacts: ['linux-x86_64', 'windows-x86_64', 'macos-arm64'].map(platform => ({ name: `dinkster-tools-${platform}.zip`, size: zip.length, sha256: hash(zip) })) })
+      artifacts: ['windows-x86_64', 'linux-x86_64', 'macos-arm64'].map(platform => ({ name: `dinkster-tools-${platform}.zip`, size: platform === 'linux-x86_64' ? zip.length : 500, sha256: hash(zip) })) })
     const sha256 = hash(manifest)
     const label = `2026-12-27-${version}-${sha256.slice(0, 8)}`
     const release = `https://tools.example.test/tools/${label}`
@@ -81,11 +81,12 @@ it.skipIf(process.platform !== 'linux')('only acquires the reviewed independent 
       detail: expect.stringContaining('project software and data stay unchanged'), checkedAt: expect.any(String) })
     expect(manager.status(false)).toEqual({ ownership: 'external', state: 'adopted', runningVersion: '',
       restartBlockedReason: 'This Home was started outside Desktop. Update it from the host that started it.' })
-    expect(requests).toEqual(['/stable.json'])
+    expect(reviewed.totalBytes).toBe(zip.length)
+    expect(requests).toEqual(['/stable.json', `/tools/${offered.label}/tools-manifest.json`])
     await expect(manager.downloadAndRestart('a'.repeat(64), select, unexpectedRestart, notify, revalidate)).rejects.toThrow('Review')
     offered = channel('0.0.21')
     await expect(manager.downloadAndRestart(reviewed.offerSha256!, select, unexpectedRestart, notify, revalidate)).rejects.toThrow('changed')
-    expect(requests.every(path => path === '/stable.json')).toBe(true)
+    expect(requests.every(path => path === '/stable.json' || path.endsWith('/tools-manifest.json'))).toBe(true)
     await manager.check(select, notify)
     expect(manager.status(true, offered.sha256)).toMatchObject({ state: 'bundled', version: '0.0.21' })
     expect(manager.status(true, offered.sha256).offerSha256).toBeUndefined()

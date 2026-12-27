@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { gte, valid } from 'semver'
 import { writeFileAtomic } from './atomic-file.js'
 import { DESKTOP_OFFER_KEYS, verifySignedEnvelope } from './desktop-offer.js'
 import { acquireEnvironmentTools, validateToolsManifest } from './environment-tools.js'
-import { sha256, verifyFile } from './io.js'
+import { download, sha256, verifyFile } from './io.js'
 import { prepareMacTools, verifyMacApp } from './mac-update.js'
 import type { DesktopInfo } from './types.js'
 
@@ -38,6 +39,15 @@ export function stableLauncherOffer(data: string, desktop: string, currentLabel:
   const [running, runningPost] = stableVersion(currentLabel).split('.post')
   if (base === running ? BigInt(post ?? '-1') <= BigInt(runningPost ?? '-1') : gte(running!, base!)) return undefined
   return { label: tools.label, sha256: tools.sha256, release: tools.release, manifest: tools.manifest as string, version }
+}
+
+async function launcherArchive(path: string, offer: { sha256: string; label: string }) {
+  await verifyFile(path, offer.sha256)
+  const rows = validateToolsManifest(JSON.parse(await readFile(path, 'utf8')), offer.sha256, offer.label)
+  const platform = process.platform === 'darwin' ? 'macos-arm64' : process.platform === 'win32' ? 'windows-x86_64' : 'linux-x86_64'
+  const artifact = rows.find(row => row.name === `dinkster-tools-${platform}.zip`)
+  if (!artifact) throw new Error('Missing launcher archive')
+  return artifact
 }
 
 async function payloadDigest(directory: string): Promise<string> {
@@ -107,7 +117,7 @@ export class LauncherSelection {
   private staged: Awaited<ReturnType<typeof stageLauncher>>
   private state: DesktopInfo['tools']['state'] = 'idle'
   private version: string | undefined
-  private offer: { envelope: string; digest: string; manifest: string } | undefined
+  private offer: { envelope: string; digest: string; manifest: string; totalBytes: number } | undefined
   private checking: Promise<void> | undefined
   private checkedAt: string | undefined
   private lastCheckError: string | undefined
@@ -128,7 +138,7 @@ export class LauncherSelection {
         ...(this.checkedAt ? { checkedAt: this.checkedAt } : {}) }
     }
     return { ownership: 'owned', runningVersion: stableVersion(this.running), state: this.state, detail: this.detail,
-      ...(this.version ? { version: this.version } : {}), ...(this.offer ? { offerSha256: this.offer.digest } : {}),
+      ...(this.version ? { version: this.version } : {}), ...(this.offer ? { offerSha256: this.offer.digest, totalBytes: this.offer.totalBytes } : {}),
       ...(this.checkedAt ? { checkedAt: this.checkedAt } : {}), ...(this.lastCheckError ? { lastCheckError: this.lastCheckError } : {}),
       ...(this.lastRestartError ? { lastRestartError: this.lastRestartError } : {}) }
   }
@@ -152,7 +162,15 @@ export class LauncherSelection {
     try {
       const envelope = await select()
       const offer = envelope === null ? undefined : stableLauncherOffer(envelope, this.desktop, this.running)
-      this.offer = offer ? { envelope: envelope!, digest: createHash('sha256').update(envelope!).digest('hex'), manifest: offer.sha256 } : undefined
+      if (offer && envelope !== null) {
+        const directory = await mkdtemp(join(tmpdir(), 'dinkster-manager-review-'))
+        try {
+          const path = join(directory, 'tools-manifest.json')
+          await download(offer.manifest, path, AbortSignal.timeout(30_000), maximumChannelBytes)
+          const artifact = await launcherArchive(path, offer)
+          this.offer = { envelope, digest: createHash('sha256').update(envelope).digest('hex'), manifest: offer.sha256, totalBytes: artifact.size }
+        } finally { await rm(directory, { recursive: true, force: true }) }
+      } else this.offer = undefined
       this.version = offer?.version
       this.checkedAt = new Date().toISOString()
       this.lastCheckError = undefined
@@ -212,12 +230,7 @@ export class LauncherSelection {
     if (!(await lstat(cache)).isDirectory() || !(await lstat(directory)).isDirectory()) throw new Error('Invalid launcher directory')
     const offer = stableLauncherOffer(await readFile(join(cache, 'stable.json'), 'utf8'), this.desktop, current)
     if (!offer || offer.sha256 !== slot.manifest) throw new Error('Launcher offer no longer matches this Desktop')
-    const path = join(directory, 'tools-manifest.json')
-    await verifyFile(path, offer.sha256)
-    const rows = validateToolsManifest(JSON.parse(await readFile(path, 'utf8')), offer.sha256, offer.label)
-    const platform = process.platform === 'darwin' ? 'macos-arm64' : process.platform === 'win32' ? 'windows-x86_64' : 'linux-x86_64'
-    const artifact = rows.find(row => row.name === `dinkster-tools-${platform}.zip`)
-    if (!artifact) throw new Error('Missing launcher archive')
+    const artifact = await launcherArchive(join(directory, 'tools-manifest.json'), offer)
     await verifyFile(join(directory, artifact.name), artifact.sha256)
     if (await payloadDigest(directory) !== slot.payload) throw new Error('Launcher payload changed after staging')
     return { label: offer.label, python: join(directory, 'payload', process.platform === 'win32' ? 'python/python.exe' : 'python/bin/python3') }

@@ -160,7 +160,7 @@ Owners do not dispatch or rerun release workflows during validation.
 The publisher first requires a protected Mac promotion for the tagged commit.
 For a private rehearsal leave the version PR unlabeled. Rehearse on main;
 only after separate public approval can the desk tag that exact commit and
-dispatch publication. Keep main at the rehearsed commit until dispatch.
+dispatch publication. Keep main at the rehearsed commit through both dispatches.
 The reusable installer builds retain Windows Artifact
 Signing, signature and isolated-install checks.
 Only publication has `contents: write`. Releases carry the Windows NSIS
@@ -181,6 +181,126 @@ archive. Updater YAML alone cannot authorize installation. Desktop checks the
 channel, release sequence, compatibility, size and SHA256. Windows also checks
 the installed publisher and timestamp. Apple Silicon requires a matching
 Developer ID, a stapled ticket and successful system policy checks.
+
+Only Dinkster channel publication signs Desktop offers. Desktop never takes
+the channel private key. Sign the final installers once: rebuilding after
+approval changes the bytes. Dispatch both phases from protected `main` with
+the same `release_tag`, `mac_run` and `mac_sha256`. Start a new dispatch
+instead of rerunning a job. Run the read-only commands from that checkout with
+frozen dependencies and authenticated GitHub CLI access to both repositories'
+Actions artifacts, checks and contents. Never put credentials in the inputs.
+
+1. Run **Publish Desktop release** with `phase=prepare` and an empty `resume`.
+   This stops after freezing all ten files.
+   Run `node scripts/desktop-actions.mjs prepare DESKTOP_RUN_ID` after success.
+   Review the printed installer hashes, publishers and prepare pin against the
+   approved builds. Use these fields in Dinkster's next channel approval with
+   its release number, previous identity, compatibility and release notes.
+2. After Dinkster signs that reviewed approval, run
+   `node scripts/desktop-actions.mjs review DINKSTER_RUN_ID`. Verify the printed
+   job, attempt, commit, release and artifact against the approved signing run.
+3. After publication approval, select `phase=resume` and paste that one JSON
+   object into `resume`. This skips all builds and signing. It rechecks both
+   jobs, notices, raw ZIPs, approval on protected main, Mac promotion settings,
+   previous triplet and installed-client signatures before publishing. Keep
+   the original artifacts available until verification finishes. An expired
+   artifact or changed approval stops the release; never substitute a rebuild.
+
+### Offline handoff
+
+Run `node scripts/desktop-handoff.mjs prepare INPUT OUTPUT APPROVAL.json EVIDENCE`
+from the reviewed source checkout. Use an existing private output directory.
+Keep approval and trusted evidence separate from the transferred files in INPUT.
+The command reads `desktop-release-assets.zip` and writes a fresh directory with the ten
+original files and a `prepare.json` inventory. Approve that record's exact
+SHA256 independently before Dinkster prepares the signed offers.
+
+Before upload, the signing job runs `node scripts/desktop-offer.mjs checksums packages/desktop`
+after acquiring all three installers. It verifies receipts and pins, then
+creates `release/SHA256SUMS` exclusively with exactly one line per final
+Windows, Linux and macOS archive: lowercase SHA256, two spaces and the file
+name. Order is immaterial. A Windows-only file fails preparation. Resume and
+publication verify the original bytes without rewriting them.
+
+The approval object has a `prepare` pin: `workflow` (repo-relative path),
+`workflowCommit`, `runId`, `runAttempt`, `artifactId` and `artifactSha256`
+(raw Actions ZIP). Both approval pins also require the independently approved
+numeric `jobId`. It belongs to approval only, not the six transfer fields.
+Never derive these pins from returned evidence. The fixture workflow path and
+revision are synthetic; the producer checkout does not identify a protected
+workflow. For each upload, collect four files in EVIDENCE prefixed with
+`desktop-release-assets` (Desktop) or `desktop-offers` (Dinkster):
+
+- `.run.json`: current Actions run by ID. Require the approved path, commit,
+  repository and successful `workflow_dispatch` attempt, not a cached earlier attempt.
+- `.job.json`: successful producing job by ID in that run and attempt.
+- `.artifact.json`: artifact by ID with the same repository, run and commit,
+  SHA256 digest and unexpired retention. This response alone cannot prove the attempt.
+- `.upload.json`: authenticated producing-job output normalized to numeric
+  `jobId`, `runId`, `runAttempt`, `artifactId`, lowercase hex `artifactSha256`,
+  Desktop `sourceCommit` and `tag`. The return also binds `channel`, `release`
+  and `prepareSha256`. Never infer the upload from an artifact name search.
+
+For resume, refresh both sets and `EVIDENCE/previous-releases.json` from
+independent trusted sources. The latter maps each channel to its last issued
+counter (zero only for an explicitly approved unsigned baseline). An unchanged unpublished
+transfer can be retried. Once its counter is published, resume rejects it.
+The offline command cannot authenticate Actions, refresh a stale evidence
+directory or allocate a release number. Do not use evidence from an archive.
+
+For `resume`, replace `prepare` in the command and supply the original ZIP,
+`prepare.json`, `desktop-offers.zip` (three flat envelopes) and `offers.json`
+in INPUT. Add the `offers` pin for the
+Dinkster run, including the approved `release` number. Both pins now require
+`recordSha256` for their respective detached records. Each record uses compact
+sorted ASCII JSON without a final newline and includes the six pin fields,
+repository, artifact name, Desktop `sourceCommit`, `tag` and `files` mapping
+each path to `size` and `sha256`. The return adds `channel`, `release` and
+`prepareSha256` over the exact prepare record. Resume extracts both ZIPs anew,
+checks all files and installed-client signatures, and returns a fresh tree.
+Do not rebuild, re-sign, or substitute another run on failure. This check
+neither invokes native signing nor publishes a release.
+
+For a disposable cross-repository rehearsal, use a reviewed Dinkster checkout
+with `tests.fixtures.desktop_offers`, its contributor Python environment and
+Desktop's pinned Node dependencies. From Desktop run
+`python packages/e2e/scripts/verify-desktop-handoff.py /path/to/Dinkster`.
+The fixture checks Stable and RC using synthetic run evidence, non-executable
+archives and a fresh in-memory signing key per channel. It checks the frozen
+inventory independently, rejects a changed publisher and a return for another
+prepare digest, and verifies both feeds and the ten original files on resume.
+It does not authenticate Actions, check native signatures or accept live keys.
+
+### Private Apple Silicon rehearsal
+
+Use `node packages/e2e/scripts/verify-mac-hops.mjs check INPUT PINS.json`
+offline. Copy `macos-release/` from the reviewed A prepare and B and C
+resume trees under `INPUT/A`, `INPUT/B` and `INPUT/C` respectively. Keep
+the matching `offers/desktop-<channel>-macos-arm64.json` under B and C.
+Verify each full three-platform handoff at its own clean source tip before
+copying. The subset check cannot authenticate the producing runs.
+
+Keep the independent review outside INPUT. Its JSON has `team`, `channel`
+(`stable` or `rc`) and `builds` in A, B, C order. Each build pins `commit`,
+`version`, `sha256` (final ZIP) and `receiptSha256` (exact Mac receipt).
+B and C also pin `release` and `offerSha256` (exact signed envelope).
+Check mode neither starts a server nor verifies native signatures.
+
+Only after separate replacement approval, use `observe INPUT PINS.json ROOT`
+instead of `check INPUT PINS.json` on a disposable arm64 Mac account with
+no personal data or running Home. Squirrel may drop environment overrides
+and launch arguments; a fresh directory alone cannot isolate a shared login.
+Use a short new absolute ROOT on a writable volume. The observer extracts
+and checks A, then prints its app path, isolated environment and argument.
+Launch that executable once with those settings. Do not change quarantine,
+modify a bundle, approve unexpected prompts, or manually relaunch a successor.
+Record the normal first open and both Restart to update actions separately.
+
+Follow the terminal prompts with execution stopped. The loopback feed only
+exposes B after the baseline check and C after B confirms project health.
+Each successful checkpoint writes a versioned JSON file in ROOT. Stop on
+translocation, profile loss or a missing automatic successor. A manual relaunch
+can mask a failed native restart, so require the recording alongside the files.
 
 Published update verification pairs builds on the same channel that carry
 the `Dinkster-<version>-` installer name. The first such build establishes

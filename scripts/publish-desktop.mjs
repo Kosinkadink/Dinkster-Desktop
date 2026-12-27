@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, readFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { validateMac } from './mac-candidate.mjs'
 
@@ -107,37 +106,17 @@ if (mode === 'validate') {
     process.env.MAC_TEAM,
     process.env.APPROVED_SHA256,
   )
-  const frontend = JSON.parse(
-    readFileSync('scripts/frontend-release.json', 'utf8'),
-  )
-  assert.deepEqual(linux.frontend, frontend)
-  const checksum = (path) =>
-    createHash('sha256').update(readFileSync(path)).digest('hex')
-  for (const [folder, metadata] of [
-    ['release', windows],
-    ['linux-release', linux],
-  ]) {
-    assert.equal(metadata.repository, repository)
-    assert.equal(metadata.commit, source)
-    assert.equal(metadata.version, pkg.version)
-    const path = join(root, folder, metadata.archive)
-    assert.equal(readFileSync(path).length, metadata.size)
-    assert.equal(checksum(path), metadata.sha256)
-  }
+  const { verifyReleaseOffers } = await import('./desktop-offer.mjs')
+  const offers = await verifyReleaseOffers(root, source, pkg.version)
   const { verifyUpdateFeed } = await import(
     '../packages/desktop/scripts/verify-update-feed.mjs'
   )
   await verifyUpdateFeed(join(root, 'release'), pkg.version, 'win32')
   await verifyUpdateFeed(join(root, 'linux-release'), pkg.version, 'linux')
-  writeFileSync(
-    join(root, 'release/SHA256SUMS'),
-    [windows, mac, linux]
-      .map((metadata) => `${metadata.sha256}  ${metadata.archive}\n`)
-      .join(''),
-  )
   const test = /-rc\.\d+$/.test(pkg.version)
   const channel = test ? 'rc' : 'latest'
   const files = [
+    ...offers,
     join(root, 'release', windows.archive),
     join(root, 'release/desktop-release.json'),
     join(root, 'release/SHA256SUMS'),

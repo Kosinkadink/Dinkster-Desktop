@@ -109,7 +109,7 @@ Do not copy secret values into source, workflow inputs, issues or build logs.
 
 The desk applies `Release` to a version PR before its qualified squash merge,
 which creates the tag only. Release candidates publish without moving
-latest; the desk deletes test releases after recording evidence. Once required
+latest. Once required
 reviewers are configured, both publication and manual signing
 runs wait for that approval. Before approving, inspect the exact commit and
 workflow source; stop if either differs from the reviewed head. Require
@@ -130,15 +130,16 @@ creates a tag or release and does not run the main validation gate, so it is
 the fastest way to prove the signing setup or to hand testers a signed build.
 Actions -> Windows signed package -> Run workflow -> pick a reviewed branch.
 
-The **Publish Desktop release** workflow runs at an existing version tag,
-dispatched by the merged labelled version PR or by the desk for recovery.
+The desk dispatches **Publish Desktop release** from protected `main` with
+the existing version tag, rehearsal run and final Mac ZIP digest.
 It invokes **Desktop installer builds** at that tag's exact commit, retaining signing, signature and installed-app
 checks, waiting for approval only when required reviewers are enabled. Every
 successful build retains the signed installer and checksums as the
 `desktop-signed-installer` artifact. The version comes from the target's
 [packages/desktop/package.json](../packages/desktop/package.json); the tag is
-`desktop-v<version>`, with `-rc.N` for a release candidate. The publisher uses
-`gh release create --verify-tag` with the five verified assets and no `--target`;
+`desktop-v<version>`, with `-rc.N` for a release candidate. Resume only with
+the reviewed Dinkster signing return. The publisher uses
+`gh release create --verify-tag` with the verified assets and no `--target`;
 it never mutates a ref. Release candidates are prereleases, never latest.
 The complete procedure is in [Publishing installers](desktop.md#publishing-installers).
 

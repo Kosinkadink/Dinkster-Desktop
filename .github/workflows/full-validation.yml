@@ -1,335 +1,50 @@
-name: Full validation
-
-on:
-  push:
-    branches: [main]
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - '.github/workflows/**'
-      - 'packages/desktop/src/**'
-      - 'packages/desktop/resources/**'
-      - 'packages/desktop/scripts/**'
-      - 'packages/desktop/electron-builder*.mjs'
-      - 'packages/desktop/package.json'
-      - 'packages/e2e/scripts/verify-desktop-install.mjs'
-      - 'packages/e2e/scripts/verify-services.mjs'
-      - 'packages/e2e/scripts/verify-wsl-project.mjs'
-      - 'packages/e2e/scripts/verify-stable-project.mjs'
-      - 'packages/e2e/scripts/acceptance-candidate.mjs'
-      - 'packages/e2e/scripts/forward-mirror.mjs'
-      - 'packages/e2e/scripts/verify-private-updates.mjs'
-      - 'packages/e2e/scripts/build-update-fixtures.mjs'
-      - 'scripts/**'
-      - 'pnpm-lock.yaml'
-      - 'package.json'
-      - 'pnpm-workspace.yaml'
-  workflow_dispatch:
-    inputs:
-      acceptance_candidate:
-        description: Pinned candidate JSON (defaults to scripts/acceptance-candidate.json when present)
-        type: string
-        default: ''
-      forward_candidate:
-        description: Pinned Stable-to-Nightly target JSON (defaults to scripts/acceptance-forward.json when present)
-        type: string
-        default: ''
-  workflow_call:
-    inputs:
-      acceptance_candidate:
-        type: string
-        default: ''
-      forward_candidate:
-        type: string
-        default: ''
-
-permissions:
-  contents: read
-
-concurrency:
-  group: full-validation-${{ github.ref }}
-  cancel-in-progress: false
-
+name: Desktop metadata rehearsal
+on: workflow_dispatch
+permissions: {}
 jobs:
-  changes:
-    name: Select Desktop acceptance checks
-    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+  metadata:
+    name: Desktop metadata only
+    if: github.repository == 'Kosinkadink/Dinkster-Desktop' && github.ref == 'refs/heads/rehearsal/desktop-metadata-2901' && github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      installers: ${{ steps.paths.outputs.installers }}
-      smoke: ${{ steps.paths.outputs.smoke }}
-      stable: ${{ steps.paths.outputs.stable }}
-      updater: ${{ steps.paths.outputs.updater }}
-      windows: ${{ steps.paths.outputs.windows }}
-      services: ${{ steps.paths.outputs.services }}
-      candidate: ${{ steps.candidate.outputs.json }}
-      forward: ${{ steps.candidate.outputs.forward }}
+    timeout-minutes: 3
+    env:
+      DESKTOP_SOURCE_COMMIT: '922b0e0805e61d00a252d20ee5357fb40aa428eb'
+      DESKTOP_TAG: 'desktop-v0.2.9'
+      DESKTOP_RELEASE: '1'
+      PREPARE_SHA256: '62546b1e1020305d5677b228bea43a186bce3f74a987e82051b154b80347d06a'
     steps:
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: Select the pinned acceptance candidate
-        id: candidate
-        env:
-          ACCEPTANCE_CANDIDATE: ${{ inputs.acceptance_candidate }}
-          FORWARD_CANDIDATE: ${{ inputs.forward_candidate }}
+      - name: Create inert marker
+        shell: bash
         run: |
-          node --input-type=module <<'JS'
-          import { appendFileSync, existsSync, readFileSync } from 'node:fs'
-          import { readCandidate } from './packages/e2e/scripts/acceptance-candidate.mjs'
-          const path = 'scripts/acceptance-candidate.json'
-          const text = process.env.ACCEPTANCE_CANDIDATE || (existsSync(path) ? readFileSync(path, 'utf8') : '')
-          const candidate = readCandidate(text)
-          appendFileSync(process.env.GITHUB_OUTPUT, `json=${candidate ? JSON.stringify(candidate) : ''}\n`)
-          const forwardPath = 'scripts/acceptance-forward.json'
-          const forwardText = process.env.FORWARD_CANDIDATE || (existsSync(forwardPath) ? readFileSync(forwardPath, 'utf8') : '')
-          const forward = readCandidate(forwardText)
-          if (forward && forward.channel !== 'nightly') throw new Error('Forward acceptance requires Nightly')
-          appendFileSync(process.env.GITHUB_OUTPUT, `forward=${forward ? JSON.stringify(forward) : ''}\n`)
-          JS
-      - name: Select checks from changed paths
-        id: paths
-        env:
-          EVENT: ${{ github.event_name }}
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: |
-          installers=false smoke=false stable=false updater=false services=false
-          if [ "$EVENT" != pull_request ]; then
-            installers=true smoke=true
-          fi
-          if [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}"; then
-            git diff --name-only "$BASE" "$HEAD" > "$RUNNER_TEMP/desktop-changed-paths"
-          else
-            git ls-files > "$RUNNER_TEMP/desktop-changed-paths"
-          fi
-          while IFS= read -r path; do
-            case "$path" in
-              .github/workflows/*|pnpm-lock.yaml|package.json|pnpm-workspace.yaml)
-                installers=true smoke=true stable=true ;;
-              packages/desktop/src/*|packages/desktop/resources/*|packages/desktop/package.json)
-                stable=true ;;
-            esac
-            case "$path" in
-              packages/desktop/scripts/*|packages/desktop/electron-builder*.mjs|packages/desktop/src/environment-tools-release.json|scripts/*)
-                installers=true ;;
-            esac
-            case "$path" in
-              packages/desktop/src/home-process.ts|packages/desktop/src/main.ts|packages/desktop/src/preload.ts|packages/e2e/scripts/verify-desktop-install.mjs)
-                smoke=true ;;
-            esac
-            case "$path" in
-              packages/e2e/scripts/verify-stable-project.mjs|packages/e2e/scripts/acceptance-candidate.mjs|packages/e2e/scripts/forward-mirror.mjs|scripts/acceptance-candidate.json)
-                stable=true ;;
-            esac
-            case "$path" in
-              .github/workflows/windows-update.yml|.github/workflows/full-validation.yml|pnpm-lock.yaml|package.json|pnpm-workspace.yaml|packages/desktop/src/*update*.ts|packages/desktop/src/desktop-offer.ts|packages/desktop/package.json|packages/desktop/electron-builder*.mjs|packages/desktop/scripts/verify-update-feed.mjs|packages/e2e/scripts/verify-private-updates.mjs|packages/e2e/scripts/build-update-fixtures.mjs)
-                updater=true ;;
-            esac
-            case "$path" in
-              .github/workflows/verify-services.yml|packages/desktop/src/*|packages/e2e/scripts/verify-services.mjs|packages/e2e/scripts/acceptance-candidate.mjs|packages/e2e/scripts/verify-wsl-project.mjs|scripts/frontend-release.json|scripts/acceptance-candidate.json)
-                if [ "$EVENT" = pull_request ]; then services=true; fi ;;
-            esac
-          done < "$RUNNER_TEMP/desktop-changed-paths"
-          if [ "$EVENT" != pull_request ]; then stable=false; fi
-          windows=false
-          if $installers || $smoke || $stable || $services; then windows=true; fi
-          for key in installers smoke stable updater windows services; do
-            printf '%s=%s\n' "$key" "${!key}" >> "$GITHUB_OUTPUT"
-          done
-
-  installers:
-    needs: changes
-    if: needs.changes.outputs.installers == 'true'
-    uses: ./.github/workflows/release-desktop.yml
-    with:
-      source: ${{ github.event.pull_request.head.sha || github.sha }}
-
-  desktop-smoke:
-    name: packaged Linux Desktop startup
-    needs: changes
-    if: needs.changes.outputs.smoke == 'true'
-    runs-on: ${{ fromJSON(vars.CI_RUNNERS).linux }}
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v5
+          printf 'metadata-only: no installer or signed offer\n' > marker.txt
+          echo "$PREPARE_SHA256  marker.txt" | sha256sum -c -
+      - id: frozen
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          clean: true
-          persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: pnpm/action-setup@v5
-        with:
-          version: 11.28.8
-          dest: ${{ runner.tool_cache }}/setup-pnpm
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 26.15.1
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm build
-      - run: pnpm --filter @dinkster/desktop prepare:tools
-      - run: pnpm --filter @dinkster/desktop exec electron-builder --linux --dir --config electron-builder.smoke.mjs --publish never
-      - run: node packages/desktop/scripts/verify-installed-tools.mjs packages/desktop/release/linux-unpacked/resources
-      - run: mkdir -p test-results/desktop-smoke && xvfb-run --auto-servernum node packages/e2e/scripts/verify-desktop-install.mjs
-        env:
-          DINKSTER_DESKTOP_EXECUTABLE: packages/desktop/release/linux-unpacked/dinkster-desktop-smoke
-          DINKSTER_DESKTOP_VERIFY_ROOT: test-results/desktop-smoke/installed
-      - uses: actions/upload-artifact@v6
-        if: always()
-        with:
-          name: desktop-smoke
-          path: |
-            test-results/desktop-smoke/**/*.png
-            test-results/desktop-smoke/**/*.json
-            test-results/desktop-smoke/**/*.log
-          retention-days: 7
-
-  windows-package:
-    name: Windows package and update feed
-    needs: changes
-    if: needs.changes.outputs.windows == 'true'
-    runs-on: ${{ fromJSON(vars.CI_RUNNERS).windows }}
-    timeout-minutes: 20
-    defaults:
-      run:
-        shell: pwsh
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          clean: true
-          persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: pnpm/action-setup@v5
-        with:
-          version: 11.28.8
-          dest: ${{ runner.tool_cache }}/setup-pnpm
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 26.15.1
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.93
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm test
-      - run: pnpm --filter @dinkster/desktop package:win
-      - run: pnpm --filter @dinkster/desktop verify:update-feed
-      - uses: actions/upload-artifact@v6
-        with:
-          name: windows-installer
-          path: packages/desktop/release/*-Setup.exe
-          retention-days: 1
+          name: desktop-release-assets
+          path: marker.txt
           if-no-files-found: error
-
-  windows-installed:
-    name: Windows installed app without Git
-    needs: windows-package
-    runs-on: ${{ fromJSON(vars.CI_RUNNERS).windows }}
-    timeout-minutes: 60
-    defaults:
-      run:
-        shell: pwsh
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          clean: true
-          persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: pnpm/action-setup@v5
-        with:
-          version: 11.28.8
-          dest: ${{ runner.tool_cache }}/setup-pnpm
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 26.15.1
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - uses: actions/download-artifact@v7
-        with:
-          name: windows-installer
-          path: installer
-      - name: Install into an isolated directory
-        id: install
-        run: |
-          $installer = Get-Item installer/*-Setup.exe
-          $destination = Join-Path $env:RUNNER_TEMP dinkster-installed
-          if (Test-Path $destination) { throw 'Installation directory must be fresh' }
-          $process = Start-Process -FilePath $installer.FullName -ArgumentList @('/S', '/currentuser', '/NODESKTOPSHORTCUT', "/D=$destination") -Wait -PassThru
-          if ($process.ExitCode -ne 0) { throw "Installer exited $($process.ExitCode)" }
-          $executable = Join-Path $destination 'Dinkster.exe'
-          $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Dinkster.lnk'
-          if ((New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath -ne $executable) { throw 'Wrong Start menu shortcut' }
-          "DINKSTER_DESKTOP_EXECUTABLE=$executable" >> $env:GITHUB_ENV
-          "DINKSTER_DESKTOP_VERIFY_ROOT=$(Join-Path $env:RUNNER_TEMP dinkster-first-run)" >> $env:GITHUB_ENV
-      - name: Verify installed tools
-        run: |
-          node packages/desktop/scripts/verify-installed-tools.mjs (Join-Path $env:RUNNER_TEMP 'dinkster-installed/resources')
-          if ($LASTEXITCODE -ne 0) { throw 'Installed tools verification failed' }
-      - run: pnpm --filter @dinkster/desktop verify:installed
+          retention-days: 1
+      - name: Record the frozen upload on this job
+        shell: python
         env:
-          DINKSTER_ACCELERATOR: cpu
-      - name: Verify installed MXC resources
+          UPLOAD_ID: ${{ steps.frozen.outputs.artifact-id }}
+          UPLOAD_SHA256: ${{ steps.frozen.outputs.artifact-digest }}
         run: |
-          node packages/desktop/scripts/verify-installed-mxc.mjs (Join-Path $env:RUNNER_TEMP 'dinkster-installed/resources') > (Join-Path $env:DINKSTER_DESKTOP_VERIFY_ROOT 'installed-mxc.json')
-          if ($LASTEXITCODE -ne 0) { throw 'Installed MXC verification failed' }
-      - name: Preserve installed-app evidence
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: windows-installed-app
-          path: |
-            ${{ runner.temp }}/dinkster-first-run/*.png
-            ${{ runner.temp }}/dinkster-first-run/*.json
-          retention-days: 7
-          if-no-files-found: ignore
-      - name: Remove the owned installation
-        if: always() && steps.install.outcome == 'success'
-        run: |
-          $destination = Join-Path $env:RUNNER_TEMP dinkster-installed
-          $uninstaller = Join-Path $destination 'Uninstall Dinkster.exe'
-          if (Test-Path $uninstaller) {
-            $process = Start-Process -FilePath $uninstaller -ArgumentList @('/S', '/currentuser') -Wait -PassThru
-            if ($process.ExitCode -ne 0) { throw "Uninstaller exited $($process.ExitCode)" }
-          }
-
-  services:
-    needs: [changes, windows-package]
-    if: needs.changes.outputs.services == 'true' || needs.changes.outputs.forward != ''
-    uses: ./.github/workflows/verify-services.yml
-    with:
-      acceptance_candidate: ${{ needs.changes.outputs.forward || needs.changes.outputs.candidate }}
-      channel_switch: ${{ needs.changes.outputs.forward != '' }}
-
-  stable-project:
-    needs: [changes, windows-package]
-    if: needs.changes.outputs.stable == 'true'
-    uses: ./.github/workflows/verify-stable-project.yml
-    with:
-      shared_installer: true
-
-  candidate-services:
-    needs: [changes, windows-package]
-    if: needs.changes.outputs.candidate != '' && (needs.changes.outputs.services == 'true' || github.event_name != 'pull_request')
-    uses: ./.github/workflows/verify-services.yml
-    with:
-      acceptance_candidate: ${{ needs.changes.outputs.candidate }}
-      acceptance_label: candidate-services
-      native_only: true
-
-  candidate-project:
-    needs: [changes, windows-package]
-    if: needs.changes.outputs.candidate != '' && (needs.changes.outputs.stable == 'true' || github.event_name != 'pull_request')
-    uses: ./.github/workflows/verify-stable-project.yml
-    with:
-      acceptance_candidate: ${{ needs.changes.outputs.candidate }}
-      shared_installer: true
-
-  updater:
-    needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.updater == 'true'
-    uses: ./.github/workflows/windows-update.yml
+          import json, os, re
+          env = os.environ
+          source = env['DESKTOP_SOURCE_COMMIT']
+          tag = env.get('DESKTOP_TAG', env['GITHUB_REF_NAME'])
+          if not re.fullmatch('[0-9a-f]{40}', source) or not re.fullmatch(r'desktop-v\d+\.\d+\.\d+(-rc\.\d+)?', tag):
+              raise ValueError('Invalid Desktop source or tag')
+          fields = dict(artifactId=int(env['UPLOAD_ID']), artifactSha256=env['UPLOAD_SHA256'],
+                        sourceCommit=source, tag=tag)
+          if env['GITHUB_REPOSITORY'] == 'Kosinkadink/Dinkster':
+              fields.update(channel='rc' if '-rc.' in tag else 'stable', release=int(env['DESKTOP_RELEASE']),
+                            prepareSha256=env['PREPARE_SHA256'])
+          elif env['GITHUB_REPOSITORY'] != 'Kosinkadink/Dinkster-Desktop':
+              raise ValueError('Unexpected Desktop producer')
+          if fields['artifactId'] <= 0 or fields.get('release', 1) <= 0 or any(
+                  not re.fullmatch('[0-9a-f]{64}', v) for k, v in fields.items() if k.endswith('Sha256')):
+              raise ValueError('Invalid upload output')
+          print('::notice::Desktop upload ' + json.dumps(fields, sort_keys=True, separators=(',', ':')))

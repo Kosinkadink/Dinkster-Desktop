@@ -17,9 +17,73 @@ const require = createRequire(
 const { openPromise } = require('yauzl')
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
-// Match the producing job's upload to the independent pin before opening it.
-async function unpack(input, root, evidence, expected, names) {
-  const { recordSha256, ...identity } = evidence
+// The artifact API identifies the run, not its attempt. Only the producing
+// job's independently collected output links the upload to that attempt.
+async function verifyUpload(evidence, identity, expected) {
+  const { repository, artifactName, ...binding } = expected
+  const read = async (kind) =>
+    JSON.parse(
+      await readFile(join(evidence, `${artifactName}.${kind}.json`), 'utf8'),
+    )
+  const [run, job, upload, artifact] = await Promise.all(
+    ['run', 'job', 'upload', 'artifact'].map(read),
+  )
+  const {
+    runId,
+    runAttempt,
+    workflow,
+    workflowCommit,
+    artifactId,
+    artifactSha256,
+  } = identity
+  for (const id of [runId, runAttempt, artifactId, job.id, run.repository.id])
+    assert(Number.isSafeInteger(id) && id > 0)
+  assert.match(workflow, /^\.github\/workflows\/[\w-]+\.ya?ml$/)
+  assert.match(workflowCommit, /^[0-9a-f]{40}$/)
+  assert.match(artifactSha256, /^[0-9a-f]{64}$/)
+  assert.equal(run.repository.full_name, repository)
+  assert.equal(run.head_repository.full_name, repository)
+  assert.equal(run.head_repository.id, run.repository.id)
+  assert.equal(run.id, runId, 'Unexpected approved run')
+  assert.equal(run.run_attempt, runAttempt)
+  assert.equal(run.path, workflow)
+  assert.equal(run.event, 'workflow_dispatch')
+  for (const result of [run, job]) {
+    assert.equal(result.head_sha, workflowCommit)
+    assert.equal(result.status, 'completed')
+    assert.equal(result.conclusion, 'success')
+  }
+  assert.equal(
+    job.url,
+    `https://api.github.com/repos/${repository}/actions/jobs/${job.id}`,
+  )
+  assert.equal(job.run_id, runId)
+  assert.equal(job.run_attempt, runAttempt)
+  assert.deepEqual(
+    upload,
+    {
+      jobId: job.id,
+      runId,
+      runAttempt,
+      artifactId,
+      artifactSha256,
+      ...binding,
+    },
+    'Upload differs from approved run',
+  )
+  assert.equal(artifact.id, artifactId)
+  assert.equal(artifact.name, artifactName)
+  assert.equal(artifact.workflow_run.id, runId)
+  assert.equal(artifact.workflow_run.head_sha, workflowCommit)
+  assert.equal(artifact.workflow_run.repository_id, run.repository.id)
+  assert.equal(artifact.workflow_run.head_repository_id, run.repository.id)
+  assert.equal(artifact.digest, `sha256:${artifactSha256}`)
+  assert.equal(artifact.expired, false)
+  assert(Date.parse(artifact.expires_at) > Date.now(), 'Expired artifact')
+}
+
+async function unpack(input, root, evidence, pin, expected, names) {
+  const { recordSha256, ...identity } = pin
   assert.deepEqual(Object.keys(identity).sort(), [
     'artifactId',
     'artifactSha256',
@@ -28,26 +92,8 @@ async function unpack(input, root, evidence, expected, names) {
     'workflow',
     'workflowCommit',
   ])
-  const prefix = join(input, expected.artifactName)
-  const { conclusion, expiresAt, ...observed } = JSON.parse(
-    await readFile(`${prefix}.run.json`, 'utf8'),
-  )
-  assert.deepEqual(
-    observed,
-    {
-      ...identity,
-      repository: expected.repository,
-      artifactName: expected.artifactName,
-    },
-    'Upload differs from approved run',
-  )
-  assert.equal(conclusion, 'success')
-  assert(Date.parse(expiresAt) > Date.now(), 'Expired artifact')
-  for (const id of [identity.runId, identity.runAttempt, identity.artifactId])
-    assert(Number.isSafeInteger(id) && id > 0)
-  assert.match(identity.workflow, /^\.github\/workflows\/[\w-]+\.ya?ml$/)
-  assert.match(identity.workflowCommit, /^[0-9a-f]{40}$/)
-  const zip = `${prefix}.zip`
+  await verifyUpload(evidence, identity, expected)
+  const zip = join(input, `${expected.artifactName}.zip`)
   assert.equal(
     await sha256(zip),
     identity.artifactSha256,
@@ -100,6 +146,7 @@ export async function desktopHandoff(
   approval,
   source,
   version,
+  evidence,
   keys,
 ) {
   assert(['prepare', 'resume'].includes(mode))
@@ -114,6 +161,7 @@ export async function desktopHandoff(
     const prepared = await unpack(
       input,
       root,
+      evidence,
       approval.prepare,
       {
         repository: 'Kosinkadink/Dinkster-Desktop',
@@ -142,10 +190,20 @@ export async function desktopHandoff(
     }
     await checkRecord(join(input, 'prepare.json'), approval.prepare, prepared)
     const { release, ...offers } = approval.offers
-    assert(Number.isSafeInteger(release) && release > 0)
+    const previous = JSON.parse(
+      await readFile(join(evidence, 'previous-releases.json'), 'utf8'),
+    )[channel]
+    assert(
+      Number.isSafeInteger(previous) &&
+        previous >= 0 &&
+        Number.isSafeInteger(release) &&
+        release > previous,
+      'Stale or unknown channel release',
+    )
     const returned = await unpack(
       input,
       join(root, 'offers'),
+      evidence,
       offers,
       {
         repository: 'Kosinkadink/Dinkster',
@@ -170,7 +228,8 @@ export async function desktopHandoff(
 }
 
 if (import.meta.main) {
-  const [mode, input, destination, approvalPath] = process.argv.slice(2)
+  const [mode, input, destination, approvalPath, evidence] =
+    process.argv.slice(2)
   const source = execFileSync('git', ['rev-parse', 'HEAD'], {
     encoding: 'utf8',
   }).trim()
@@ -183,6 +242,7 @@ if (import.meta.main) {
       approval,
       source,
       pkg.version,
+      evidence,
     ),
   )
 }

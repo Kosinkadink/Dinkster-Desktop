@@ -29,7 +29,7 @@ def record(path, value):
     return digest(data)
 
 
-def upload(root, folder, name, repo, commit, run):
+def upload(root, folder, name, repo, commit, run, binding):
     archive = root / f'{name}.zip'
     files = {}
     with zipfile.ZipFile(archive, 'x') as bundle:
@@ -39,17 +39,33 @@ def upload(root, folder, name, repo, commit, run):
                 data = path.read_bytes()
                 bundle.writestr(member, data)
                 files[member] = dict(size=len(data), sha256=digest(data))
-    pin = dict(workflow='.github/workflows/fixture.yml', workflowCommit=commit,
+    evidence = root / 'evidence'
+    workflow = 'publish-desktop' if repo == repository else 'fixture-desktop-offers'
+    pin = dict(workflow=f'.github/workflows/{workflow}.yml', workflowCommit=commit,
                runId=run, runAttempt=2, artifactId=run + 100, artifactSha256=digest(archive.read_bytes()))
     identity = dict(**pin, repository=repo, artifactName=name)
     expires = datetime.now(timezone.utc) + timedelta(hours=1)
-    record(root / f'{name}.run.json', dict(**identity, conclusion='success', expiresAt=expires.isoformat()))
+    owner = dict(full_name=repo, id=654321 if repo == repository else 123456)
+    job = run + 300
+    status = dict(status='completed', conclusion='success', head_sha=commit, run_attempt=2)
+    record(evidence / f'{name}.run.json', dict(**status, id=run, event='workflow_dispatch',
+           repository=owner, head_repository=owner, path=pin['workflow']))
+    record(evidence / f'{name}.job.json', dict(**status, id=job, run_id=run,
+           url=f'https://api.github.com/repos/{repo}/actions/jobs/{job}'))
+    record(evidence / f'{name}.upload.json', dict(jobId=job, runId=run, runAttempt=2,
+           artifactId=pin['artifactId'], artifactSha256=pin['artifactSha256'], **binding))
+    record(evidence / f'{name}.artifact.json', dict(id=pin['artifactId'], name=name,
+           digest='sha256:' + pin['artifactSha256'], expired=False, expires_at=expires.isoformat(),
+           workflow_run=dict(id=run, head_sha=commit, repository_id=owner['id'], head_repository_id=owner['id'])))
     return pin, dict(**identity, files=files)
 
 
 def rehearse(root, version, channel):
     source = head(desktop)
     tag = f'desktop-v{version}'
+    binding = dict(sourceCommit=source, tag=tag)
+    evidence = root / 'evidence'
+    evidence.mkdir()
     assets = root / 'assets'
     subject = 'CN=Fixture, O=Offline, C=US'
     team = 'ABC1234567'
@@ -85,19 +101,20 @@ def rehearse(root, version, channel):
     def node(script):
         return subprocess.check_output(['node', '--input-type=module', '-e', '''
             import assert from 'node:assert/strict'
-            import { readFileSync } from 'node:fs'
+            import { readFileSync, writeFileSync, readdirSync } from 'node:fs'
             import { desktopHandoff } from './scripts/desktop-handoff.mjs'
             import { writeInstallerChecksums } from './scripts/desktop-offer.mjs'
             import { verifyUpdateFeed } from './packages/desktop/scripts/verify-update-feed.mjs'
             const [, root, source, version] = process.argv
+            const evidence = `${root}/evidence`
             const read = name => JSON.parse(readFileSync(`${root}/${name}.json`))
         ''' + script, root, source, version], cwd=desktop, text=True)
 
     node('await writeInstallerChecksums(`${root}/assets`, source, version)')
-    prepare, inventory = upload(root, assets, 'desktop-release-assets', repository, source, 101)
+    prepare, inventory = upload(root, assets, 'desktop-release-assets', repository, source, 101, binding)
     record(root / 'pins.json', dict(prepare=prepare))
     result = json.loads(node('''
-        console.log(JSON.stringify(await desktopHandoff('prepare', root, root, read('pins'), source, version)))
+        console.log(JSON.stringify(await desktopHandoff('prepare', root, root, read('pins'), source, version, evidence)))
     '''))
     frozen = Path(result['root'])
     prepare['recordSha256'] = record(root / 'prepare.json', dict(**inventory, sourceCommit=source, tag=tag))
@@ -117,21 +134,61 @@ def rehearse(root, version, channel):
     record(root / 'approval.json', policy)
     keys = subprocess.check_output(signer, cwd=producer)
     record(root / 'keys.json', json.loads(keys))
-    offers, returned = upload(root, output, 'desktop-offers', 'Kosinkadink/Dinkster', head(producer), 102)
+    record(evidence / 'previous-releases.json', policy['previous_releases'])
+    binding.update(channel=channel, release=policy['release'], prepareSha256=prepare['recordSha256'])
+    offers, returned = upload(root, output, 'desktop-offers', 'Kosinkadink/Dinkster', head(producer), 102, binding)
     offers['release'] = policy['release']
     returned.update(sourceCommit=source, tag=tag, channel=channel, release=offers['release'])
     offers['recordSha256'] = record(root / 'offers.json', dict(returned, prepareSha256='0' * 64))
     record(root / 'pins.json', dict(prepare=prepare, offers=offers))
     node('''
-        await assert.rejects(desktopHandoff('resume', root, root, read('pins'), source, version, read('keys')),
+        await assert.rejects(desktopHandoff('resume', root, root, read('pins'), source, version, evidence, read('keys')),
                              /Transfer differs/)
     ''')
     offers['recordSha256'] = record(root / 'offers.json', dict(returned, prepareSha256=prepare['recordSha256']))
     record(root / 'pins.json', dict(prepare=prepare, offers=offers))
     print(node('''
         const pins = read('pins')
-        const resume = keys => desktopHandoff('resume', root, root, pins, source, version, keys)
+        const resume = keys => desktopHandoff('resume', root, root, pins, source, version, evidence, keys)
         await assert.rejects(resume(), /signature/)
+        let refused = 0
+        const reject = async (name, change) => {
+          const file = `${evidence}/${name}.json`
+          const bytes = readFileSync(file)
+          const value = JSON.parse(bytes)
+          change(value)
+          writeFileSync(file, JSON.stringify(value))
+          await assert.rejects(resume(read('keys')), { code: 'ERR_ASSERTION' })
+          assert(!readdirSync(root).some(entry => entry.startsWith('resume-')))
+          writeFileSync(file, bytes)
+          refused++
+        }
+        for (const name of ['desktop-release-assets', 'desktop-offers']) {
+          await reject(`${name}.run`, r => r.id++)
+          await reject(`${name}.run`, r => r.run_attempt++)
+          await reject(`${name}.run`, r => r.path = '.github/workflows/other.yml')
+          await reject(`${name}.run`, r => r.head_repository.full_name = 'fork/Dinkster')
+          await reject(`${name}.run`, r => r.head_sha = 'a'.repeat(40))
+          await reject(`${name}.run`, r => r.conclusion = 'failure')
+          await reject(`${name}.job`, j => j.run_id++)
+          await reject(`${name}.job`, j => j.run_attempt--)
+          await reject(`${name}.job`, j => j.conclusion = 'skipped')
+          await reject(`${name}.upload`, u => u.runAttempt--)
+          await reject(`${name}.upload`, u => u.jobId++)
+          await reject(`${name}.upload`, u => u.artifactId++)
+          await reject(`${name}.upload`, u => u.sourceCommit = '0'.repeat(40))
+          await reject(`${name}.artifact`, a => a.workflow_run.id++)
+          await reject(`${name}.artifact`, a => a.workflow_run.repository_id++)
+          await reject(`${name}.artifact`, a => a.id++)
+          await reject(`${name}.artifact`, a => a.digest = 'sha256:' + '0'.repeat(64))
+          await reject(`${name}.artifact`, a => a.expired = true)
+          await reject(`${name}.artifact`, a => a.expires_at = '2000-01-01T00:00:00Z')
+        }
+        await reject('desktop-offers.upload', u => u.prepareSha256 = '0'.repeat(64))
+        const channel = read('offers').channel
+        for (const value of [undefined, pins.offers.release, pins.offers.release + 1])
+          await reject('previous-releases', counters => counters[channel] = value)
+        console.log(`${version}: refused ${refused} mismatched or replayed transfers without leaving output`)
         const result = await resume(read('keys'))
         await verifyUpdateFeed(`${result.root}/release`, version, 'win32')
         await verifyUpdateFeed(`${result.root}/linux-release`, version, 'linux')

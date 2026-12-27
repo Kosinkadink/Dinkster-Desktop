@@ -196,10 +196,10 @@ authenticated return artifact. Keep publication on hold.
 
 ### Offline handoff
 
-Run `node scripts/desktop-handoff.mjs prepare INPUT OUTPUT APPROVAL.json`
+Run `node scripts/desktop-handoff.mjs prepare INPUT OUTPUT APPROVAL.json EVIDENCE`
 from the reviewed source checkout. Use an existing private output directory.
-The command reads `desktop-release-assets.zip` and its detached
-`desktop-release-assets.run.json`. It writes a fresh directory with the ten
+Keep approval and trusted evidence separate from the transferred files in INPUT.
+The command reads `desktop-release-assets.zip` and writes a fresh directory with the ten
 original files and a `prepare.json` inventory. Approve that record's exact
 SHA256 independently before Dinkster prepares the signed offers.
 
@@ -212,15 +212,30 @@ publication verify the original bytes without rewriting them.
 
 The approval object has a `prepare` pin: `workflow` (repo-relative path),
 `workflowCommit`, `runId`, `runAttempt`, `artifactId` and `artifactSha256`
-(raw Actions ZIP). Each `.run.json` contains those six observed fields plus
-`repository`, `artifactName`, `conclusion` and `expiresAt` (UTC timestamp).
-Obtain that evidence from the successful run and its producing job's upload
-output, never from the ZIP or a name search. The offline command compares
-these inputs; it cannot authenticate Actions or obtain approval itself.
+(raw Actions ZIP). Pin the workflow revision separately from the installer
+source. For each upload, collect four files in EVIDENCE prefixed with
+`desktop-release-assets` (Desktop) or `desktop-offers` (Dinkster):
 
-For `resume`, use the same command with the original ZIP and run evidence,
-`prepare.json`, `desktop-offers.zip` (three flat envelopes),
-`desktop-offers.run.json` and `offers.json`. Add the `offers` pin for the
+- `.run.json`: current Actions run by ID. Require the approved path, commit,
+  repository and successful `workflow_dispatch` attempt, not a cached earlier attempt.
+- `.job.json`: successful producing job by ID in that run and attempt.
+- `.artifact.json`: artifact by ID with the same repository, run and commit,
+  SHA256 digest and unexpired retention. This response alone cannot prove the attempt.
+- `.upload.json`: authenticated producing-job output normalized to numeric
+  `jobId`, `runId`, `runAttempt`, `artifactId`, lowercase hex `artifactSha256`,
+  Desktop `sourceCommit` and `tag`. The return also binds `channel`, `release`
+  and `prepareSha256`. Never infer the upload from an artifact name search.
+
+For resume, refresh both sets and `EVIDENCE/previous-releases.json` from
+independent trusted sources. The latter maps each channel to its last published
+counter (zero only for a confirmed new channel). An unchanged unpublished
+transfer can be retried. Once its counter is published, resume rejects it.
+The offline command cannot authenticate Actions, refresh a stale evidence
+directory or allocate a release number. Do not use evidence from an archive.
+
+For `resume`, replace `prepare` in the command and supply the original ZIP,
+`prepare.json`, `desktop-offers.zip` (three flat envelopes) and `offers.json`
+in INPUT. Add the `offers` pin for the
 Dinkster run, including the approved `release` number. Both pins now require
 `recordSha256` for their respective detached records. Each record uses compact
 sorted ASCII JSON without a final newline and includes the six pin fields,

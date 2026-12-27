@@ -7,7 +7,7 @@ import os
 import tempfile
 import unittest
 import zipfile
-from contextlib import nullcontext
+from contextlib import chdir, nullcontext
 from pathlib import Path
 from unittest.mock import patch
 
@@ -79,6 +79,28 @@ class StandaloneTools(unittest.TestCase):
                 refused.clear()
                 process('verify-tools', 'consumer')
                 self.assertEqual(set(launched), {'python3', 'uv', 'uvx'})
+                # An app built from the finalized manifest must ship the same ZIP.
+                resources = root / 'Contents/Resources'
+                bundled = resources / 'tools' / raw.name
+                bundled.parent.mkdir(parents=True)
+                bundled.write_bytes(final.read_bytes())
+                manifest = bundled.with_name('tools-manifest.json')
+                row = dict(name=raw.name, size=final.stat().st_size, sha256=hashlib.sha256(submitted[0]).hexdigest())
+                pin = dict(commit='a' * 40, artifacts=[row])
+                manifest.write_text(json.dumps(pin))
+                pin['manifest'] = dict(size=manifest.stat().st_size, sha256=hashlib.sha256(manifest.read_bytes()).hexdigest())
+                source = root / 'packages/desktop/src/environment-tools-release.json'
+                source.parent.mkdir(parents=True)
+                source.write_text(json.dumps(pin))
+                sealed = resources / 'mac-tools-release.json'
+                sealed.write_bytes(source.read_bytes())
+                with chdir(root):
+                    release.tools(root, root / 'bundle', 'ABCDEFGHIJ', ['--sign', 'test'])
+                    refused.add('libpython.dylib')
+                    with self.assertRaisesRegex(ValueError, 'untrusted native file'):
+                        release.tools(root, root / 'invalid', 'ABCDEFGHIJ', ['--sign', 'test'])
+                self.assertEqual(bundled.read_bytes(), submitted[0])
+                self.assertEqual(sealed.read_bytes(), source.read_bytes())
                 receipt = output / 'mac-tools-evidence.json'
                 data = json.loads(receipt.read_text())
                 data['commit'] = 'b' * 40

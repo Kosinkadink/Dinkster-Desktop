@@ -136,13 +136,18 @@ def tools(app, work, team, flags=None):
     manifest = resources / 'tools/tools-manifest.json'
     archive = resources / 'tools/dinkster-tools-macos-arm64.zip'
     row = mac_row(pin)
-    if flags is None:
+    # Only the original unsealed 0.0.19 pin needs in-app Developer ID signing.
+    # A failed ticket check on a standalone release must never trigger re-signing.
+    bootstrap = row['sha256'] == '1fb81db76df6584b6da4c861090511be8dc6ec515d9cb05619bd834752cca430'
+    if flags is None and bootstrap:
         update(row, archive)
         update(pin['manifest'], manifest)
     require(json.loads(sealed.read_text()) == pin and digest(manifest) == pin['manifest']['sha256']
             and digest(archive) == row['sha256'], 'Tools pin mismatch')
     data = json.loads(manifest.read_text())
     require(mac_row(data) == row and data['commit'] == pin['commit'], 'Tools manifest mismatch')
+    if not bootstrap and team:
+        return tools_payload(archive, work, team, None, None, notarized=True)
     names = tools_payload(archive, work, team, flags, archive)
     if flags is not None:
         update(row, archive)

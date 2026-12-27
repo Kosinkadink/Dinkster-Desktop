@@ -1,5 +1,39 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { remoteProjectsRequest } from '../src/remote-projects.js'
+import type { DesktopBridge } from '../src/types.js'
+
+const electron = vi.hoisted(() => ({
+  contextBridge: { exposeInMainWorld: vi.fn() },
+  ipcRenderer: { invoke: vi.fn(), on: vi.fn(), removeListener: vi.fn() },
+  webUtils: {},
+}))
+vi.mock('electron', () => electron)
+
+it('recovers a failed editor read even when consecutive discovery polls agree', async () => {
+  await import('../src/preload.js')
+  const { remoteRuns } = electron.contextBridge.exposeInMainWorld.mock.calls[0]![1] as DesktopBridge
+  vi.useFakeTimers()
+  let visible = false
+  const refresh = async () => {
+    visible = await remoteRuns.listDestinations().then(result => !!result.items.length, () => false)
+  }
+  electron.ipcRenderer.invoke.mockResolvedValue({ items: [{ id: 'film' }] })
+  const stop = remoteRuns.onChanged(refresh)
+  try {
+    await vi.advanceTimersByTimeAsync(0)
+    electron.ipcRenderer.invoke.mockRejectedValueOnce(new Error('503'))
+    await refresh()
+    expect(visible).toBe(false)
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(visible).toBe(true)
+    electron.ipcRenderer.invoke.mockResolvedValue({ items: [] })
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(visible).toBe(false)
+  } finally {
+    stop()
+    vi.useRealTimers()
+  }
+})
 
 it('keeps project IPC narrow and discards pending replies when the requesting context changes', async () => {
   const handle = 'a'.repeat(64)

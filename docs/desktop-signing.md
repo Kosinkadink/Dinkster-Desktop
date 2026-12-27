@@ -344,6 +344,17 @@ Silicon Mac running macOS 14 or later. Never share the decryption key.
    `codesign --verify --deep --strict` to reject it. Return the receipt and
    clean-install results privately for a decision. Failure means no promotion.
 
+### Standalone Home tools
+
+Standalone tools need no Apple credentials. Desktop verifies the installed app,
+the signed Stable offer, the manifest digest and the archive size and digest.
+Only in a fresh extraction, Desktop gives native files that fail local signature
+verification an ad hoc signature and checks them again. It preserves valid
+signatures, the downloaded ZIP and quarantine. Desktop records the resulting
+tree digest and checks it again before restart and at startup. It never repairs
+an altered staged installation. The signed app carries its own separately
+sealed copy of the pinned tools.
+
 ### Promotion requires separate public approval
 
 Only after approval, protect `mac-promotion` with a required reviewer, no

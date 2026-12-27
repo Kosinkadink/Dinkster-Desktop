@@ -113,7 +113,8 @@ def verify(path, team):
                    f'and certificate leaf[subject.OU] = "{team}"')
     run('codesign', '--verify', '--strict', '--all-architectures', '-R', '=' + requirement, path)
     details = run('codesign', '-dvvv', path)
-    require(re.search(r'flags=.*\bruntime\b', details) and 'Timestamp=' in details, 'Missing hardened runtime or timestamp')
+    require(re.search(r'^CodeDirectory .*flags=.*\bruntime\b', details, re.M)
+            and re.search(r'^Timestamp=.+', details, re.M), 'Missing hardened runtime or timestamp')
     return details
 
 
@@ -143,9 +144,16 @@ def tools(app, work, team, flags=None):
     payload = work / 'payload'
     with zipfile.ZipFile(archive) as original:
         members = original.infolist()
-        original.extractall(payload)
         for entry in members:
-            (payload / entry.filename).chmod((entry.external_attr >> 16) & 0o777)
+            path = Path(entry.filename)
+            mode = entry.external_attr >> 16
+            require(path.parts[:1] == ('python',) and '..' not in path.parts and str(path) == entry.filename
+                    and '\\' not in entry.filename and mode & 0o170000 == 0o100000, 'Invalid tools member')
+            dest = payload / path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with dest.open('xb') as stream:
+                stream.write(original.read(entry))
+            dest.chmod(mode & 0o777)
     files = list(native_files(payload))
     names = [str(p.relative_to(payload)) for p in files]
     require({'python/bin/python3', 'python/bin/uv', 'python/bin/uvx'} <= set(names), 'Missing native tools')

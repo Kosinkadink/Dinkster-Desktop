@@ -6,7 +6,7 @@ import { writeFileAtomic } from './atomic-file.js'
 import { DESKTOP_OFFER_KEYS, verifySignedEnvelope } from './desktop-offer.js'
 import { acquireEnvironmentTools, validateToolsManifest } from './environment-tools.js'
 import { sha256, verifyFile } from './io.js'
-import { verifyMacTools } from './mac-update.js'
+import { prepareMacTools, verifyMacApp } from './mac-update.js'
 import type { DesktopInfo } from './types.js'
 
 const maximumChannelBytes = 8 * 1024 * 1024
@@ -76,11 +76,12 @@ async function stageLauncher(root: string, desktop: string, currentLabel: string
   try {
     await writeFileAtomic(join(directory, 'stable.json'), envelope)
     downloading(offer.version)
-    const result = await acquireEnvironmentTools({ ...offer, cacheRoot: directory })
     if (process.platform === 'darwin') {
       if (!macApp) throw new Error('Launcher updates require an installed Mac app')
-      await verifyMacTools(join(result.directory, 'payload'), macApp, desktop)
+      await verifyMacApp(macApp, desktop)
     }
+    const result = await acquireEnvironmentTools({ ...offer, cacheRoot: directory })
+    if (process.platform === 'darwin') await prepareMacTools(join(result.directory, 'payload'))
     const slot: Slot = { cache: basename(directory), allocation: basename(result.directory),
       manifest: offer.sha256, payload: await payloadDigest(result.directory) }
     retained = true

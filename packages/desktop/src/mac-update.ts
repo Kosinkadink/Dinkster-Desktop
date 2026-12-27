@@ -58,7 +58,8 @@ export async function verifyMacApp(path: string, version: string, expectedTeam?:
   if (mainHeader.length !== 8 || mainHeader.readUInt32LE(0) !== 0xfeedfacf || mainHeader.readUInt32LE(4) !== 0x0100000c) {
     throw new Error('The Mac update executable must be arm64')
   }
-  await verifyMacTree(root, team, 'app')
+  const requirement = `${developerId} and certificate leaf[subject.OU] = "${team}"`
+  for await (const file of nativeFiles(root)) await signature(file, requirement)
   // Gatekeeper can find an unstapled ticket online. Distribution checks also
   // reject a missing staple, using the stock macOS 14+ system policy tool.
   const policy = await run('/usr/bin/syspolicy_check', ['distribution', root])
@@ -69,16 +70,23 @@ export async function verifyMacApp(path: string, version: string, expectedTeam?:
   return team
 }
 
-export async function verifyMacTools(root: string, installed: string, version: string): Promise<void> {
-  const team = await verifyMacApp(installed, version)
-  await verifyMacTree(root, team, 'tools')
+/** Only for fresh extractions of an authenticated archive, never a cached launcher. */
+export async function prepareMacTools(root: string): Promise<void> {
+  const required = new Set(['python3', 'uv', 'uvx'].map(name => join(root, 'python', 'bin', name)))
+  for await (const file of nativeFiles(root)) {
+    required.delete(file)
+    const verify = ['--verify', '--strict', '--all-architectures', file]
+    try {
+      await run('/usr/bin/codesign', verify)
+    } catch {
+      await run('/usr/bin/codesign', ['--force', '--sign', '-', '--timestamp=none', file])
+      await run('/usr/bin/codesign', verify)
+    }
+  }
+  if (required.size) throw new Error('Missing native Mac launcher tools')
 }
 
-async function verifyMacTree(root: string, team: string, kind: 'app' | 'tools'): Promise<void> {
-  if (!/^[A-Z0-9]{10}$/.test(team)) throw new Error('Invalid trusted Apple team')
-  // spctl's app assessment rejects standalone executables as non-apps. Require
-  // Apple's notarization explicitly for each native file in a tools update.
-  const requirement = `${developerId} and certificate leaf[subject.OU] = "${team}"${kind === 'tools' ? ' and notarized' : ''}`
+async function* nativeFiles(root: string) {
   const pending = [root]
   while (pending.length) {
     const directory = pending.pop()!
@@ -91,12 +99,9 @@ async function verifyMacTree(root: string, team: string, kind: 'app' | 'tools'):
       else if (entry.isFile()) {
         const bytes = await header(file)
         if (bytes.length >= 4 && [0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe, 0xcafebabe, 0xbebafeca, 0xcafebabf, 0xbfbafeca].includes(bytes.readUInt32BE(0))) {
-          await signature(file, requirement)
+          yield file
         }
       } else throw new Error('The Mac bundle contains an unsupported file')
     }
-  }
-  if (kind === 'tools') {
-    for (const binary of ['python3', 'uv', 'uvx']) await signature(join(root, 'python', 'bin', binary), requirement)
   }
 }

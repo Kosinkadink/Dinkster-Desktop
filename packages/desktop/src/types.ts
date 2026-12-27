@@ -123,7 +123,15 @@ export type DesktopSaveResult =
   | { readonly status: 'saved'; readonly name: string }
   | { readonly status: 'closed' }
 
+export interface RemoteProjects {
+  listHomes(): Promise<{ homes: { handle: string; label: string; installationLabel?: string; state: 'ready' | 'offline' | 'revoked' }[] }>
+  listProjects(input: { handle: string; cursor?: string }): Promise<{ items: { id: string; uid: string; name: string }[]; cursor: string | null }>
+  openOriginal(input: { handle: string; id: string; uid: string }): Promise<{ status: 'unavailable' }>
+  onHomesChanged(listener: () => void): () => void
+}
+
 export interface DesktopBridge {
+  readonly remoteProjects: RemoteProjects
   wslStatus(): Promise<WslStatus>
   prepareWsl(): Promise<WslJob>
   wslProjectRoot(id: string): Promise<string>

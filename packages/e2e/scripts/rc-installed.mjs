@@ -199,13 +199,42 @@ const restart = page.getByRole('button', {
 })
 await expect(restart).toBeEnabled({ timeout: 60000 })
 await page.screenshot({ path: join(output, 'restart.png') })
+page.on('pageerror', (error) => console.error(error.message))
+app.process().stderr?.on('data', (bytes) => {
+  const line = bytes.toString()
+  if (/error|restart|update|shutdown/i.test(line))
+    console.log(line.slice(0, 500))
+})
+await page.evaluate(() => {
+  window.dinksterDesktop.onUpdateRestart(({ phase }) =>
+    console.log(`phase: ${phase}`),
+  )
+})
+page.on('console', (message) => {
+  if (message.text().startsWith('phase:')) console.log(message.text())
+})
+const save = page
+  .getByRole('dialog', { name: 'Save changes before restarting?' })
+  .getByRole('button', { name: 'Save all', exact: true })
 // Windows checks the cache, installed publisher and staged installer before exit.
-await Promise.all([
-  app.waitForEvent('close', {
+try {
+  const closed = app.waitForEvent('close', {
     timeout: platform === 'windows' ? 450000 : 180000,
-  }),
-  restart.click(),
-])
+  })
+  await restart.click()
+  await Promise.race([closed, save.waitFor({ timeout: 20000 }).catch(() => {})])
+  if (!page.isClosed() && (await save.isVisible())) {
+    await page.screenshot({ path: join(output, 'save.png') })
+    await save.click()
+  }
+  if (!page.isClosed())
+    await page.screenshot({ path: join(output, 'waiting.png') }).catch(() => {})
+  await closed
+} catch (error) {
+  await page.screenshot({ path: join(output, 'failed.png') }).catch(() => {})
+  await writeFile(join(output, 'journal.json'), JSON.stringify(await journal()))
+  throw error
+}
 let driver
 if (platform === 'windows')
   driver = spawn(

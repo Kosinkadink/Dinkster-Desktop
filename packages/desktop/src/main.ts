@@ -14,7 +14,7 @@ import { remoteProjectsRequest } from './remote-projects.js'
 import { assetLocations, chooseDirectory, importNativeFile, nativeFileCapabilities, requireLocalFiles, resolveDroppedPath, revealFile, revealModelLocation } from './local-files.js'
 import { saveFile } from './save-file.js'
 import { CredentialStore, credentialOrigin, hasAuthorizationHeader, type CredentialCipher } from './credential-store.js'
-import { deepLinkFromArgv, parseDeepLink } from './deep-link.js'
+import { canRegisterDeepLinks, deepLinkFromArgv, parseDeepLink } from './deep-link.js'
 import { RotatingLog } from './rotating-log.js'
 import { desktopTitle, parseDesktopServices } from './services.js'
 import { ShellUpdater } from './shell-updater.js'
@@ -929,9 +929,11 @@ app.on('before-quit', (event) => {
   event.preventDefault()
   setImmediate(() => { void serializeLifecycle(shutdown) })
 })
-if (process.defaultApp) {
-  if (process.argv.length >= 2 && process.argv[1]) app.setAsDefaultProtocolClient('dinkster', process.execPath, [resolve(process.argv[1])])
-} else app.setAsDefaultProtocolClient('dinkster')
+if (canRegisterDeepLinks(process.argv, process.env)) {
+  if (process.defaultApp) {
+    if (process.argv[1]) app.setAsDefaultProtocolClient('dinkster', process.execPath, [resolve(process.argv[1])])
+  } else app.setAsDefaultProtocolClient('dinkster')
+}
 const primaryInstance = app.requestSingleInstanceLock({ services })
 lifecycleDiagnostic('instance-lock', { primaryInstance, services })
 if (!primaryInstance) app.quit()

@@ -1,5 +1,11 @@
 import type { DesktopDeepLink } from './types.js'
 
+// Protocol registration affects the OS account even when Electron uses a private profile.
+export function canRegisterDeepLinks(argv: readonly string[], env: NodeJS.ProcessEnv): boolean {
+  return env['DINKSTER_DESKTOP_DATA'] === undefined && env['DINKSTER_HOME'] === undefined &&
+    !argv.some(argument => /^--user-data-dir(?:=|$)/i.test(argument))
+}
+
 /**
  * Strict dinkster:// grammar:
  *

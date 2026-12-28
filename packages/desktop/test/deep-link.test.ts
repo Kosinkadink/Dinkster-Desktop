@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest'
-import { deepLinkFromArgv, parseDeepLink } from '../src/deep-link.js'
+import { canRegisterDeepLinks, deepLinkFromArgv, parseDeepLink } from '../src/deep-link.js'
+
+it('leaves the account protocol handler alone for isolated profiles without disabling incoming links', () => {
+  const link = 'dinkster://open/workflow?workflow=wf-1'
+  const isolated = ['Dinkster', '--no-sandbox', '--user-data-dir=private', link]
+  expect(canRegisterDeepLinks(isolated, {})).toBe(false)
+  expect(deepLinkFromArgv(isolated)?.workflowId).toBe('wf-1')
+  expect(canRegisterDeepLinks(['Dinkster', '--user-data-dir', 'private'], {})).toBe(false)
+  expect(canRegisterDeepLinks(['Dinkster'], { DINKSTER_DESKTOP_DATA: 'private' })).toBe(false)
+  expect(canRegisterDeepLinks(['Dinkster'], { DINKSTER_HOME: 'private' })).toBe(false)
+  expect(canRegisterDeepLinks(['Dinkster', link], {})).toBe(true)
+})
 
 describe('parseDeepLink', () => {
   it('parses a full link with project and backend', () => {

@@ -271,6 +271,25 @@ page.on('console', (message) => {
 const save = page
   .getByRole('dialog', { name: 'Save changes before restarting?' })
   .getByRole('button', { name: 'Save all', exact: true })
+if (
+  before.engine ===
+  'sha256:f4ba1777bbc20e6f133d05bfa1d06f92ed7b39d21db60843007952c4c24408ff'
+) {
+  const abort = page.waitForEvent('console', {
+    predicate: (event) => event.text() === 'phase: abort',
+    timeout: 60000,
+  })
+  await restart.click()
+  await abort
+  assert.equal((await journal()).queued.digest, expected)
+  assert.equal((await get('status')).state, 'ready')
+  const stopped = await api.post(`${home}/supervisor/engine/stop`)
+  assert.equal(stopped.status(), 200, await stopped.text())
+  assert.equal((await stopped.json()).state, 'stopped')
+  await expect(restart).toBeEnabled({ timeout: 60000 })
+  await page.screenshot({ path: join(output, 'stopped.png') })
+  console.log('Retrying with Stable 0.0.24 explicitly stopped')
+}
 // Windows checks the cache, installed publisher and staged installer before exit.
 try {
   const closed = app.waitForEvent('close', {

@@ -1,0 +1,27 @@
+name: Windows RC native readiness
+on:
+  push:
+    branches: [updates/rc2-native-proof]
+permissions:
+  contents: read
+jobs:
+  readiness:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v5
+        with:
+          version: 11.28.8
+          dest: ${{ runner.tool_cache }}/setup-pnpm
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26.15.1
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @dinkster/desktop build
+      - working-directory: packages/desktop
+        run: |
+          Get-ChildItem Env: | Where-Object { $_.Name -match 'TOKEN|SECRET|PASSWORD|CREDENTIAL|^GIT_' } | ForEach-Object { Remove-Item "Env:$($_.Name)" }
+          pnpm exec electron probe

@@ -1,0 +1,5 @@
+{
+  "name": "rc-native-proof",
+  "version": "0.2.10-rc.1",
+  "main": "index.cjs"
+}

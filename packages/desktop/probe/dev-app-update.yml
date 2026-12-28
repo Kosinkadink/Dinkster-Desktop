@@ -1,0 +1,4 @@
+provider: generic
+url: http://127.0.0.1:1/
+publisherName: Jedrzej Kosinski
+updaterCacheDirName: rc-native-proof-updater

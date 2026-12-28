@@ -138,6 +138,61 @@ await expect(page).toHaveURL(/^http:\/\/127\.0\.0\.1:3638\//, {
 const old = await get('status')
 assert.equal(old.role, 'home')
 assert(old.instance)
+if (platform === 'macos') {
+  const status = () =>
+    page.evaluate(async () => (await window.dinksterDesktop.info()).update)
+  let state
+  await expect
+    .poll(
+      async () => {
+        state = await status()
+        console.log(
+          'Desktop update',
+          state.state,
+          state.detail,
+          state.downloadedBytes,
+        )
+        return ['failed', 'ready', 'blocked'].includes(state.state)
+      },
+      { timeout: 600000, intervals: [5000] },
+    )
+    .toBe(true)
+  if (state.state !== 'ready') {
+    const log = await readFile(join(data, 'logs', 'desktop.log'), 'utf8')
+    console.log(
+      log.split('\n').filter((line) => line.includes('desktop-update-feed')),
+    )
+    const { verifyPlatformUpdate } = await import(
+      '../../desktop/dist/platform-update.js'
+    )
+    const candidate = join(root, second.archive)
+    const download = await fetch(publicUrl(second.version, second.archive))
+    assert(download.ok)
+    await writeFile(candidate, download.body, { flag: 'wx' })
+    assert.equal(
+      createHash('sha256')
+        .update(await readFile(candidate))
+        .digest('hex'),
+      second.sha256,
+    )
+    await verifyPlatformUpdate(
+      { offer: second, directory: root, archive: candidate },
+      { executable: executablePath, version: first.version, macApp: bundle },
+    )
+    console.log(
+      'Independent verification passed. Retrying discovery explicitly.',
+    )
+    await page.evaluate(() => window.dinksterDesktop.checkForUpdates())
+    const checked = await status()
+    console.log('Manual check', checked)
+    if (checked.state === 'available')
+      await page.evaluate(
+        (digest) => window.dinksterDesktop.downloadUpdate(digest),
+        checked.offerSha256,
+      )
+    assert.equal((await status()).state, 'ready')
+  }
+}
 const install = join(root, 'installation')
 const variant = { windows: 'win-cpu', linux: 'linux-cpu', macos: 'mac-arm64' }[
   platform

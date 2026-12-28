@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { openSync } from 'node:fs'
 import { mkdir, readFile, writeFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -198,11 +199,18 @@ if (!app) {
     fetch(cdp),
     (error) => error.cause?.code === 'ECONNREFUSED',
   )
-  spawn(
+  const started = spawn(
     executablePath,
     [...installedSmokeArgs(root), '--remote-debugging-port=19231'],
-    { env, stdio: 'ignore' },
-  ).unref()
+    {
+      env,
+      stdio: ['ignore', 'ignore', openSync(join(root, 'app.stderr'), 'wx')],
+    },
+  )
+  started.on('exit', (code, signal) =>
+    console.log('AppImage exit', code, signal),
+  )
+  started.unref()
 }
 if (app)
   await writeFile(
@@ -457,7 +465,46 @@ if (platform === 'linux') {
       .digest('hex'),
     second.sha256,
   )
-  const successor = await attach()
+  const successor = await attach().catch(async (error) => {
+    const log = await readFile(join(data, 'logs', 'desktop.log'), 'utf8')
+    console.log(
+      'Lifecycle',
+      log
+        .split('\n')
+        .filter((line) =>
+          /desktop-startup|startup-ready|windows-load|navigation-failed|renderer-gone/.test(
+            line,
+          ),
+        ),
+    )
+    console.log('Journal', await journal())
+    console.log(
+      'Lease',
+      await readFile(join(data, 'engine', 'lifecycle.lock'), 'utf8').then(
+        (text) => JSON.parse(text).pid,
+        (e) => e.code,
+      ),
+    )
+    console.log(
+      'Processes',
+      execFileSync('ps', ['-eo', 'pid,ppid,state,comm'], { encoding: 'utf8' })
+        .split('\n')
+        .filter((line) => /dinkster|appimage|python|relaunch/i.test(line)),
+    )
+    const stderr = await readFile(join(root, 'app.stderr'), 'utf8')
+    console.log(
+      'Relaunch',
+      stderr
+        .split('\n')
+        .filter((line) =>
+          /relaunch|appimage|fatal|devtools listening|no such file|permission denied|execv/i.test(
+            line,
+          ),
+        )
+        .slice(-20),
+    )
+    throw error
+  })
   await successor.screenshot({ path: join(output, 'successor.png') })
   assert.equal(
     await successor.evaluate(

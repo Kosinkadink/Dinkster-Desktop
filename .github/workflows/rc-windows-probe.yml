@@ -6,6 +6,12 @@ permissions:
   contents: read
 jobs:
   probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        first: [minimal, windir]
+    env:
+      FIRST: ${{ matrix.first }}
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
@@ -41,16 +47,15 @@ jobs:
               console.log(label, await fn(), Date.now() - start)
             } catch (e) {
               console.log(label, { timeout: e.timedOut, code: e.code, stdout: e.stdout, stderr: e.stderr?.slice(0, 300), ms: Date.now() - start })
-              if (label === 'original') process.exitCode = 1
+              process.exitCode = 1
             }
           }
-          await check('original', async () => (await verifyWindowsExecutable(file, subject)) === subject)
           const minimal = { SystemRoot, PATH: SystemRoot + '\\System32', DINKSTER_VERIFY_FILE: file }
-          const profile = { ...minimal }
-          for (const k of ['USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP']) profile[k] = process.env[k]
-          for (const [label, env] of [['minimal',minimal],['profile',profile]]) {
+          const cases = [['minimal',minimal],['windir',{...minimal,windir:SystemRoot}]]
+          if (process.env.FIRST === 'windir') cases.reverse()
+          for (const [label, env] of [...cases,...cases.toReversed()]) {
             await check(label, async () => (await promisify(execFile)(SystemRoot+'\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', ['-NoLogo','-NoProfile','-NonInteractive','-Command',
-              `$ErrorActionPreference='Stop'; [Console]::WriteLine('started'); $s=Get-AuthenticodeSignature -LiteralPath $env:DINKSTER_VERIFY_FILE; [Console]::WriteLine($s.Status.ToString()); $s.SignerCertificate.Subject | ConvertTo-Json -Compress`], {env, windowsHide:true, timeout:120000})).stdout)
+              `$ErrorActionPreference='Stop'; $t=[Diagnostics.Stopwatch]::StartNew(); [Console]::WriteLine('started'); $s=Get-AuthenticodeSignature -LiteralPath $env:DINKSTER_VERIFY_FILE; [Console]::WriteLine($t.ElapsedMilliseconds); if($s.Status -ne 'Valid' -or $null -eq $s.SignerCertificate -or $null -eq $s.TimeStamperCertificate){throw 'Untrusted or untimestamped executable'}; $s.SignerCertificate.Subject | ConvertTo-Json -Compress; [Console]::WriteLine($t.ElapsedMilliseconds)`], {env, windowsHide:true, timeout:120000})).stdout)
           }
           await check('repeat', async () => (await verifyWindowsExecutable(file, subject)) === subject)
           '@ | node --input-type=module

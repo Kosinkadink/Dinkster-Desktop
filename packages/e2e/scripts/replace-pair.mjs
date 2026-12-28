@@ -169,10 +169,13 @@ try {
       { timeout: 1800000, intervals: [3000] },
     )
     .toBe('completed')
+  const snapshot = (await readFile(join(install, 'current'), 'utf8')).trim()
+  assert.match(snapshot, /^[1-9][0-9]*$/)
   {
-    const snapshot = (await readFile(join(install, 'current'), 'utf8')).trim()
-    assert.match(snapshot, /^[1-9][0-9]*$/)
     const build = join(install, 'builds', snapshot)
+    const installed = await json(join(build, 'build.json'))
+    assert.equal(installed.engine.release, plan.engineRelease)
+    assert.equal(installed.variant, mac ? 'mac-arm64' : 'win-cpu')
     const venv = mac ? 'bin/python' : 'Scripts/python.exe'
     const shared = join(build, 'inference', 'shared-inference', venv)
     const interpreters = [
@@ -208,6 +211,8 @@ try {
     )
   }
   const before = await generate(api, home, install, root, a.offer.version)
+  assert.equal(before.environment.snapshot, snapshot)
+  assert.equal(before.engine, plan.engineRelease)
   assert.equal(before.packs.length, 36)
   await report(`Generated first PNG with ${before.packs.length} packs.`)
   await project(page)
@@ -229,10 +234,10 @@ try {
   await expect(hub.or(restart).first()).toBeVisible({ timeout: 60000 })
   if (await hub.isVisible()) await hub.click()
   await expect(restart).toBeEnabled({ timeout: 60000 })
-  if (
+  const manualStop =
     before.engine ===
     'sha256:f4ba1777bbc20e6f133d05bfa1d06f92ed7b39d21db60843007952c4c24408ff'
-  ) {
+  if (manualStop) {
     const stopped = await api.post(`${home}/supervisor/engine/stop`)
     assert.equal((await stopped.json()).state, 'stopped')
     await report('Older Stable engine explicitly stopped before replacement.')
@@ -289,6 +294,20 @@ try {
   const save = page
     .getByRole('dialog', { name: 'Save changes before restarting?' })
     .getByRole('button', { name: 'Save all', exact: true })
+  let enginePid
+  if (!manualStop) {
+    const running = await get('status')
+    assert.equal(running.state, 'ready')
+    assert.equal(running.open.root, install)
+    assert.equal(running.open.engine, 'main')
+    enginePid = (await json(join(install, 'runtime', snapshot, 'main.json')))
+      .pid
+    assert(
+      Number.isSafeInteger(enginePid) && enginePid > 1 && enginePid !== owner,
+    )
+    process.kill(enginePid, 0)
+    trace('Installed engine running at Restart')
+  }
   await restart.click()
   try {
     await expect
@@ -307,6 +326,10 @@ try {
       .toBe(true)
     assert.equal(child.exitCode, 0)
     assert.throws(() => process.kill(owner, 0), { code: 'ESRCH' })
+    if (!manualStop) {
+      assert.throws(() => process.kill(enginePid, 0), { code: 'ESRCH' })
+      trace('Original engine exited with Desktop')
+    }
     assert.equal((await journal()).attempt?.digest, expected)
   } catch (error) {
     const update = await Promise.race([
@@ -489,6 +512,7 @@ try {
       to: b.offer.sha256,
       healthy: expected,
       engine: after.engine,
+      manualStop,
       lock: after.lockSha256,
       packs: after.packs.length,
       retained: true,

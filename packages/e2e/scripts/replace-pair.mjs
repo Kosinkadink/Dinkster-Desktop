@@ -1,0 +1,380 @@
+import assert from 'node:assert/strict'
+import { execFileSync, spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { createReadStream } from 'node:fs'
+import { appendFile, readFile, stat, unlink } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { join } from 'node:path'
+import { _electron, expect, request } from '@playwright/test'
+import {
+  desktopOfferDigest,
+  verifyDesktopOffer,
+} from '../../desktop/src/desktop-offer.ts'
+import { verifyWindowsExecutable } from '../../desktop/dist/platform-update.js'
+import { verifyMacApp } from '../../desktop/dist/mac-update.js'
+import {
+  installedSmokeArgs,
+  verifyInstalledLaunch,
+} from './installed-smoke.mjs'
+import { cpuEnvironment } from './cpu-environment.mjs'
+import { generate } from './pair-project.mjs'
+
+assert.equal(process.env.GITHUB_ACTIONS, 'true')
+assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
+assert.equal(process.env.GITHUB_REPOSITORY, 'Kosinkadink/Dinkster-Desktop')
+assert.equal(process.env.GITHUB_REF, 'refs/heads/main')
+assert.equal(process.env.GITHUB_EVENT_NAME, 'workflow_dispatch')
+const mac = process.platform === 'darwin'
+assert(mac || process.platform === 'win32')
+const platform = mac ? 'macos' : 'windows'
+const arch = process.arch
+const root = join(process.env.RUNNER_TEMP, 'private-pair')
+const data = join(root, 'data')
+const json = async (path) => JSON.parse(await readFile(path, 'utf8'))
+const keys = await json(join(root, 'keys.json'))
+const report = (message) =>
+  appendFile(process.env.GITHUB_STEP_SUMMARY, `${message}\n\n`)
+await report(`### ${platform} ${arch} private replacement`)
+const pair = []
+for (const i of [0, 1]) {
+  const envelope = join(root, `${i}.json`)
+  const offer = verifyDesktopOffer(
+    await readFile(envelope, 'utf8'),
+    { keys, platform, arch, currentVersion: '0.2.11' },
+    i === 0,
+  )
+  assert.equal(offer.version, ['0.2.11', '0.2.12'][i])
+  assert.equal(offer.commit, process.env.GITHUB_SHA)
+  const path = join(root, offer.version, mac ? 'sealed' : '', offer.archive)
+  assert.equal(
+    createHash('sha256')
+      .update(await readFile(path))
+      .digest('hex'),
+    offer.sha256,
+  )
+  pair.push({ offer, path, envelope })
+}
+const [a, b] = pair
+assert.deepEqual(a.offer.publisher, b.offer.publisher)
+const expected = desktopOfferDigest(b.offer)
+const channel = `stable-${platform}-${arch}`
+const journal = () => json(join(data, 'updates', channel, 'journal.json'))
+const lease = () => json(join(data, 'engine', 'lifecycle.lock'))
+const home = 'http://127.0.0.1:3638'
+await assert.rejects(fetch(home), (e) => e.cause?.code === 'ECONNREFUSED')
+const api = await request.newContext({ timeout: 180000 })
+async function get(path) {
+  const response = await api.get(`${home}/supervisor/${path}`)
+  assert.equal(response.status(), 200)
+  return response.json()
+}
+const server = createServer(async (req, res) => {
+  const path =
+    req.url === `/desktop-${channel}.json`
+      ? b.envelope
+      : req.url === `/${b.offer.archive}`
+        ? b.path
+        : null
+  if (!path || req.method !== 'GET') return res.writeHead(404).end()
+  res.writeHead(200, { 'Content-Length': (await stat(path)).size })
+  createReadStream(path).pipe(res)
+})
+const port = await json(join(root, 'port.json'))
+assert(Number.isInteger(port) && port > 0 && port < 65536)
+await new Promise((done, fail) =>
+  server.once('error', fail).listen(port, '127.0.0.1', done),
+)
+const bundle = join(root, 'Dinkster.app')
+const folder = join(root, 'Dinkster')
+const executablePath = mac
+  ? join(bundle, 'Contents/MacOS/Dinkster')
+  : join(folder, 'Dinkster.exe')
+const env = {
+  ...Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([name]) =>
+        !/TOKEN|CREDENTIAL|SECRET|PASSWORD|^DINKSTER_|^GIT|^ELECTRON_|^ACTIONS_/i.test(
+          name,
+        ),
+    ),
+  ),
+  ...cpuEnvironment,
+}
+env.GITHUB_ACTIONS = process.env.GITHUB_ACTIONS
+const ps = (command, extra = {}) =>
+  execFileSync(
+    'powershell.exe',
+    ['-NoProfile', '-Command', `$ErrorActionPreference='Stop';${command}`],
+    { env: { ...env, ...extra }, timeout: 240000 },
+  )
+async function launch(version) {
+  if (mac) await verifyMacApp(bundle, version, a.offer.publisher.identity)
+  else await verifyWindowsExecutable(executablePath, a.offer.publisher.identity)
+  const app = await _electron.launch({
+    executablePath,
+    env,
+    args: installedSmokeArgs(root),
+    timeout: 180000,
+  })
+  await verifyInstalledLaunch(app, root)
+  assert.equal(await app.evaluate(({ app }) => app.getVersion()), version)
+  const page = await app.firstWindow({ timeout: 180000 })
+  await expect(page).toHaveURL(/^http:\/\/127\.0\.0\.1:363[78]\//, {
+    timeout: 180000,
+  })
+  return { app, page }
+}
+async function project(page) {
+  const open = page.getByTestId('projects-open').filter({ visible: true })
+  const editor = page.getByTestId('graph-canvas')
+  await expect(open.or(editor).first()).toBeVisible({ timeout: 180000 })
+  if (await open.isVisible()) await open.click()
+  await expect(editor).toBeVisible({ timeout: 180000 })
+}
+let driver
+try {
+  if (mac) execFileSync('ditto', ['-x', '-k', a.path, root])
+  else {
+    await verifyWindowsExecutable(a.path, a.offer.publisher.identity)
+    ps(
+      `$p=Start-Process -FilePath $env:PAIR_INPUT -ArgumentList @('/S','/currentuser','/NODESKTOPSHORTCUT',"/D=$env:PAIR_DEST") -Wait -PassThru;exit $p.ExitCode`,
+      { PAIR_INPUT: a.path, PAIR_DEST: folder },
+    )
+  }
+  const { app, page } = await launch(a.offer.version)
+  await report(`Installed and verified A: ${a.offer.sha256}`)
+  const old = await get('status')
+  assert(old.instance)
+  const install = join(root, 'installation')
+  const { plan } = await get(
+    `setup?root=${encodeURIComponent(install)}&variant=${mac ? 'mac-arm64' : 'win-cpu'}`,
+  )
+  assert.equal(plan.channel, 'stable')
+  assert.equal(plan.refusal, null)
+  const start = await api.post(`${home}/supervisor/setup`, {
+    data: { planId: plan.id },
+  })
+  assert.equal(start.status(), 202)
+  const job = await start.json()
+  await expect
+    .poll(
+      async () => {
+        const step = await get(`setup/${job.id}`)
+        assert(!['failed', 'cancelled'].includes(step.state), step.state)
+        return step.state
+      },
+      { timeout: 1800000, intervals: [3000] },
+    )
+    .toBe('completed')
+  {
+    const snapshot = (await readFile(join(install, 'current'), 'utf8')).trim()
+    assert.match(snapshot, /^[1-9][0-9]*$/)
+    const build = join(install, 'builds', snapshot)
+    const venv = mac ? 'bin/python' : 'Scripts/python.exe'
+    const shared = join(build, 'inference', 'shared-inference', venv)
+    const interpreters = [
+      join(build, 'python', mac ? 'bin/python3' : 'python.exe'),
+      join(build, 'packs', 'dinkster-image', venv),
+    ]
+    if (
+      await stat(shared).catch((e) => {
+        assert.equal(e.code, 'ENOENT')
+        return null
+      })
+    )
+      interpreters.push(shared)
+    let checked = false
+    for (const python of interpreters) {
+      const probe = JSON.parse(
+        execFileSync(
+          python,
+          ['-IB', join(import.meta.dirname, 'cpu-visibility.py')],
+          { env, timeout: 120000 },
+        ),
+      )
+      assert.equal(probe.visibility, cpuEnvironment.CUDA_VISIBLE_DEVICES)
+      if (probe.torch) {
+        assert.equal(probe.cudaDevices, 0)
+        checked = true
+      }
+      console.log('CPU check', probe.torch, probe.cudaDevices)
+    }
+    assert(checked, 'No installed Torch interpreter verified')
+    await report(
+      'Installed Torch reported zero CUDA devices and no CUDA access.',
+    )
+  }
+  const before = await generate(api, home, install, root, a.offer.version)
+  await report(`Generated first PNG with ${before.packs.length} packs.`)
+  await project(page)
+  await expect
+    .poll(async () => (await journal().catch(() => null))?.queued?.digest, {
+      timeout: 600000,
+    })
+    .toBe(expected)
+  await report(`Staged B: ${b.offer.sha256}`)
+  await page
+    .getByTestId('app-shell-editor')
+    .getByTestId('settings-button')
+    .click()
+  const hub = page.getByRole('button', { name: 'Open Updates', exact: true })
+  const restart = page.getByRole('button', {
+    name: 'Restart to update',
+    exact: true,
+  })
+  await expect(hub.or(restart).first()).toBeVisible({ timeout: 60000 })
+  if (await hub.isVisible()) await hub.click()
+  await expect(restart).toBeEnabled({ timeout: 60000 })
+  if (
+    before.engine ===
+    'sha256:f4ba1777bbc20e6f133d05bfa1d06f92ed7b39d21db60843007952c4c24408ff'
+  ) {
+    const stopped = await api.post(`${home}/supervisor/engine/stop`)
+    assert.equal((await stopped.json()).state, 'stopped')
+    await report('Older Stable engine explicitly stopped before replacement.')
+  }
+  await Promise.all([
+    app.waitForEvent('close', { timeout: 600000 }),
+    restart.click(),
+  ])
+  if (!mac)
+    driver = spawn(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-File',
+        join(import.meta.dirname, 'advance-update-installer.ps1'),
+        '-Root',
+        root,
+      ],
+      { env, stdio: 'inherit' },
+    )
+  let pid, instance
+  await expect
+    .poll(
+      async () => {
+        try {
+          pid = (await lease()).pid
+          process.kill(pid, 0)
+          const lines = (
+            await readFile(join(data, 'logs', 'desktop.log'), 'utf8')
+          )
+            .split('\n')
+            .flatMap((line) => {
+              try {
+                return [JSON.parse(line)]
+              } catch {
+                return []
+              }
+            })
+          if (
+            !lines.some(
+              (row) =>
+                row.pid === pid &&
+                row.event === 'desktop-startup' &&
+                row.version === b.offer.version,
+            ) ||
+            !lines.some(
+              (row) => row.pid === pid && row.event === 'windows-loaded',
+            )
+          )
+            return false
+          instance = (await get('status')).instance
+          const state = await journal()
+          return (
+            !!instance &&
+            instance !== old.instance &&
+            (state.attempt ?? state.healthy)?.digest === expected
+          )
+        } catch {
+          return false
+        }
+      },
+      { timeout: 600000 },
+    )
+    .toBe(true)
+  assert.equal((await lease()).pid, pid)
+  assert(Number.isSafeInteger(pid) && pid > 1)
+  if (mac) {
+    assert.equal(
+      await readFile(join(root, `mock-${pid}`), 'utf8'),
+      b.offer.version,
+    )
+    await report('Successor enabled mock Keychain before loading Desktop.')
+  }
+  await report(
+    'Native successor opened the window and acquired a new Home instance.',
+  )
+  if (mac)
+    execFileSync(
+      '/usr/bin/swift',
+      [
+        '-e',
+        `import AppKit; guard let app = NSRunningApplication(processIdentifier: ${pid}), app.bundleIdentifier == "com.dinkster.desktop", app.bundleURL?.resolvingSymlinksInPath() == URL(fileURLWithPath: CommandLine.arguments[1]).resolvingSymlinksInPath(), app.terminate() else { exit(1) }`,
+        bundle,
+      ],
+      { timeout: 90000 },
+    )
+  else
+    ps(
+      `$p=Get-Process -Id ${pid};if($p.Path -ne $env:PAIR_EXE -or !$p.CloseMainWindow()){throw 'Wrong successor'}`,
+      { PAIR_EXE: executablePath },
+    )
+  await expect
+    .poll(
+      async () => {
+        try {
+          process.kill(pid, 0)
+          return false
+        } catch (e) {
+          assert.equal(e.code, 'ESRCH')
+        }
+        return (
+          !(await lease().catch((e) => {
+            assert.equal(e.code, 'ENOENT')
+            return null
+          })) &&
+          (await fetch(home).then(
+            () => false,
+            (e) => e.cause?.code === 'ECONNREFUSED',
+          ))
+        )
+      },
+      { timeout: 120000 },
+    )
+    .toBe(true)
+  const cold = await launch(b.offer.version)
+  assert.notEqual((await get('status')).instance, instance)
+  await project(cold.page)
+  await expect
+    .poll(async () => (await journal()).healthy?.digest, { timeout: 600000 })
+    .toBe(expected)
+  const after = await generate(
+    api,
+    home,
+    install,
+    root,
+    b.offer.version,
+    a.offer.version,
+  )
+  assert.deepEqual(after, before)
+  await cold.app.close()
+  await report(
+    JSON.stringify({
+      platform,
+      arch,
+      commit: b.offer.commit,
+      from: a.offer.sha256,
+      to: b.offer.sha256,
+      healthy: expected,
+      lock: after.lockSha256,
+      packs: after.packs.length,
+      retained: true,
+    }),
+  )
+} finally {
+  driver?.kill()
+  server.close()
+  await api.dispose()
+  await unlink(join(root, 'runner-only'))
+}

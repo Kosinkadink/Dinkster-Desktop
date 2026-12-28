@@ -6,7 +6,12 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { FuseV1Options, getCurrentFuseWire } from '@electron/fuses'
 import { FuseState } from '@electron/fuses/dist/constants.js'
-import { _electron as electron, expect, request } from '@playwright/test'
+import {
+  _electron as electron,
+  chromium,
+  expect,
+  request,
+} from '@playwright/test'
 import {
   DESKTOP_OFFER_KEYS,
   verifyDesktopOffer,
@@ -154,18 +159,59 @@ const env = Object.fromEntries(
 env.APPIMAGE_EXTRACT_AND_RUN = '1'
 env.CUDA_VISIBLE_DEVICES = ''
 env.DINKSTER_ACCELERATOR = 'cpu'
-const app = await electron.launch({
-  executablePath,
-  env,
-  args: installedSmokeArgs(root),
-  timeout: 180000,
-})
-await writeFile(
-  join(output, 'rc1-launch.json'),
-  JSON.stringify(await verifyInstalledLaunch(app, root)),
-)
-const page = await app.firstWindow({ timeout: 180000 })
-assert.equal(await app.evaluate(({ app }) => app.getVersion()), first.version)
+const cdp = 'http://127.0.0.1:19231'
+let browser
+async function attach() {
+  await expect
+    .poll(
+      async () => {
+        try {
+          return (await fetch(`${cdp}/json/list`)).ok
+        } catch {
+          return false
+        }
+      },
+      { timeout: 120000 },
+    )
+    .toBe(true)
+  browser = await chromium.connectOverCDP(cdp)
+  const context = browser.contexts()[0]
+  const window =
+    context.pages()[0] ??
+    (await context.waitForEvent('page', { timeout: 120000 }))
+  await expect(window).toHaveURL(/^http:\/\/127\.0\.0\.1:3638\//, {
+    timeout: 180000,
+  })
+  return window
+}
+const app =
+  platform === 'linux'
+    ? undefined
+    : await electron.launch({
+        executablePath,
+        env,
+        args: installedSmokeArgs(root),
+        timeout: 180000,
+      })
+if (!app) {
+  await assert.rejects(
+    fetch(cdp),
+    (error) => error.cause?.code === 'ECONNREFUSED',
+  )
+  spawn(
+    executablePath,
+    [...installedSmokeArgs(root), '--remote-debugging-port=19231'],
+    { env, stdio: 'ignore' },
+  ).unref()
+}
+if (app)
+  await writeFile(
+    join(output, 'rc1-launch.json'),
+    JSON.stringify(await verifyInstalledLaunch(app, root)),
+  )
+const page = app ? await app.firstWindow({ timeout: 180000 }) : await attach()
+if (app)
+  assert.equal(await app.evaluate(({ app }) => app.getVersion()), first.version)
 const api = await request.newContext({ timeout: 180000 })
 const get = async (path) => {
   const res = await api.get(`${home}/supervisor/${path}`)
@@ -330,11 +376,12 @@ const restart = page.getByRole('button', {
 await expect(restart).toBeEnabled({ timeout: 60000 })
 await page.screenshot({ path: join(output, 'restart.png') })
 page.on('pageerror', (error) => console.error(error.message))
-app.process().stderr?.on('data', (bytes) => {
-  const line = bytes.toString()
-  if (/error|restart|update|shutdown/i.test(line))
-    console.log(line.slice(0, 500))
-})
+assert.equal(
+  await page.evaluate(
+    async () => (await window.dinksterDesktop.info()).appVersion,
+  ),
+  first.version,
+)
 await page.evaluate(() => {
   window.dinksterDesktop.onUpdateRestart(({ phase }) =>
     console.log(`phase: ${phase}`),
@@ -369,7 +416,7 @@ if (
 }
 // Windows checks the cache, installed publisher and staged installer before exit.
 try {
-  const closed = app.waitForEvent('close', {
+  const closed = (app ?? page).waitForEvent('close', {
     timeout: platform === 'windows' ? 450000 : 180000,
   })
   await restart.click()
@@ -399,6 +446,39 @@ if (platform === 'windows')
     ],
     { env, stdio: 'inherit' },
   )
+if (platform === 'linux') {
+  await writeFile(
+    join(output, 'after-close.json'),
+    JSON.stringify(await journal()),
+  )
+  assert.equal(
+    createHash('sha256')
+      .update(await readFile(executablePath))
+      .digest('hex'),
+    second.sha256,
+  )
+  const successor = await attach()
+  await successor.screenshot({ path: join(output, 'successor.png') })
+  assert.equal(
+    await successor.evaluate(
+      async () => (await window.dinksterDesktop.info()).appVersion,
+    ),
+    second.version,
+  )
+  const select = successor
+    .getByTestId('projects-open')
+    .filter({ visible: true })
+  const editor = successor.getByTestId('graph-canvas')
+  await expect(select.or(editor).first()).toBeVisible({ timeout: 120000 })
+  console.log('RC2 project picker', await select.isVisible())
+  if (await select.isVisible()) await select.click()
+  await expect(editor).toBeVisible({ timeout: 120000 })
+  await successor.screenshot({ path: join(output, 'reopened.png') })
+  await writeFile(
+    join(output, 'reopened.json'),
+    JSON.stringify(await journal()),
+  )
+}
 await expect
   .poll(
     async () => {
@@ -474,4 +554,5 @@ await writeFile(
   JSON.stringify({ before, after, journal: await journal() }, null, 2),
 )
 await api.dispose()
+await browser?.close()
 driver?.unref()

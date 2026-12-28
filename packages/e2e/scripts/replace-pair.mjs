@@ -32,8 +32,10 @@ const root = join(process.env.RUNNER_TEMP, 'private-pair')
 const data = join(root, 'data')
 const json = async (path) => JSON.parse(await readFile(path, 'utf8'))
 const keys = await json(join(root, 'keys.json'))
-const report = (message) =>
-  appendFile(process.env.GITHUB_STEP_SUMMARY, `${message}\n\n`)
+const report = (message) => {
+  console.log(`PAIR: ${message}`)
+  return appendFile(process.env.GITHUB_STEP_SUMMARY, `${message}\n\n`)
+}
 await report(`### ${platform} ${arch} private replacement`)
 const pair = []
 for (const i of [0, 1]) {
@@ -205,6 +207,7 @@ try {
     )
   }
   const before = await generate(api, home, install, root, a.offer.version)
+  assert.equal(before.packs.length, 36)
   await report(`Generated first PNG with ${before.packs.length} packs.`)
   await project(page)
   await expect
@@ -237,6 +240,7 @@ try {
     app.waitForEvent('close', { timeout: 600000 }),
     restart.click(),
   ])
+  await report('A closed after Restart to update.')
   if (!mac)
     driver = spawn(
       'powershell.exe',
@@ -345,6 +349,7 @@ try {
     .toBe(true)
   const cold = await launch(b.offer.version)
   assert.notEqual((await get('status')).instance, instance)
+  await report('Verified the installed B signature and cold launch.')
   await project(cold.page)
   await expect
     .poll(async () => (await journal()).healthy?.digest, { timeout: 600000 })
@@ -367,6 +372,7 @@ try {
       from: a.offer.sha256,
       to: b.offer.sha256,
       healthy: expected,
+      engine: after.engine,
       lock: after.lockSha256,
       packs: after.packs.length,
       retained: true,

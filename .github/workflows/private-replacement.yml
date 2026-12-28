@@ -1,4 +1,5 @@
 name: Private native replacement
+run-name: Private replacement ${{ inputs.platform }} at ${{ inputs.reviewed_sha }}
 on:
   workflow_dispatch:
     inputs:
@@ -75,4 +76,11 @@ jobs:
         shell: bash
         run: |
           # Never upload application logs, installers, profiles or test keys.
-          node packages/e2e/scripts/replace-pair.mjs > "$RUNNER_TEMP/pair.log" 2>&1
+          log="$RUNNER_TEMP/pair.log"
+          status=0
+          node packages/e2e/scripts/replace-pair.mjs > "$log" 2>&1 || status=$?
+          grep '^PAIR: ' "$log" || true
+          if [ "$status" != 0 ]; then
+            grep -Eo '(replace-pair|pair-project|installed-smoke)\.mjs:[0-9]+:[0-9]+' "$log" || true
+            exit "$status"
+          fi

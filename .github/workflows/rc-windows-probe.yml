@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        first: [system, user]
+        first: [publisher, nsis]
     env:
       FIRST: ${{ matrix.first }}
     runs-on: windows-latest
@@ -17,6 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          ref: 53f067ed2469d2d36e9bb3406b974dc9396750cb
           persist-credentials: false
       - uses: pnpm/action-setup@v5
         with:
@@ -38,32 +39,27 @@ jobs:
           $env:REFERENCE_FILE = $file
           @'
           import { verifyWindowsExecutable } from './dist/platform-update.js'
-          import { verifySignature } from 'electron-updater/out/windowsExecutableCodeSignatureVerifier.js'
+          import { prepareWindowsUpdate } from './dist/native-update.js'
           import assert from 'node:assert/strict'
-          import { execFile } from 'node:child_process'
-          import { promisify } from 'node:util'
-          const { SystemRoot, REFERENCE_FILE: file, REFERENCE_SUBJECT: subject } = process.env
-          const check = async (label, fn) => {
-            const start = Date.now()
-            try {
-              console.log(label, await fn(), Date.now() - start)
-            } catch (e) {
-              console.log(label, { timeout: e.timedOut, code: e.code, stdout: e.stdout, stderr: e.stderr?.slice(0, 300), ms: Date.now() - start })
-              process.exitCode = 1
-            }
+          import { EventEmitter } from 'node:events'
+          import { writeFile } from 'node:fs/promises'
+          import { basename } from 'node:path'
+          const { REFERENCE_FILE: file, REFERENCE_SUBJECT: subject } = process.env
+          const offer = { version:'0.2.9',platform:'windows',channel:'stable',archive:basename(file),size:143530472,sha256:'bc4edbc0a40ec7a8758f8808b8621f28b3daae851955b18d36f6b46e3e160b4b',publisher:{identity:subject} }
+          const target = new EventEmitter()
+          target.setFeedURL = ({url}) => target.url = url
+          target.checkForUpdates = async () => ({isUpdateAvailable:true,updateInfo:await (await fetch(target.url+'/latest.yml')).json()})
+          target.downloadUpdate = async () => {
+            target.emit('update-downloaded',{version:offer.version,downloadedFile:file})
+            return [file]
           }
-          const minimal = { SystemRoot, PATH: SystemRoot + '\\System32', DINKSTER_VERIFY_FILE: file }
-          const system = ['ProgramFiles','ProgramData','SystemDrive','ProgramW6432','CommonProgramFiles','windir','PATHEXT','ComSpec','PROCESSOR_ARCHITECTURE','OS']
-          const user = ['USERPROFILE','APPDATA','LOCALAPPDATA','TEMP','TMP','HOMEDRIVE','HOMEPATH','USERNAME','USERDOMAIN','COMPUTERNAME']
-          const select = keys => Object.fromEntries(keys.map(key=>[key,process.env[key]]))
-          const cases = process.env.FIRST === 'system' ? [system,['ProgramFiles'],['ProgramData'],['SystemDrive'],['PATHEXT'],['ComSpec'],['PROCESSOR_ARCHITECTURE'],['PATH']] : [user,['USERPROFILE'],['LOCALAPPDATA'],['TEMP','TMP'],['USERNAME','USERDOMAIN','COMPUTERNAME'],['PSModulePath'],['ProgramFiles','ProgramData','SystemDrive',...user],['ALLUSERSPROFILE','PUBLIC']]
-          cases.push([...system,...user],[])
-          for (const keys of cases) {
-            const env = {...minimal,...select(keys)}
-            const label = 'case:'+keys.join(',')
-            await check(label, async () => (await promisify(execFile)(SystemRoot+'\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', ['-NoLogo','-NoProfile','-NonInteractive','-InputFormat','None','-Command',
-              `$ErrorActionPreference='Stop'; $t=[Diagnostics.Stopwatch]::StartNew(); $s=Get-AuthenticodeSignature -LiteralPath $env:DINKSTER_VERIFY_FILE; if($s.Status -ne 'Valid' -or $null -eq $s.SignerCertificate -or $null -eq $s.TimeStamperCertificate){throw 'Untrusted or untimestamped executable'}; [Console]::WriteLine($t.ElapsedMilliseconds)`], {env, windowsHide:true, timeout:120000})).stdout.trim())
-          }
-          await check('nsis', async () => assert.equal(await verifySignature(['Jedrzej Kosinski'],file,console),null))
-          await check('repeat', async () => (await verifyWindowsExecutable(file, subject)) === subject)
+          const start = Date.now()
+          if (process.env.FIRST === 'nsis') assert.equal((await prepareWindowsUpdate({offer,archive:file},target)).installer,file)
+          else assert.equal(await verifyWindowsExecutable(file),subject)
+          console.log('verified',process.env.FIRST,Date.now()-start)
+          offer.publisher.identity = 'CN=Wrong publisher'
+          await assert.rejects(prepareWindowsUpdate({offer,archive:file},target),/publisher differs/)
+          await writeFile(file+'.unsigned.exe','unsigned control')
+          await assert.rejects(verifyWindowsExecutable(file+'.unsigned.exe'),e=>e.code===1 && e.stderr.includes('Untrusted or untimestamped executable'))
+          console.log('wrong publisher and unsigned file refused')
           '@ | node --input-type=module

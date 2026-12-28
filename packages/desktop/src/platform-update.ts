@@ -22,7 +22,7 @@ export async function verifyWindowsExecutable(path: string, expectedPublisher?: 
   const { stdout } = await execute(join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), [
     '-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
     "$ErrorActionPreference='Stop'; $s=Get-AuthenticodeSignature -LiteralPath $env:DINKSTER_VERIFY_FILE; if($s.Status -ne 'Valid' -or $null -eq $s.SignerCertificate -or $null -eq $s.TimeStamperCertificate){throw 'Untrusted or untimestamped executable'}; $s.SignerCertificate.Subject | ConvertTo-Json -Compress",
-  ], { timeout: 30_000, maxBuffer: 64 * 1024, windowsHide: true,
+  ], { timeout: 120_000, maxBuffer: 64 * 1024, windowsHide: true,
     env: { SystemRoot: systemRoot, PATH: join(systemRoot, 'System32'), DINKSTER_VERIFY_FILE: path } })
   const publisher: unknown = JSON.parse(stdout.trim())
   if (typeof publisher !== 'string' || !publisher || (expectedPublisher !== undefined && publisher !== expectedPublisher)) throw new Error('Windows update publisher differs from the installed app')

@@ -139,6 +139,41 @@ const old = await get('status')
 assert.equal(old.role, 'home')
 assert(old.instance)
 if (platform === 'macos') {
+  console.log(
+    'Sealed verification',
+    await app.evaluate(async ({ app }) => {
+      const require = process
+        .getBuiltinModule('module')
+        .createRequire(process.execPath)
+      const path = require('node:path')
+      const root = path.resolve(path.dirname(app.getPath('exe')), '..', '..')
+      const archive = path.join(root, 'Contents/Resources/app.asar')
+      const facts = { root, version: app.getVersion(), path: app.getAppPath() }
+      for (const name of ['fs', 'original-fs']) {
+        try {
+          const fd = await require(name).promises.open(archive, 'r')
+          try {
+            const buffer = Buffer.alloc(8)
+            facts[name] = (await fd.read(buffer, 0, 8, 0)).bytesRead
+          } finally {
+            await fd.close()
+          }
+        } catch (error) {
+          facts[name] = error.message
+        }
+      }
+      try {
+        const { verifyMacApp } = require(
+          path.join(archive, 'dist/mac-update.js'),
+        )
+        await verifyMacApp(root, app.getVersion())
+        facts.verification = 'passed'
+      } catch (error) {
+        facts.verification = error.stack
+      }
+      return facts
+    }),
+  )
   const status = () =>
     page.evaluate(async () => (await window.dinksterDesktop.info()).update)
   let state

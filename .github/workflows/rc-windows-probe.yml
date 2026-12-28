@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        first: [default, restricted]
+        first: [system, user]
     env:
       FIRST: ${{ matrix.first }}
     runs-on: windows-latest
@@ -53,11 +53,16 @@ jobs:
             }
           }
           const minimal = { SystemRoot, PATH: SystemRoot + '\\System32', DINKSTER_VERIFY_FILE: file }
-          const cases = [['default',{...process.env,PSModulePath:'',DINKSTER_VERIFY_FILE:file}],['restricted',minimal]]
-          if (process.env.FIRST === 'restricted') cases.reverse()
-          for (const [label, env] of cases) {
+          const system = ['ProgramFiles','ProgramData','SystemDrive','ProgramW6432','CommonProgramFiles','windir','PATHEXT','ComSpec','PROCESSOR_ARCHITECTURE','OS']
+          const user = ['USERPROFILE','APPDATA','LOCALAPPDATA','TEMP','TMP','HOMEDRIVE','HOMEPATH','USERNAME','USERDOMAIN','COMPUTERNAME']
+          const select = keys => Object.fromEntries(keys.map(key=>[key,process.env[key]]))
+          const cases = process.env.FIRST === 'system' ? [system,['ProgramFiles'],['ProgramData'],['SystemDrive'],['PATHEXT'],['ComSpec'],['PROCESSOR_ARCHITECTURE'],['PATH']] : [user,['USERPROFILE'],['LOCALAPPDATA'],['TEMP','TMP'],['USERNAME','USERDOMAIN','COMPUTERNAME'],['PSModulePath'],['ProgramFiles','ProgramData','SystemDrive',...user],['ALLUSERSPROFILE','PUBLIC']]
+          cases.push([...system,...user],[])
+          for (const keys of cases) {
+            const env = {...minimal,...select(keys)}
+            const label = 'case:'+keys.join(',')
             await check(label, async () => (await promisify(execFile)(SystemRoot+'\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', ['-NoLogo','-NoProfile','-NonInteractive','-InputFormat','None','-Command',
-              `$ErrorActionPreference='Stop'; $t=[Diagnostics.Stopwatch]::StartNew(); [Console]::WriteLine('started'); $s=Get-AuthenticodeSignature -LiteralPath $env:DINKSTER_VERIFY_FILE; [Console]::WriteLine($t.ElapsedMilliseconds); if($s.Status -ne 'Valid' -or $null -eq $s.SignerCertificate -or $null -eq $s.TimeStamperCertificate){throw 'Untrusted or untimestamped executable'}; $s.SignerCertificate.Subject | ConvertTo-Json -Compress; [Console]::WriteLine($t.ElapsedMilliseconds)`], {env, windowsHide:true, timeout:120000})).stdout)
+              `$ErrorActionPreference='Stop'; $t=[Diagnostics.Stopwatch]::StartNew(); $s=Get-AuthenticodeSignature -LiteralPath $env:DINKSTER_VERIFY_FILE; if($s.Status -ne 'Valid' -or $null -eq $s.SignerCertificate -or $null -eq $s.TimeStamperCertificate){throw 'Untrusted or untimestamped executable'}; [Console]::WriteLine($t.ElapsedMilliseconds)`], {env, windowsHide:true, timeout:120000})).stdout.trim())
           }
           await check('nsis', async () => assert.equal(await verifySignature(['Jedrzej Kosinski'],file,console),null))
           await check('repeat', async () => (await verifyWindowsExecutable(file, subject)) === subject)

@@ -566,8 +566,32 @@ with fetched_git_source(sys.argv[1]) as (checkout, provenance):
   })
   const projectUrl = new URL(page.url())
   projectUrl.searchParams.set('dinksterProject', 'default')
-  await page.goto(projectUrl.href)
   const backendUrl = projectUrl.origin
+  // A loaded document or a ready child can precede owned project status.
+  // Require a successful native read before testing fresh authority separately.
+  async function waitForProjectFiles(deadline) {
+    const timeout = deadline - Date.now()
+    assert(timeout > 0, 'Project readiness deadline expired')
+    await expect
+      .poll(
+        () =>
+          page.evaluate(
+            (url) =>
+              window.dinksterDesktop
+                .fileCapabilities(url)
+                .then((value) => value.nativeFolderChoice),
+            backendUrl,
+          ),
+        { timeout },
+      )
+      .toBe(true)
+  }
+  async function openProject() {
+    const deadline = Date.now() + 30_000
+    await page.goto(projectUrl.href, { timeout: 30_000 })
+    await waitForProjectFiles(deadline)
+  }
+  await openProject()
   const capabilities = await page.evaluate(
     (url) => window.dinksterDesktop.fileCapabilities(url),
     backendUrl,
@@ -631,7 +655,7 @@ with fetched_git_source(sys.argv[1]) as (checkout, provenance):
       delete globalThis.invalidFolderRequests
     })
   }
-  await page.goto(projectUrl.href)
+  await openProject()
   assert.equal(
     await page.evaluate(
       (url) =>
@@ -955,6 +979,7 @@ with fetched_git_source(sys.argv[1]) as (checkout, provenance):
         )
         assert.equal(response.status(), 200)
         if (change === 'restart') {
+          const deadline = Date.now() + 180_000
           await expect
             .poll(
               async () => {
@@ -1027,6 +1052,7 @@ with fetched_git_source(sys.argv[1]) as (checkout, provenance):
               supervisorMatches: true,
               childReplaced: true,
             })
+          await waitForProjectFiles(deadline)
         } else {
           assert.equal((await response.json()).state, 'stopped')
         }

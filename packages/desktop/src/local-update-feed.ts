@@ -31,7 +31,8 @@ export async function openLocalUpdateFeed(update: LocalDesktopUpdate): Promise<L
   const delivered = new Promise<boolean>((resolve) => { complete = resolve })
   const server = createServer((request, response) => { void (async () => {
     if (!['GET', 'HEAD'].includes(request.method ?? '')) { response.writeHead(405).end(); return }
-    if (request.url === manifestPath) {
+    // Electron adds a cache-busting query to the manifest, not the installer.
+    if (request.url?.split('?', 1)[0] === manifestPath) {
       const document = update.offer.platform === 'macos'
         ? { url: `${origin}${artifactPath}`, name: update.offer.version, notes: update.offer.notes }
         : { version: update.offer.version, path: update.offer.archive, sha512: checksum,

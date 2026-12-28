@@ -16,7 +16,7 @@ import { saveFile } from './save-file.js'
 import { CredentialStore, credentialOrigin, hasAuthorizationHeader, type CredentialCipher } from './credential-store.js'
 import { canRegisterDeepLinks, deepLinkFromArgv, parseDeepLink } from './deep-link.js'
 import { RotatingLog } from './rotating-log.js'
-import { desktopTitle, parseDesktopServices } from './services.js'
+import { desktopTitle, parseDesktopServices, pendingSignInUrl } from './services.js'
 import { ShellUpdater } from './shell-updater.js'
 import type { LocalDesktopUpdate } from './desktop-update-store.js'
 import { UpdateRestartBarrier, type UpdateWindowParticipant } from './update-restart.js'
@@ -499,6 +499,45 @@ function requestOrigin(url: string): string | undefined {
 }
 
 let accountRevision = 0
+let signInPage: { document: object; installation: string; revision: number; url: string } | undefined
+
+ipcMain.handle('desktop:account-sign-in', async (event, reopen: unknown) => {
+  trustedIpc(event)
+  const id = senderWindowId(event)
+  const document = documents.get(id)
+  if (!document || document.origin !== home.url || typeof reopen !== 'boolean') throw new Error('Sign-in requires Desktop Home')
+  const current = async () => {
+    const status = await home.ownedStatus()
+    trustedIpc(event)
+    if (documents.get(id) !== document || status.state !== 'ready' || !status.open?.root || !status.homeId) throw new Error('Sign-in context changed')
+    return JSON.stringify([status.instance, status.homeId, status.open.root, status.open.engine])
+  }
+  const installation = await current()
+  const endpoint = `${home.url}/api/account`
+  const options = { credentials: 'include', redirect: 'error', cache: 'no-store' } as const
+  try {
+    let page = signInPage
+    if (!reopen) {
+      const response = await event.sender.session.fetch(`${endpoint}/sign-in`, {
+        ...options, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(30000),
+      })
+      if (response.status !== 202) throw new Error()
+      const url = pendingSignInUrl(services, await response.json())
+      if (!url) throw new Error()
+      page = { document, installation, revision: accountRevision, url }
+    }
+    if (!page || page.document !== document || page.installation !== installation || page.revision !== accountRevision) throw new Error()
+    const status = await event.sender.session.fetch(endpoint, { ...options, signal: AbortSignal.timeout(5000) })
+    if (!status.ok) throw new Error()
+    const account = await status.json() as { signedIn?: boolean; signIn?: { state?: string } }
+    if (account.signedIn !== false || account.signIn?.state !== 'pending' || installation !== await current()
+      || page.revision !== accountRevision || (reopen && page !== signInPage)) throw new Error()
+    signInPage = page
+    await shell.openExternal(page.url)
+  } catch {
+    throw new Error('Could not open the pending account sign-in')
+  }
+})
 
 function applyCredentialHeaders(): void {
   session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] }, (details, callback) => {
@@ -1016,6 +1055,7 @@ if (primaryInstance) app.whenReady().then(async () => {
   session.defaultSession.cookies.on('changed', (_event, cookie) => {
     if (cookie.name !== 'dinkster_account' || cookie.domain !== '127.0.0.1') return
     accountRevision++
+    signInPage = undefined
     for (const managed of windows.values()) {
       if (!managed.isDestroyed()) managed.webContents.send('desktop:remote-homes-changed')
     }

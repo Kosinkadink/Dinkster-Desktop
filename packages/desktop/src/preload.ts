@@ -53,6 +53,7 @@ const destinations = remoteList('desktop:remote-destinations')
 const homes = remoteList('desktop:remote-homes')
 
 const bridge: DesktopBridge = {
+  openAccountSignIn: (reopen) => ipcRenderer.invoke('desktop:account-sign-in', reopen),
   remoteRuns: {
     listDestinations: destinations.list,
     submit: (input) => ipcRenderer.invoke('desktop:remote-submit', input),

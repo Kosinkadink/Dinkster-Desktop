@@ -448,15 +448,17 @@ async function createHomeSetup(root: string): Promise<void> {
     }
   }
   const request = async (operation: 'status' | 'sign-in') => {
-    const response = await isolated.fetch(`${home.url}/api/account/home-setup`, {
-      method: 'POST', credentials: 'include', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(30000),
-      headers: { Origin: home.url, 'Content-Type': 'application/json' }, body: JSON.stringify({ operation }),
-    })
-    if (response.status !== 200) throw new Error('Dedicated Home setup unavailable')
-    return await response.json() as { dedicated?: boolean; signedIn?: boolean; pending?: boolean; authorizationUrl?: unknown }
+    // Chromium supplies same-origin fetch metadata. Keep the response out of the page's JS world.
+    if (panel.webContents.getURL() !== setupUrl) throw new Error('Unexpected Home setup page')
+    return await panel.webContents.executeJavaScriptInIsolatedWorld(1001, [{ code: `
+      fetch('/api/account/home-setup', {
+        method: 'POST', mode: 'same-origin', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(30000),
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ operation: '${operation}' }),
+      }).then(response => {
+        if (response.status !== 200) throw new Error('Dedicated Home setup unavailable')
+        return response.json()
+      })` }]) as { dedicated?: boolean; signedIn?: boolean; pending?: boolean; authorizationUrl?: unknown }
   }
-  await check()
-  if ((await request('status')).dedicated !== true) throw new Error('Home setup requires a dedicated installation')
   await check()
   const panel = new BrowserWindow({
     title: `${desktopTitle(services)} - Home setup`, show: false, backgroundColor: windowBackground(),
@@ -486,7 +488,8 @@ async function createHomeSetup(root: string): Promise<void> {
   })
   await panel.loadURL(setupUrl)
   await check()
-  if (panel.webContents.getURL() !== setupUrl) throw new Error('Unexpected Home setup page')
+  if ((await request('status')).dedicated !== true) throw new Error('Home setup requires a dedicated installation')
+  await check()
   panel.show()
 }
 

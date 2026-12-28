@@ -454,6 +454,31 @@ if (platform === 'windows')
     ],
     { env, stdio: 'inherit' },
   )
+const leasePath = join(data, 'engine', 'lifecycle.lock')
+async function installedOwner() {
+  const owner = JSON.parse(await readFile(leasePath, 'utf8'))
+  process.kill(owner.pid, 0)
+  const log = await readFile(join(data, 'logs', 'desktop.log'), 'utf8')
+  const started = log.split('\n').some((line) => {
+    try {
+      const row = JSON.parse(line)
+      return (
+        row.event === 'desktop-startup' &&
+        row.pid === owner.pid &&
+        row.version === second.version
+      )
+    } catch {
+      return false
+    }
+  })
+  assert(started)
+  const state = await journal()
+  assert.equal((state.attempt ?? state.healthy)?.digest, expected)
+  const status = await get('status')
+  assert.equal(status.role, 'home')
+  assert.notEqual(status.instance, old.instance)
+  return { owner, status }
+}
 if (platform === 'linux') {
   await writeFile(
     join(output, 'after-close.json'),
@@ -465,46 +490,111 @@ if (platform === 'linux') {
       .digest('hex'),
     second.sha256,
   )
-  const successor = await attach().catch(async (error) => {
-    const log = await readFile(join(data, 'logs', 'desktop.log'), 'utf8')
-    console.log(
-      'Lifecycle',
-      log
-        .split('\n')
-        .filter((line) =>
-          /desktop-startup|startup-ready|windows-load|navigation-failed|renderer-gone/.test(
-            line,
+  await expect
+    .poll(
+      async () => {
+        try {
+          return (await installedOwner()).owner.pid > 0
+        } catch {
+          return false
+        }
+      },
+      { timeout: 120000 },
+    )
+    .toBe(true)
+    .catch(async (error) => {
+      const log = await readFile(join(data, 'logs', 'desktop.log'), 'utf8')
+      console.log(
+        'Lifecycle',
+        log
+          .split('\n')
+          .filter((line) =>
+            /desktop-startup|startup-ready|windows-load|navigation-failed|renderer-gone/.test(
+              line,
+            ),
           ),
+      )
+      console.log('Journal', await journal())
+      console.log(
+        'Lease',
+        await readFile(join(data, 'engine', 'lifecycle.lock'), 'utf8').then(
+          (text) => JSON.parse(text).pid,
+          (e) => e.code,
         ),
-    )
-    console.log('Journal', await journal())
-    console.log(
-      'Lease',
-      await readFile(join(data, 'engine', 'lifecycle.lock'), 'utf8').then(
-        (text) => JSON.parse(text).pid,
-        (e) => e.code,
-      ),
-    )
-    console.log(
-      'Processes',
-      execFileSync('ps', ['-eo', 'pid,ppid,state,comm'], { encoding: 'utf8' })
-        .split('\n')
-        .filter((line) => /dinkster|appimage|python|relaunch/i.test(line)),
-    )
-    const stderr = await readFile(join(root, 'app.stderr'), 'utf8')
-    console.log(
-      'Relaunch',
-      stderr
-        .split('\n')
-        .filter((line) =>
-          /relaunch|appimage|fatal|devtools listening|no such file|permission denied|execv/i.test(
-            line,
-          ),
+      )
+      console.log(
+        'Processes',
+        execFileSync('ps', ['-eo', 'pid,ppid,state,comm'], { encoding: 'utf8' })
+          .split('\n')
+          .filter((line) => /dinkster|appimage|python|relaunch/i.test(line)),
+      )
+      const stderr = await readFile(join(root, 'app.stderr'), 'utf8')
+      console.log(
+        'Relaunch',
+        stderr
+          .split('\n')
+          .filter((line) =>
+            /relaunch|appimage|fatal|devtools listening|no such file|permission denied|execv/i.test(
+              line,
+            ),
+          )
+          .slice(-20),
+      )
+      throw error
+    })
+  const { owner, status } = await installedOwner()
+  const windows = () =>
+    execFileSync('wmctrl', ['-lp'], { encoding: 'utf8', timeout: 10000 })
+      .trim()
+      .split('\n')
+      .map((line) => line.trim().split(/\s+/))
+      .filter((fields) => fields[2] === String(owner.pid))
+      .map((fields) => fields[0])
+  await expect.poll(windows, { timeout: 30000 }).toHaveLength(1)
+  const [id] = windows()
+  assert.deepEqual((await installedOwner()).owner, owner)
+  await writeFile(
+    join(output, 'successor.json'),
+    JSON.stringify({
+      pid: owner.pid,
+      version: second.version,
+      state: status.state,
+      journal: await journal(),
+    }),
+  )
+  execFileSync('wmctrl', ['-ic', id], { timeout: 10000 })
+  await expect
+    .poll(
+      async () => {
+        try {
+          process.kill(owner.pid, 0)
+          return false
+        } catch (e) {
+          assert.equal(e.code, 'ESRCH')
+        }
+        return (
+          (await stat(leasePath).then(
+            () => false,
+            (e) => e.code === 'ENOENT',
+          )) &&
+          (await fetch(`${home}/supervisor/status`, {
+            signal: AbortSignal.timeout(2000),
+          }).then(
+            () => false,
+            (e) => e.cause?.code === 'ECONNREFUSED',
+          ))
         )
-        .slice(-20),
+      },
+      { timeout: 60000 },
     )
-    throw error
-  })
+    .toBe(true)
+  spawn(
+    executablePath,
+    [...installedSmokeArgs(root), '--remote-debugging-port=19231'],
+    { env, stdio: 'ignore' },
+  ).unref()
+  const successor = await attach()
+  assert.notEqual((await installedOwner()).status.instance, status.instance)
   await successor.screenshot({ path: join(output, 'successor.png') })
   assert.equal(
     await successor.evaluate(
@@ -530,27 +620,8 @@ await expect
   .poll(
     async () => {
       try {
-        const owner = JSON.parse(
-          await readFile(join(data, 'engine', 'lifecycle.lock'), 'utf8'),
-        )
-        const log = await readFile(join(data, 'logs', 'desktop.log'), 'utf8')
-        const started = log.split('\n').some((line) => {
-          try {
-            const row = JSON.parse(line)
-            return (
-              row.event === 'desktop-startup' &&
-              row.pid === owner.pid &&
-              row.version === second.version
-            )
-          } catch {
-            return false
-          }
-        })
-        return (
-          started &&
-          (await journal()).healthy?.digest === expected &&
-          (await get('status')).instance !== old.instance
-        )
+        await installedOwner()
+        return (await journal()).healthy?.digest === expected
       } catch {
         return false
       }

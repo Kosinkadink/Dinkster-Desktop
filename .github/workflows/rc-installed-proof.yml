@@ -27,7 +27,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @dinkster/desktop build
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y xvfb openbox libasound2t64 libatk-bridge2.0-0 libgbm1
+        run: sudo apt-get update && sudo apt-get install -y xvfb openbox wmctrl libasound2t64 libatk-bridge2.0-0 libgbm1
       - shell: bash
         run: |
           set -eu

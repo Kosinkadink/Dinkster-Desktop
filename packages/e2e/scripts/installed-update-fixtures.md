@@ -33,8 +33,8 @@ and retains its own data beside each profile on the same drive.
 ## Two successful upgrades require integrated project health
 
 Set `DINKSTER_UPDATE_POSITIVE=1` with integrated Home and Frontend builds.
-The harness opens the default project and clicks Restart to update in the editor
-for the first upgrade. For the second it opts in, checks that quitting did not
+The harness opens the default project, follows Settings -> Open Updates and
+clicks Restart to update. For the second it opts in, checks that quitting did not
 install the update and launches offline for automatic installation. It attaches
 to each successor over its private loopback debugging endpoint.
 It verifies A -> B -> C, readiness with the update feed unavailable, retained

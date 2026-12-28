@@ -4,6 +4,20 @@ import { createHash } from 'node:crypto'
 import toolsPin from '../../desktop/src/environment-tools-release.json' with { type: 'json' }
 import frontendPin from '../../../scripts/frontend-release.json' with { type: 'json' }
 
+// Starting an engine does not choose it for a portable project.
+export async function selectDefaultInstallation(request, homeUrl, root) {
+  const url = `${homeUrl}/supervisor/projects/default/installation`
+  const response = await request.get(url)
+  assert.equal(response.status(), 200)
+  const choice = await response.json()
+  if (choice.root === root) return
+  const saved = await request.put(url, {
+    data: { root, revision: choice.project.revision },
+  })
+  assert.equal(saved.status(), 200, await saved.text())
+  assert.equal((await saved.json()).root, root)
+}
+
 export function readCandidate(text) {
   if (!text) return undefined
   const candidate = JSON.parse(text)
@@ -72,15 +86,17 @@ export async function readSignedRelease(
     assert.equal(channel.engine.release, candidate.engineRelease)
     assert.equal(channel.tools.sha256, candidate.toolsManifestSha256)
     assert.equal(manifest.commit, candidate.sourceCommit)
+    // The bundled Home and editor can advance independently of the engine channel.
+    const bundled = candidate.bootstrap ?? candidate
     if (bootstrap) {
-      assert.equal(toolsPin.commit, candidate.sourceCommit)
-      assert.equal(toolsPin.manifest.sha256, candidate.toolsManifestSha256)
+      assert.equal(toolsPin.commit, bundled.sourceCommit)
+      assert.equal(toolsPin.manifest.sha256, bundled.toolsManifestSha256)
     }
     const frontend = channel.frontend ?? manifest.frontend
     for (const key of ['version', 'sha256']) {
       assert.equal(frontend[key], candidate.frontend[key])
       assert.equal(manifest.frontend[key], candidate.frontend[key])
-      if (bootstrap) assert.equal(frontendPin[key], candidate.frontend[key])
+      if (bootstrap) assert.equal(frontendPin[key], bundled.frontend[key])
     }
   }
   return { channelText, channel, manifest, toolsBytes, toolsManifest }

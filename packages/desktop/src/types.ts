@@ -5,10 +5,20 @@ export interface DesktopInfo {
   readonly appVersion: string
   readonly storageBytes: number
   readonly automaticInstall: boolean
+  readonly automaticChecks: boolean
+  readonly automaticDownload: boolean
   readonly tools: {
+    readonly ownership: 'owned' | 'external'
     readonly runningVersion: string
-    readonly state: 'idle' | 'checking' | 'downloading' | 'ready' | 'current' | 'installing' | 'blocked' | 'failed' | 'adopted'
+    readonly state: 'idle' | 'checking' | 'available' | 'bundled' | 'downloading' | 'ready' | 'current' | 'installing' | 'blocked' | 'failed' | 'adopted'
     readonly version?: string
+    readonly detail?: string
+    readonly totalBytes?: number
+    readonly offerSha256?: string
+    readonly checkedAt?: string
+    readonly lastCheckError?: string
+    readonly restartBlockedReason?: string
+    readonly lastRestartError?: string
   }
   readonly update: ShellUpdateStatus
 }
@@ -168,10 +178,13 @@ export interface DesktopBridge {
   locale(): Promise<string>
   info(): Promise<DesktopInfo>
   checkForUpdates(): Promise<void>
+  downloadUpdate(offerSha256: string): Promise<void>
   installUpdate(): Promise<void>
+  setAutomaticChecks(enabled: boolean): Promise<void>
+  setAutomaticDownload(enabled: boolean): Promise<void>
   setAutomaticInstall(enabled: boolean): Promise<void>
   checkForToolsUpdates(): Promise<void>
-  installToolsUpdate(): Promise<void>
+  downloadAndRestartToolsUpdate(offerSha256: string): Promise<void>
   fileCapabilities(backendUrl: string): Promise<DesktopFileCapabilities>
   chooseDirectory(backendUrl: string): Promise<string | undefined>
   revealFile(backendUrl: string, asset: DesktopAssetIdentity, location?: DesktopAssetLocation): Promise<{ mode: 'selected' | 'folder' }>

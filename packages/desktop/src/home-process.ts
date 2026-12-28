@@ -94,25 +94,39 @@ export class HomeProcess {
     } finally { agent.destroy() }
   }
 
-  /** A project can be opened while execution and native file authority are absent. */
-  async ownedProjectHealth(project: string): Promise<HomeStatus> {
+  private async ownedRequest(path: string, method: 'GET' | 'POST') {
     const owner = this.started
-    if (!owner || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(project)) throw new Error('Invalid owned Home project')
+    if (!owner) throw new Error('This request requires an owned Home')
     const agent = new Agent({ keepAlive: true, maxSockets: 1 })
     try {
       const status = await this.readStatus(agent, undefined, owner)
-      if (!status?.homeId || !['ready', 'stopped'].includes(status.state)) throw new Error('Home is not available for project verification')
+      if (!status?.homeId || !['ready', 'stopped'].includes(status.state)) throw new Error('Home is not available')
       agent.createConnection = (_options, callback) => {
-        callback?.(new Error('The Home project verification connection closed'), new Socket())
+        callback?.(new Error('The owned Home connection closed'), new Socket())
         return undefined
       }
-      const response = await this.json(`/api/projects/${project}`, 'GET', agent)
+      const response = await this.json(path, method, agent, undefined, method === 'POST' ? owner.updateOwner : undefined)
       requireOwnedConnection(owner.child, response.socket)
-      const record = (response.value as { project?: { id?: unknown; revision?: unknown; deleted?: unknown } } | null)?.project
-      if (this.started !== owner || !response.ok || record?.id !== project || record.deleted !== false
-        || !Number.isSafeInteger(record.revision) || Number(record.revision) < 1) throw new Error('Home could not confirm the opened project')
-      return status
+      if (this.started !== owner) throw new Error('The owned Home process changed')
+      return { status, ok: response.ok, value: response.value }
     } finally { agent.destroy() }
+  }
+
+  /** A project can be opened while execution and native file authority are absent. */
+  async ownedProjectHealth(project: string): Promise<HomeStatus> {
+    if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(project)) throw new Error('Invalid owned Home project')
+    const { status, ok, value } = await this.ownedRequest(`/api/projects/${project}`, 'GET')
+    const record = (value as { project?: { id?: unknown; revision?: unknown; deleted?: unknown } } | null)?.project
+    if (!ok || record?.id !== project || record.deleted !== false
+      || !Number.isSafeInteger(record.revision) || Number(record.revision) < 1) throw new Error('Home could not confirm the opened project')
+    return status
+  }
+
+  async stableTools(): Promise<string | null> {
+    const { ok, value } = await this.ownedRequest('/supervisor/desktop-update/tools', 'POST')
+    const envelope = (value as { envelope?: unknown } | null)?.envelope
+    if (!ok || (envelope !== null && typeof envelope !== 'string')) throw new Error('Home could not verify Stable tools')
+    return envelope
   }
 
   private async readStatus(agent?: Agent, project?: string, owner?: NonNullable<HomeProcess['started']>): Promise<HomeStatus | undefined> {

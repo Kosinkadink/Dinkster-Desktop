@@ -46,6 +46,7 @@ const server = createServer(async (request, response) => {
     return
   }
   if (request.headers['x-dinkster-desktop-owner'] !== owner) return reply({}, 403)
+  if (request.url === '/supervisor/desktop-update/tools' && request.method === 'POST') return reply({ envelope: 'signed selection' })
   if (request.url.startsWith('/supervisor/desktop-update/status?')) {
     if (!prepared || new URL(request.url, 'http://127.0.0.1').searchParams.get('attempt') !== prepared.attempt) return reply({}, 403)
     const { token, ...value } = prepared
@@ -112,6 +113,7 @@ describe('owned Home Desktop restart session', () => {
     vi.stubEnv('DINKSTER_FIXTURE_COMMIT', 'no-engine')
     const owner = await home()
     expect(await owner.ownedProjectHealth('film')).toMatchObject({ state: 'stopped', execution: null })
+    expect(await owner.stableTools()).toBe('signed selection')
     await expect(owner.ownedProjectHealth('other')).rejects.toThrow(/opened project/)
   })
 

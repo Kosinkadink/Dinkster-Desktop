@@ -310,16 +310,47 @@ the clean-install baseline for that platform and channel.
 validation without changing the channel. On Linux run the AppImage from a
 user-writable directory; package-manager installs are not this update target.
 
-Check for updates downloads in the background. Restart to update requires all
-windows and the owned Home to agree. Save edits or choose Later to keep working.
-Normal quit never installs. With automatic installation enabled, the next normal
-startup can apply a previously verified queue without feed access. A running
+Manual checks fetch signed metadata only. Automatic checks run after opening
+and every 30 minutes in the primary host instance, independently of its windows.
+Automatic checking and Desktop-only automatic downloading have separate saved
+preferences, both enabled by default. Disabling checks does not disable manual
+checks or explicitly approved downloads. A failed check preserves the last
+result and timestamp, and verified local bytes remain usable offline.
+
+The native bridge exposes `checkForUpdates()` and `downloadUpdate(offerSha256)`
+separately. The latter revalidates the reviewed signed offer before acquiring
+an archive. `setAutomaticChecks`, `setAutomaticDownload` and
+`setAutomaticInstall` persist independent boolean preferences. `info()` and
+`onInfo` report those preferences, available versions, notes, sizes, offer
+identities, check timestamps and download progress.
+
+Restart to update requires all windows and the owned Home to agree. Save edits
+or choose Later to keep working. Normal quit never installs. Automatic startup
+installation defaults off. When explicitly enabled, the next normal startup
+can apply a previously verified queue without feed access. A running
 Home, pending tools restart or incoming deep link defers the handoff. Desktop
 records the attempt before installation and requires a project to open with the
 new build and owned Home before confirming health. A failed handoff needs an
 explicit retry or repair; it cannot loop automatically.
 
-Shared Home tools use a separate manual Stable check and restart. Desktop keeps
-the previous confirmed tools until the new Home opens a project. A corrupt or
-unconfirmed candidate falls back on launch. Desktop never replaces an adopted
-Home. Installation updates and project bindings remain under Home's control.
+Shared Home tools use metadata-only Stable checks, both manual and automatic.
+`checkForToolsUpdates()` reports the running and available manager versions,
+why a restart is needed and an offer identity. Size is omitted when unknown.
+An offer included in Desktop is marked `bundled` instead of becoming a second
+download. Only `downloadAndRestartToolsUpdate(offerSha256)` acquires independent
+manager bytes. It revalidates the reviewed offer and the requesting document's
+owned Home authority before staging, then uses the same restart agreement.
+Changed offers require fresh review. Later retains verified staged bytes.
+
+Manager status reports `ownership` as `owned` or `external` explicitly.
+`restartBlockedReason` identifies known current native blockers: an external
+Home, a development build or pending health confirmation. `lastRestartError`
+reports the previous failed restart attempt separately. Neither the absence of
+a blocker nor available metadata proves that queues and setup jobs are idle;
+the native restart agreement obtains fresh idle proof when invoked.
+
+Desktop keeps the previous confirmed tools until the new Home opens a project.
+A corrupt or unconfirmed candidate falls back on launch. A newer compatible
+confirmed manager survives a Desktop upgrade with an older bundled manager.
+Desktop never replaces an adopted Home. Installation updates and project
+bindings remain under Home's control.

@@ -270,8 +270,12 @@ function logFailure(error: unknown): void {
 
 async function desktopInfo(): Promise<DesktopInfo> {
   const storageBytes = await desktopStorageBytes(dataDirectory)
+  const restartBlockedReason = !app.isPackaged ? 'Manager updates require an installed Desktop build'
+    : launcher.attempt || shellUpdater.status.state === 'health-required' ? 'Open a project to confirm the current Desktop and owned Home before updating the manager' : undefined
   return { appVersion: app.getVersion(), storageBytes, automaticInstall: shellUpdater.automaticInstall,
-    tools: launcher.status(home.owned), update: home.owned && launcher.attempt
+    automaticChecks: shellUpdater.automaticChecks, automaticDownload: shellUpdater.automaticDownload,
+    tools: { ...launcher.status(home.owned, bundledManagerManifest()),
+      ...(home.owned && restartBlockedReason ? { restartBlockedReason } : {}) }, update: home.owned && launcher.attempt
     ? { state: 'health-required', detail: 'Open a project to confirm Home health', healthAttempt: launcher.attempt }
     : shellUpdater.status }
 }
@@ -767,17 +771,64 @@ ipcMain.handle('desktop:set-automatic-install', async (event, enabled: unknown) 
   if (typeof enabled !== 'boolean') throw new Error('Invalid automatic installation setting')
   await shellUpdater.setAutomaticInstall(enabled)
 })
-ipcMain.handle('desktop:check-tools', async (event) => {
+ipcMain.handle('desktop:set-automatic-checks', async (event, enabled: unknown) => {
+  trustedIpc(event)
+  if (typeof enabled !== 'boolean') throw new Error('Invalid automatic check setting')
+  await shellUpdater.setAutomaticChecks(enabled)
+})
+ipcMain.handle('desktop:set-automatic-download', async (event, enabled: unknown) => {
+  trustedIpc(event)
+  if (typeof enabled !== 'boolean') throw new Error('Invalid automatic download setting')
+  await shellUpdater.setAutomaticDownload(enabled)
+})
+
+function bundledManagerManifest(): string | undefined { return shellUpdater.toolsManifestSha256 }
+
+async function toolsAuthority(event: Electron.IpcMainInvokeEvent): Promise<() => Promise<void>> {
   trustedIpc(event)
   if (!app.isPackaged || !home.owned) throw new Error('Only installed Desktop can update its own Home')
-  await launcher.check(notifyUpdates, installedMacApp)
+  const id = senderWindowId(event)
+  const document = documents.get(id)
+  const href = event.senderFrame!.url
+  const owner = await home.ownedStatus()
+  const revalidate = async () => {
+    trustedIpc(event)
+    if (documents.get(id) !== document || event.senderFrame!.url !== href) throw new Error('The manager review document changed')
+    const current = await home.ownedStatus()
+    trustedIpc(event)
+    if (documents.get(id) !== document || event.senderFrame!.url !== href
+      || current.instance !== owner.instance || current.supervisor.pid !== owner.supervisor.pid) throw new Error('The manager review owner changed')
+  }
+  await revalidate()
+  return revalidate
+}
+
+ipcMain.handle('desktop:check-tools', async (event) => {
+  const revalidate = await toolsAuthority(event)
+  await launcher.check(async () => { const envelope = await home.stableTools(); await revalidate(); return envelope }, notifyUpdates)
 })
-ipcMain.handle('desktop:install-tools', (event) => serializeLifecycle(() => windowQueue.run(async () => {
-  trustedIpc(event)
+ipcMain.handle('desktop:download-and-restart-tools', (event, offerSha256: unknown) => serializeLifecycle(() => windowQueue.run(async () => {
+  const revalidate = await toolsAuthority(event)
+  if (typeof offerSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(offerSha256)) throw new Error('Invalid reviewed manager offer')
+  // Resolve a concurrent Desktop discovery before authorizing a second payload.
+  await shellUpdater.check()
+  await revalidate()
   if (!home.owned || shellUpdater.status.state === 'health-required') throw new Error('Confirm the owned Desktop before updating tools')
-  await launcher.install((digest, version, approve) => restartOwned(event, digest, version, approve), notifyUpdates)
+  await launcher.downloadAndRestart(offerSha256, () => home.stableTools(),
+    (digest, version, approve) => restartOwned(event, digest, version, approve), notifyUpdates, revalidate, bundledManagerManifest, installedMacApp)
 })))
 ipcMain.handle('desktop:check-for-updates', async (event) => { trustedIpc(event); await shellUpdater.check() })
+ipcMain.handle('desktop:download-update', async (event, offerSha256: unknown) => {
+  trustedIpc(event)
+  if (typeof offerSha256 !== 'string') throw new Error('Invalid reviewed Desktop offer')
+  const id = senderWindowId(event)
+  const document = documents.get(id)
+  const href = event.senderFrame!.url
+  await shellUpdater.download(offerSha256, false, async () => {
+    trustedIpc(event)
+    if (documents.get(id) !== document || event.senderFrame!.url !== href) throw new Error('The Desktop review document changed')
+  })
+})
 ipcMain.handle('desktop:install-update', (event) => serializeLifecycle(() => windowQueue.run(async () => {
   trustedIpc(event)
   if (launcher.attempt) throw new Error('Confirm Home health before updating Desktop')
@@ -995,8 +1046,20 @@ if (primaryInstance) app.whenReady().then(async () => {
   }
   await createWindows()
   lifecycleDiagnostic('windows-loaded')
-  void shellUpdater.check().catch(logFailure)
-  const updateTimer = setInterval(() => { void shellUpdater.check().catch(logFailure) }, 30 * 60_000)
+  // The primary instance holds the host lease; windows never run their own timers.
+  let checkingUpdates = false
+  const checkUpdates = async () => {
+    if (checkingUpdates || !shellUpdater.automaticChecks || quitting) return
+    checkingUpdates = true
+    try {
+      await Promise.all([
+        shellUpdater.checkAutomatically().catch(logFailure),
+        app.isPackaged && home.owned ? launcher.check(() => home.stableTools(), notifyUpdates).catch(logFailure) : undefined,
+      ])
+    } finally { checkingUpdates = false }
+  }
+  void checkUpdates().catch(logFailure)
+  const updateTimer = setInterval(() => { void checkUpdates().catch(logFailure) }, 30 * 60_000)
   updateTimer.unref()
   app.once('will-quit', () => clearInterval(updateTimer))
   tray = new Tray(trayIcon())

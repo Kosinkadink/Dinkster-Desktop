@@ -162,12 +162,9 @@ ipcMain.handle('desktop:open-project-window', (event, ...args) => {
     requestedProject.searchParams.get('dinksterWindow'),
     'primary',
   )
-  // This fresh Home has no installation. The frontend returns to Projects when
-  // it cannot mount the editor; a project URL is only a transient state.
-  await expect(startupWorkspace.getByRole('alert')).toContainText(
-    'Could not open Default.',
-  )
-  await expect(startupWorkspace).not.toHaveURL(/dinksterProject=/)
+  // The editor opens even when this fresh Home has no engine installation.
+  await expect(startupWorkspace.getByTestId('graph-canvas')).toBeVisible()
+  await expect(startupWorkspace).toHaveURL(/[?&]dinksterProject=default(?:&|$)/)
   await app.evaluate(
     ({ BrowserWindow }, url) =>
       BrowserWindow.getAllWindows()

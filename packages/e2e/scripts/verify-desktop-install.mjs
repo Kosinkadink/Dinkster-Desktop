@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { resolve, join } from 'node:path'
 import { _electron as electron, expect } from '@playwright/test'
+import { installedSmokeArgs, verifyInstalledLaunch } from './installed-smoke.mjs'
 
 const executablePath = process.env.DINKSTER_DESKTOP_EXECUTABLE
 const directory = process.env.DINKSTER_DESKTOP_VERIFY_ROOT
@@ -46,13 +47,13 @@ let previousInstance
 for (const launch of ['first-run', 'restart']) {
   const app = await electron.launch({
     executablePath: resolve(executablePath),
-    args: ['--no-sandbox', `--user-data-dir=${join(root, 'electron')}`],
+    args: installedSmokeArgs(root),
     env,
     timeout: 180_000,
   })
   let page
   try {
-    assert.equal(await app.evaluate(({ app }) => app.isPackaged), true)
+    const startup = await verifyInstalledLaunch(app, root)
     page = await app.firstWindow({ timeout: 180_000 })
     await expect(page).toHaveURL(new RegExp(`^${homeUrl.replaceAll('.', '\\.')}[/?]`))
     await expect(page.locator('.dinkster-window-toolbar-host')).toHaveAttribute('data-desktop-chrome', '')
@@ -92,7 +93,7 @@ for (const launch of ['first-run', 'restart']) {
       await writeFile(join(root, `${launch}-update.json`), JSON.stringify(update, null, 2))
     }
     await page.screenshot({ path: join(root, `${launch}.png`), fullPage: true })
-    await writeFile(join(root, `${launch}.json`), JSON.stringify({ packaged: true, status: current, renderer }, null, 2))
+    await writeFile(join(root, `${launch}.json`), JSON.stringify({ ...startup, status: current, renderer }, null, 2))
     const closed = app.waitForEvent('close')
     await app.evaluate(({ Menu }) => {
       Menu.getApplicationMenu().items[0].submenu.items.find((item) => item.label === 'Quit').click()

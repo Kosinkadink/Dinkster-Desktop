@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { configureUpdateFeed, type UpdateFeedTarget } from './update-feed.js'
 import { verifyMacApp } from './mac-update.js'
-import { DESKTOP_OFFER_KEYS, type DesktopOfferPolicy } from './desktop-offer.js'
+import { DESKTOP_OFFER_KEYS, desktopOfferDigest, type DesktopOfferPolicy } from './desktop-offer.js'
 import { DesktopUpdateStore, type LocalDesktopUpdate } from './desktop-update-store.js'
 import { download } from './io.js'
 import { verifyPlatformUpdate } from './platform-update.js'
@@ -22,6 +22,10 @@ export interface ShellUpdateStatus {
   readonly downloadedBytes?: number
   readonly totalBytes?: number
   readonly healthAttempt?: string
+  readonly offerSha256?: string
+  readonly toolsManifestSha256?: string
+  readonly checkedAt?: string
+  readonly lastCheckError?: string
 }
 
 export interface ShellUpdaterOptions {
@@ -47,6 +51,9 @@ export class ShellUpdater {
   private installing = false
   private awaitingHealth = false
   private automaticInstallValue = false
+  private automaticChecksValue = true
+  private automaticDownloadValue = true
+  private toolsManifestValue: string | undefined
   private startupDigest: string | undefined
   private startupAttempted = false
   private readonly policy: DesktopOfferPolicy
@@ -75,6 +82,24 @@ export class ShellUpdater {
     return this.automaticInstallValue
   }
 
+  get automaticChecks(): boolean { return this.automaticChecksValue }
+  get automaticDownload(): boolean { return this.automaticDownloadValue }
+  get toolsManifestSha256(): string | undefined { return this.toolsManifestValue }
+
+  async setAutomaticChecks(enabled: boolean): Promise<void> {
+    await this.start()
+    await this.store.setPreference('automaticChecks', enabled)
+    this.automaticChecksValue = enabled
+    this.options.onStatus?.(this.status)
+  }
+
+  async setAutomaticDownload(enabled: boolean): Promise<void> {
+    await this.start()
+    await this.store.setPreference('automaticDownload', enabled)
+    this.automaticDownloadValue = enabled
+    this.options.onStatus?.(this.status)
+  }
+
   async setAutomaticInstall(enabled: boolean): Promise<void> {
     await this.start()
     await this.store.setAutomaticInstall(enabled)
@@ -89,8 +114,15 @@ export class ShellUpdater {
 
   /** Reconcile local state only. Discovery never delays opening Home. */
   private async startOnce(): Promise<ShellUpdateStatus> {
-    try { this.automaticInstallValue = await this.store.getAutomaticInstall() }
-    catch { return this.setStatus('failed', 'Desktop update preferences could not be read. Automatic installation is disabled.') }
+    try {
+      const preferences = await this.store.getPreferences()
+      this.automaticInstallValue = preferences.automaticInstall
+      this.automaticChecksValue = preferences.automaticChecks
+      this.automaticDownloadValue = preferences.automaticDownload
+    } catch {
+      this.automaticChecksValue = this.automaticDownloadValue = false
+      return this.setStatus('failed', 'Desktop update preferences could not be read. Automatic updates are disabled.')
+    }
     if (!this.options.packaged) return this.setStatus('current', 'Update checks are available in installed builds')
     try {
       const marker = JSON.parse(await readFile(join(this.options.dataDirectory, 'updates', 'shell-attempts.json'), 'utf8')) as unknown
@@ -127,7 +159,28 @@ export class ShellUpdater {
     return this.checkPromise
   }
 
-  private async checkOnce(): Promise<ShellUpdateStatus> {
+  async checkAutomatically(): Promise<void> {
+    await this.start()
+    if (!this.automaticChecks) return
+    const result = await this.check()
+    if (this.automaticChecks && this.automaticDownload && result.state === 'available' && result.offerSha256 && !result.lastCheckError) {
+      await this.download(result.offerSha256, true)
+    }
+  }
+
+  async download(offerSha256: string, automatic = false, revalidate?: () => Promise<void>): Promise<ShellUpdateStatus> {
+    if (!/^[a-f0-9]{64}$/.test(offerSha256)) throw new Error('Review a Desktop offer before downloading')
+    await this.start()
+    if (this.checkPromise) {
+      await this.checkPromise
+      return this.download(offerSha256, automatic, revalidate)
+    }
+    if (this.installing || automatic && (!this.automaticChecks || !this.automaticDownload)) return this.status
+    this.checkPromise = this.checkOnce(offerSha256, automatic, revalidate).finally(() => { this.checkPromise = undefined })
+    return this.checkPromise
+  }
+
+  private async checkOnce(approvedDigest?: string, automatic = false, revalidate?: () => Promise<void>): Promise<ShellUpdateStatus> {
     await this.start()
     if (!this.options.packaged) return this.status
     if (this.awaitingHealth) return this.status
@@ -150,16 +203,27 @@ export class ShellUpdater {
       await download(`${feed}/desktop-${channel}-${this.policy.platform}-${this.policy.arch}.json`, offerFile, AbortSignal.timeout(60_000), 128 * 1024)
       const envelope = await readFile(offerFile, 'utf8')
       const offered = await this.store.discover(envelope)
-      if (offered.version === this.options.currentVersion) return this.setStatus('current', 'Dinkster is up to date')
+      this.toolsManifestValue = offered.compatibility.tools.manifestSha256
+      if (offered.version === this.options.currentVersion) return this.setStatus('current', 'Dinkster is up to date', { checkedAt: new Date().toISOString() })
+      const digest = desktopOfferDigest(offered)
+      const metadata = { version: offered.version, releaseNotes: offered.notes, totalBytes: offered.size,
+        offerSha256: digest, toolsManifestSha256: offered.compatibility.tools.manifestSha256, checkedAt: new Date().toISOString() }
+      this.setStatus('available', `Dinkster ${offered.version} is available`, metadata)
+      const recovery = await this.store.reconcile()
+      if (recovery.state === 'ready' && recovery.update.digest === digest) return this.ready(recovery.update)
+      if (!approvedDigest || automatic && (!this.automaticChecks || !this.automaticDownload)) return this.status
+      if (approvedDigest !== digest) return this.setStatus('available', 'The Desktop offer changed. Review it before downloading.', metadata)
       const update = await this.store.stage(envelope, async (path, offer) => {
+        await revalidate?.()
+        if (automatic && (!this.automaticChecks || !this.automaticDownload)) throw new Error('Automatic Desktop download is disabled')
         const detail = `Downloading Dinkster ${offer.version}`
         let reportedAt = Date.now()
-        this.setStatus('downloading', detail, { version: offer.version, releaseNotes: offer.notes, downloadedBytes: 0, totalBytes: offer.size })
+        this.setStatus('downloading', detail, { ...metadata, downloadedBytes: 0 })
         await download(`${feed}/${offer.archive}`, path, AbortSignal.timeout(10 * 60_000), offer.size,
           (received) => {
             if (received !== offer.size && Date.now() - reportedAt < 250) return
             reportedAt = Date.now()
-            this.setStatus('downloading', detail, { version: offer.version, releaseNotes: offer.notes, downloadedBytes: received, totalBytes: offer.size })
+            this.setStatus('downloading', detail, { ...metadata, downloadedBytes: received })
           })
       })
       return this.ready(update)
@@ -168,7 +232,12 @@ export class ShellUpdater {
         const recovery = await this.store.reconcile()
         if (recovery.state === 'ready') return this.ready(recovery.update, 'The verified local update is still ready. Unable to discover a newer release; retry later.')
       }
-      return this.setStatus('failed', 'Unable to verify a signed Desktop offer or its complete update. Dinkster will keep running; retry or use a trusted installer.')
+      const detail = 'Unable to verify the Desktop update. Dinkster will keep running; retry or use a trusted installer.'
+      if (retained.checkedAt && this.status.state !== 'downloading') {
+        const { state, detail: previousDetail, ...metadata } = retained
+        return this.setStatus(state, previousDetail, { ...metadata, lastCheckError: detail })
+      }
+      return this.setStatus('failed', detail)
     } finally { if (discovery) await rm(discovery, { recursive: true, force: true }) }
   }
 
@@ -228,11 +297,13 @@ export class ShellUpdater {
   }
 
   private ready({ offer }: LocalDesktopUpdate, detail = `Dinkster ${offer.version} is verified locally. Restart coordination is required before installation.`): ShellUpdateStatus {
-    return this.setStatus('ready', detail, { version: offer.version, releaseNotes: offer.notes, downloadedBytes: offer.size, totalBytes: offer.size })
+    this.toolsManifestValue = offer.compatibility.tools.manifestSha256
+    return this.setStatus('ready', detail, { version: offer.version, releaseNotes: offer.notes, downloadedBytes: offer.size, totalBytes: offer.size,
+      offerSha256: desktopOfferDigest(offer), toolsManifestSha256: offer.compatibility.tools.manifestSha256 })
   }
 
   private setStatus(state: ShellUpdateStatus['state'], detail: string, metadata: Omit<ShellUpdateStatus, 'state' | 'detail'> = {}): ShellUpdateStatus {
-    this.statusValue = { state, detail, ...metadata }
+    this.statusValue = { ...(this.status.checkedAt ? { checkedAt: this.status.checkedAt } : {}), state, detail, ...metadata }
     this.options.onStatus?.(this.statusValue)
     return this.status
   }

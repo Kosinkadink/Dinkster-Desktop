@@ -3,6 +3,10 @@ import { appendFileSync } from 'node:fs'
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { _electron as electron, expect } from '@playwright/test'
+import {
+  installedSmokeArgs,
+  verifyInstalledLaunch,
+} from './installed-smoke.mjs'
 
 assert(
   process.env.DINKSTER_DESKTOP_EXECUTABLE,
@@ -82,7 +86,7 @@ function progress(message) {
 async function launch() {
   app = await electron.launch({
     executablePath: resolve(process.env.DINKSTER_DESKTOP_EXECUTABLE),
-    args: ['--no-sandbox', `--user-data-dir=${join(root, 'electron')}`],
+    args: installedSmokeArgs(root),
     env,
     timeout: 60_000,
   })
@@ -91,7 +95,7 @@ async function launch() {
     .stderr?.on('data', (bytes) =>
       appendFileSync(join(root, 'desktop-stderr.log'), bytes),
     )
-  assert.equal(await app.evaluate(({ app }) => app.isPackaged), true)
+  await verifyInstalledLaunch(app, root)
   const page = await app.firstWindow({ timeout: 180_000 })
   await expect(page).toHaveURL(
     new RegExp(`^${homeUrl.replaceAll('.', '\\.')}[/?]`),

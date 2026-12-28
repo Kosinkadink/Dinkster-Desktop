@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        first: [minimal, windir]
+        first: [default, restricted]
     env:
       FIRST: ${{ matrix.first }}
     runs-on: windows-latest
@@ -38,6 +38,8 @@ jobs:
           $env:REFERENCE_FILE = $file
           @'
           import { verifyWindowsExecutable } from './dist/platform-update.js'
+          import { verifySignature } from 'electron-updater/out/windowsExecutableCodeSignatureVerifier.js'
+          import assert from 'node:assert/strict'
           import { execFile } from 'node:child_process'
           import { promisify } from 'node:util'
           const { SystemRoot, REFERENCE_FILE: file, REFERENCE_SUBJECT: subject } = process.env
@@ -51,11 +53,12 @@ jobs:
             }
           }
           const minimal = { SystemRoot, PATH: SystemRoot + '\\System32', DINKSTER_VERIFY_FILE: file }
-          const cases = [['minimal',minimal],['windir',{...minimal,windir:SystemRoot}]]
-          if (process.env.FIRST === 'windir') cases.reverse()
-          for (const [label, env] of [...cases,...cases.toReversed()]) {
-            await check(label, async () => (await promisify(execFile)(SystemRoot+'\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', ['-NoLogo','-NoProfile','-NonInteractive','-Command',
+          const cases = [['default',{...process.env,PSModulePath:'',DINKSTER_VERIFY_FILE:file}],['restricted',minimal]]
+          if (process.env.FIRST === 'restricted') cases.reverse()
+          for (const [label, env] of cases) {
+            await check(label, async () => (await promisify(execFile)(SystemRoot+'\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', ['-NoLogo','-NoProfile','-NonInteractive','-InputFormat','None','-Command',
               `$ErrorActionPreference='Stop'; $t=[Diagnostics.Stopwatch]::StartNew(); [Console]::WriteLine('started'); $s=Get-AuthenticodeSignature -LiteralPath $env:DINKSTER_VERIFY_FILE; [Console]::WriteLine($t.ElapsedMilliseconds); if($s.Status -ne 'Valid' -or $null -eq $s.SignerCertificate -or $null -eq $s.TimeStamperCertificate){throw 'Untrusted or untimestamped executable'}; $s.SignerCertificate.Subject | ConvertTo-Json -Compress; [Console]::WriteLine($t.ElapsedMilliseconds)`], {env, windowsHide:true, timeout:120000})).stdout)
           }
+          await check('nsis', async () => assert.equal(await verifySignature(['Jedrzej Kosinski'],file,console),null))
           await check('repeat', async () => (await verifyWindowsExecutable(file, subject)) === subject)
           '@ | node --input-type=module

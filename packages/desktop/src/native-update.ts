@@ -26,8 +26,9 @@ export async function prepareWindowsUpdate(update: LocalDesktopUpdate, target: N
   target.on('error', failed)
   let cancel: (() => void) | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
+  let installer: string
   try {
-    return await Promise.race([
+    installer = await Promise.race([
       (async () => {
         const checked = await target.checkForUpdates()
         if (!checked?.isUpdateAvailable || checked.updateInfo.version !== update.offer.version) throw new Error('The local NSIS offer differs')
@@ -37,8 +38,7 @@ export async function prepareWindowsUpdate(update: LocalDesktopUpdate, target: N
         const installer = paths[0]!
         if (!(await lstat(installer)).isFile() || (await lstat(installer)).size !== update.offer.size) throw new Error('NSIS cached installer differs')
         await verifyFile(installer, update.offer.sha256, AbortSignal.timeout(10_000))
-        await verifyWindowsExecutable(installer, update.offer.publisher.identity)
-        return { installer }
+        return installer
       })(),
       new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error('Local NSIS readiness timed out')), 30_000) }),
     ])
@@ -49,6 +49,9 @@ export async function prepareWindowsUpdate(update: LocalDesktopUpdate, target: N
     target.removeListener('error', failed)
     await feed.close()
   }
+  // Cold Authenticode checks can outlast the local transfer deadline.
+  await verifyWindowsExecutable(installer, update.offer.publisher.identity)
+  return { installer }
 }
 
 /** Squirrel has no cancel API: call only after the committed lifecycle barrier

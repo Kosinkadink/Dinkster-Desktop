@@ -80,8 +80,25 @@ export async function readSignedRelease(
     createHash('sha256').update(toolsBytes).digest('hex'),
     channel.tools.sha256,
   )
-  const toolsManifest = JSON.parse(toolsBytes)
-  assert.equal(toolsManifest.commit, manifest.commit)
+  // Home requires either the same source or signed compatibility for these exact tools.
+  const toolsManifest = JSON.parse(
+    execFileSync(
+      python,
+      [
+        '-I',
+        '-c',
+        `import json, sys
+from dinkster_supervisor.environment_tools import validate_tools_selection
+engine, tools, channel = json.load(sys.stdin.buffer)
+print(json.dumps(validate_tools_selection(engine, tools.encode('utf-8'), channel)))`,
+      ],
+      {
+        input: JSON.stringify([manifest, toolsBytes.toString('utf8'), channel]),
+        encoding: 'utf8',
+        timeout: 30_000,
+      },
+    ),
+  )
   if (candidate) {
     assert.equal(channel.engine.release, candidate.engineRelease)
     assert.equal(channel.tools.sha256, candidate.toolsManifestSha256)

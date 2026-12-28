@@ -361,8 +361,10 @@ if (
   const stopped = await api.post(`${home}/supervisor/engine/stop`)
   assert.equal(stopped.status(), 200, await stopped.text())
   assert.equal((await stopped.json()).state, 'stopped')
-  await expect(restart).toBeEnabled({ timeout: 60000 })
   await page.screenshot({ path: join(output, 'stopped.png') })
+  await page.getByRole('button', { name: 'Try again', exact: true }).click()
+  await expect(restart).toBeEnabled({ timeout: 60000 })
+  assert.equal((await journal()).queued.digest, expected)
   console.log('Retrying with Stable 0.0.24 explicitly stopped')
 }
 // Windows checks the cache, installed publisher and staged installer before exit.

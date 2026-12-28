@@ -53,6 +53,7 @@ const destinations = remoteList('desktop:remote-destinations')
 const homes = remoteList('desktop:remote-homes')
 
 const bridge: DesktopBridge = {
+  openAccountSignIn: (...args: unknown[]) => ipcRenderer.invoke('desktop:account-sign-in', ...args),
   remoteRuns: {
     listDestinations: destinations.list,
     submit: (input) => ipcRenderer.invoke('desktop:remote-submit', input),
@@ -153,4 +154,8 @@ const bridge: DesktopBridge = {
   },
 }
 
-contextBridge.exposeInMainWorld('dinksterDesktop', bridge)
+const setup = process.argv.includes('--dinkster-home-setup')
+contextBridge.exposeInMainWorld('dinksterDesktop', setup ? {
+  openHomeSetup: () => ipcRenderer.invoke('desktop:open-home-setup'),
+  signInHomeSetup: () => ipcRenderer.invoke('desktop:sign-in-home-setup'),
+} satisfies Pick<DesktopBridge, 'openHomeSetup' | 'signInHomeSetup'> : bridge)

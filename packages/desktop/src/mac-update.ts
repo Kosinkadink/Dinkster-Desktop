@@ -1,8 +1,12 @@
 import { execFile } from 'node:child_process'
-import { lstat, mkdir, open, readdir, realpath } from 'node:fs/promises'
+import { promises as fs } from 'node:fs'
+import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { promisify } from 'node:util'
 
+// Inspect sealed files on disk. Electron's virtual filesystem opens app.asar as a directory.
+const { lstat, mkdir, open, readdir, realpath }: typeof fs = process.versions.electron
+  ? createRequire(import.meta.url)('original-fs').promises : fs
 const execute = promisify(execFile)
 const identifier = 'com.dinkster.desktop'
 const developerId = 'anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'

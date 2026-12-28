@@ -134,7 +134,7 @@ async function project(page) {
   if (await open.isVisible()) await open.click()
   await expect(editor).toBeVisible({ timeout: 180000 })
 }
-let driver
+let driver, observer
 try {
   if (mac) execFileSync('ditto', ['-x', '-k', a.path, root])
   else {
@@ -260,8 +260,31 @@ try {
       if (text === 'update:blocked') blocked = true
     }
   })
-  const child = app.process()
-  assert.equal(child.pid, (await lease()).pid)
+  // On Windows Playwright returns cmd.exe, which can outlive Electron.
+  const owner = await app.evaluate(() => process.pid)
+  assert.equal(owner, (await lease()).pid)
+  if (!mac) {
+    observer = spawn(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-Command',
+        `$ErrorActionPreference='Stop'
+         $p=Get-Process -Id ${owner}
+         if ($p.Path -ne $env:PAIR_EXE) { throw 'Wrong Desktop owner' }
+         $null=$p.Handle
+         [Console]::WriteLine('ready')
+         if (!$p.WaitForExit(660000) -or $p.ExitCode -ne 0) { exit 1 }
+         exit 0`,
+      ],
+      { env: { ...env, PAIR_EXE: executablePath } },
+    )
+    await expect
+      .poll(() => observer.stdout.read()?.toString().trim(), { timeout: 30000 })
+      .toBe('ready')
+  }
+  const child = observer ?? app.process()
+  if (mac) assert.equal(child.pid, owner)
   app.once('close', () => trace('Electron transport closed'))
   const save = page
     .getByRole('dialog', { name: 'Save changes before restarting?' })
@@ -283,6 +306,7 @@ try {
       )
       .toBe(true)
     assert.equal(child.exitCode, 0)
+    assert.throws(() => process.kill(owner, 0), { code: 'ESRCH' })
     assert.equal((await journal()).attempt?.digest, expected)
   } catch (error) {
     const update = await Promise.race([
@@ -318,7 +342,7 @@ try {
       'EACCES',
     ].find((prefix) => update?.detail?.startsWith(prefix))
     trace(
-      `Blocked=${blocked} reason=${reason ?? 'unknown'} exit=${child.exitCode} lease=${(await lease().catch(() => null))?.pid === child.pid} handoff=${(await journal()).attempt?.digest === expected}`,
+      `Blocked=${blocked} reason=${reason ?? 'unknown'} exit=${child.exitCode} lease=${(await lease().catch(() => null))?.pid === owner} handoff=${(await journal()).attempt?.digest === expected}`,
     )
     throw error
   }
@@ -471,6 +495,7 @@ try {
     }),
   )
 } finally {
+  observer?.kill()
   driver?.kill()
   server.close()
   await api.dispose()

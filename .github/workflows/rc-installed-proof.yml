@@ -36,6 +36,9 @@ jobs:
           export RC1_COMMIT RC2_COMMIT
           if [[ "$RUNNER_OS" == Linux ]]; then
             xvfb-run -a sh -c 'openbox & node packages/e2e/scripts/rc-installed.mjs'
+          elif [[ "$RUNNER_OS" == macOS ]]; then
+            git show "$RC1_COMMIT:packages/desktop/src/mac-update.ts" > packages/e2e/scripts/original-mac.ts
+            ELECTRON_RUN_AS_NODE=1 pnpm --filter @dinkster/desktop exec electron ../e2e/scripts/rc-installed.mjs
           else
             node packages/e2e/scripts/rc-installed.mjs
           fi

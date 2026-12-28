@@ -75,6 +75,46 @@ let executablePath = archive
 const bundle = join(root, 'Dinkster.app')
 if (platform === 'macos') {
   execFileSync('ditto', ['-x', '-k', archive, root])
+  if (process.versions.electron) {
+    const original = await import('./original-mac.ts')
+    await assert.rejects(
+      original.verifyMacApp(bundle, first.version),
+      (error) => {
+        console.log('Original verifier', error.message)
+        return error.code === 'EISDIR' && error.path.endsWith('/app.asar')
+      },
+    )
+    const { ShellUpdater } = await import('../../desktop/dist/shell-updater.js')
+    const updater = new ShellUpdater({
+      target: { setFeedURL() {} },
+      dataDirectory: data,
+      currentVersion: first.version,
+      packaged: true,
+      installedMacApp: bundle,
+      installedCommit: first.commit,
+      installedExecutable: join(bundle, 'Contents/MacOS/Dinkster'),
+      diagnostic: console.log,
+    })
+    await updater.checkAutomatically()
+    console.log(
+      'Electron',
+      process.versions.electron,
+      updater.status.state,
+      updater.status.detail,
+    )
+    assert.equal(updater.status.state, 'ready')
+    assert.equal(updater.status.offerSha256, desktopOfferDigest(second))
+    assert.equal((await updater.check()).state, 'ready')
+    await assert.rejects(
+      verifyMacApp(bundle, '0.0.0'),
+      /bundle identity differs/,
+    )
+    await writeFile(
+      join(output, 'verified.json'),
+      JSON.stringify(updater.status),
+    )
+    process.exit(0)
+  }
   await verifyMacApp(bundle, first.version, first.publisher.identity)
   const flags = await getCurrentFuseWire(bundle)
   await writeFile(join(output, 'rc1-fuses.json'), JSON.stringify(flags))

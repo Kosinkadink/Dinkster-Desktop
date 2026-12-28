@@ -1,0 +1,46 @@
+name: Verify the private Windows observer
+on:
+  push:
+    branches: [updates/observer-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v5
+        with:
+          version: 11.28.8
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26.15.1
+      - run: pnpm install --frozen-lockfile
+      - shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import {readFileSync,writeFileSync} from 'node:fs'
+          import {spawn} from 'node:child_process'
+          import assert from 'node:assert/strict'
+          import {_electron,expect} from './packages/e2e/node_modules/@playwright/test/index.mjs'
+          import executablePath from './packages/desktop/node_modules/electron/index.js'
+          const script=readFileSync('packages/e2e/scripts/replace-pair.mjs','utf8')
+          const code=script.slice(script.indexOf('  const owner = await app.evaluate'),script.indexOf("  app.once('close'"))
+          assert(code.includes('WaitForExit'))
+          const observe=new (async()=>{}).constructor('app','lease','mac','spawn','env','executablePath','expect','assert','let observer;'+code+';return {owner,child}')
+          writeFileSync('probe.cjs',`require('electron').app.whenReady().then(()=>new (require('electron').BrowserWindow)())`)
+          for(const exit of [0,7]){
+            const app=await _electron.launch({executablePath,args:['probe.cjs']})
+            const pid=await app.evaluate(()=>process.pid)
+            assert.notEqual(app.process().pid,pid)
+            const {owner,child}=await observe(app,async()=>({pid}),false,spawn,process.env,executablePath,expect,assert)
+            assert.equal(owner,pid)
+            await app.evaluate(({app},code)=>{setTimeout(()=>app.exit(code),200)},exit)
+            await expect.poll(()=>child.exitCode,{timeout:15000}).toBe(exit?1:0)
+            assert.throws(()=>process.kill(owner,0),{code:'ESRCH'})
+            console.log('Shell PID mismatch reproduced, verified exit',exit)
+          }
+          JS

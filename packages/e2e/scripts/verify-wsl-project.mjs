@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { _electron as electron, expect } from '@playwright/test'
 import { WslHost, wslLocation, wslWindowsPath } from '../../desktop/dist/wsl.js'
+import { cpuEnvironment } from './cpu-environment.mjs'
 
 assert.equal(
   process.platform,
@@ -56,8 +57,7 @@ Object.assign(env, {
   XDG_CACHE_HOME: join(scratch, 'xdg-cache'),
   APPDATA: join(scratch, 'app-data'),
   LOCALAPPDATA: join(scratch, 'local-app-data'),
-  CUDA_VISIBLE_DEVICES: '',
-  DINKSTER_ACCELERATOR: 'cpu',
+  ...cpuEnvironment,
 })
 await mkdir(env.DINKSTER_HOME)
 await writeFile(

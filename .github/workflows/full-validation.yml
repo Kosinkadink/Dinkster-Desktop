@@ -273,6 +273,7 @@ jobs:
       - run: pnpm --filter @dinkster/desktop verify:installed
         env:
           DINKSTER_ACCELERATOR: cpu
+          CUDA_VISIBLE_DEVICES: '-1'
       - name: Verify installed MXC resources
         run: |
           node packages/desktop/scripts/verify-installed-mxc.mjs (Join-Path $env:RUNNER_TEMP 'dinkster-installed/resources') > (Join-Path $env:DINKSTER_DESKTOP_VERIFY_ROOT 'installed-mxc.json')

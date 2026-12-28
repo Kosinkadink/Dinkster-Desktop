@@ -3,6 +3,7 @@ import { appendFileSync } from 'node:fs'
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { _electron as electron, expect } from '@playwright/test'
+import { cpuEnvironment } from './cpu-environment.mjs'
 import {
   installedSmokeArgs,
   verifyInstalledLaunch,
@@ -43,8 +44,7 @@ Object.assign(env, {
   USERPROFILE: home,
   DINKSTER_DESKTOP_DATA: join(root, 'desktop-data'),
   DINKSTER_HOME: home,
-  DINKSTER_ACCELERATOR: 'cpu',
-  CUDA_VISIBLE_DEVICES: '',
+  ...cpuEnvironment,
   XDG_DATA_HOME: join(root, 'xdg-data'),
   XDG_CONFIG_HOME: join(root, 'xdg-config'),
   XDG_CACHE_HOME: join(root, 'xdg-cache'),

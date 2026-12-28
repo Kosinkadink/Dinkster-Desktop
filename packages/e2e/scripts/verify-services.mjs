@@ -16,6 +16,7 @@ import { delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { _electron as electron, chromium, expect } from '@playwright/test'
+import { cpuEnvironment } from './cpu-environment.mjs'
 import {
   readCandidate,
   readSignedRelease,
@@ -67,8 +68,7 @@ Object.assign(env, {
   USERPROFILE: join(root, 'home'),
   DINKSTER_HOME: join(root, 'home'),
   DINKSTER_DESKTOP_DATA: join(root, 'data'),
-  DINKSTER_ACCELERATOR: 'cpu',
-  CUDA_VISIBLE_DEVICES: '',
+  ...cpuEnvironment,
   XDG_DATA_HOME: join(root, 'xdg-data'),
   XDG_CONFIG_HOME: join(root, 'xdg-config'),
   XDG_CACHE_HOME: join(root, 'xdg-cache'),

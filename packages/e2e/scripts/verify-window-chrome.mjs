@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { _electron as electron, expect as baseExpect } from '@playwright/test'
+import { cpuEnvironment } from './cpu-environment.mjs'
 
 const expect = baseExpect.configure({ timeout: 30_000 })
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
@@ -46,8 +47,7 @@ Object.assign(env, {
   APPDATA: join(scratch, 'app-data'),
   DINKSTER_HOME: join(scratch, 'home'),
   DINKSTER_DESKTOP_DATA: join(scratch, 'desktop'),
-  CUDA_VISIBLE_DEVICES: '',
-  DINKSTER_ACCELERATOR: 'cpu',
+  ...cpuEnvironment,
   TMPDIR: tmpdir(),
 })
 await mkdir(env.DINKSTER_HOME, { recursive: true })

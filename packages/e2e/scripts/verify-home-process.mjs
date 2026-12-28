@@ -10,6 +10,7 @@ import { acquireEnvironmentTools } from '../../desktop/src/environment-tools.ts'
 import { prepareMacTools } from '../../desktop/src/mac-update.ts'
 import { sha256 } from '../../desktop/src/io.ts'
 import desktop from '../../desktop/package.json' with { type: 'json' }
+import { cpuEnvironment } from './cpu-environment.mjs'
 
 assert(
   process.env.DINKSTER_DESKTOP_VERIFY_ROOT,
@@ -33,8 +34,7 @@ await writeFile(
   join(root, 'home/model-settings.json'),
   JSON.stringify({ version: 1, downloadLocation: null, locations: [] }),
 )
-process.env.CUDA_VISIBLE_DEVICES = ''
-process.env.DINKSTER_ACCELERATOR = 'cpu'
+Object.assign(process.env, cpuEnvironment)
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
 const pin = JSON.parse(
   await readFile(

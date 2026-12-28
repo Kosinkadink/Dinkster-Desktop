@@ -7,6 +7,7 @@ import { createServer } from 'node:http'
 import { basename, join, resolve } from 'node:path'
 import { Transform } from 'node:stream'
 import { _electron as electron, expect } from '@playwright/test'
+import { cpuEnvironment } from './cpu-environment.mjs'
 
 // Supply real packaged builds, not a development Electron process or a fake updater.
 const executable = resolve(process.env.DINKSTER_UPDATE_OLD_EXECUTABLE ?? '')
@@ -118,8 +119,7 @@ const env = Object.fromEntries(
 env.DINKSTER_DESKTOP_DATA = join(root, 'data')
 env.HOME = env.USERPROFILE = join(root, 'home')
 env.DINKSTER_HOME = join(env.HOME, '.dinkster')
-env.DINKSTER_ACCELERATOR = 'cpu'
-env.CUDA_VISIBLE_DEVICES = ''
+Object.assign(env, cpuEnvironment)
 env.XDG_DATA_HOME = join(root, 'xdg-data')
 env.XDG_CONFIG_HOME = join(root, 'config')
 env.XDG_CACHE_HOME = join(root, 'cache')

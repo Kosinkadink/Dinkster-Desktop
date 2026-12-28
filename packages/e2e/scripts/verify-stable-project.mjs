@@ -980,6 +980,21 @@ with fetched_git_source(sys.argv[1]) as (checkout, provenance):
         assert.equal(response.status(), 200)
         if (change === 'restart') {
           const deadline = Date.now() + 180_000
+          // Home can report the replacement ready while the editor is still reconnecting.
+          await page.waitForResponse(
+            (response) => {
+              const url = new URL(response.url())
+              return (
+                url.origin === backendUrl &&
+                url.pathname === '/api/nodes' &&
+                url.searchParams.get('project') === 'default' &&
+                response.ok()
+              )
+            },
+            { timeout: 180_000 },
+          )
+          const remaining = deadline - Date.now()
+          assert(remaining > 0, 'Editor reconnect deadline expired')
           await expect
             .poll(
               async () => {
@@ -1038,7 +1053,7 @@ with fetched_git_source(sys.argv[1]) as (checkout, provenance):
                     child.engine.instance !== previousChild.engine.instance,
                 }
               },
-              { timeout: 180_000 },
+              { timeout: remaining },
             )
             .toEqual({
               state: 'ready',

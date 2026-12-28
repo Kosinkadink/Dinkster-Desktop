@@ -2,7 +2,7 @@
   "name": "@dinkster/desktop",
   "productName": "Dinkster",
   "desktopName": "dinkster-desktop.desktop",
-  "version": "0.2.10",
+  "version": "0.2.10-rc.1",
   "private": true,
   "type": "module",
   "description": "Dinkster Electron shell and local engine lifecycle",

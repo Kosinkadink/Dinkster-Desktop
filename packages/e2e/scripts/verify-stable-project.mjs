@@ -181,7 +181,7 @@ try {
   assert.equal(await app.evaluate(({ app }) => app.isPackaged), true)
   assert.match(
     await app.evaluate(({ app }) => app.getVersion()),
-    /^\d+\.\d+\.\d+$/,
+    /^\d+\.\d+\.\d+(?:-rc\.\d+)?$/,
   )
   page = await app.firstWindow({ timeout: 180_000 })
   await expect(page).toHaveURL(

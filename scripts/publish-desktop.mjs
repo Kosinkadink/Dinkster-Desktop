@@ -154,9 +154,9 @@ if (mode === 'validate') {
     assert.equal(
       published.isPrerelease,
       true,
-      'Test release must be a prerelease',
+      'Release candidate must be a prerelease',
     )
   summary(
-    `Publication permitted for ${tag}; all ${files.length} verified assets published using GITHUB_TOKEN.${test ? ' Prerelease does not move latest; desk deletes the test release and its tag after recording evidence.' : ''}`,
+    `Publication permitted for ${tag}; all ${files.length} verified assets published using GITHUB_TOKEN.${test ? ' Retain the prerelease and its tag. Latest is unchanged.' : ''}`,
   )
 }

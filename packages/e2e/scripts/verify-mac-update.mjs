@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { join, resolve } from 'node:path'
 import { verifyMacApp } from '../../desktop/src/mac-update.ts'
 
@@ -9,6 +10,17 @@ assert.equal(
   'darwin',
   'Run native trust checks on macOS 14 or later',
 )
+// Plain Node cannot reproduce Electron's virtual directory for app.asar.
+if (!process.versions.electron) {
+  const require = createRequire(
+    new URL('../../desktop/package.json', import.meta.url),
+  )
+  execFileSync(require('electron'), [import.meta.filename], {
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+    stdio: 'inherit',
+  })
+  process.exit(0)
+}
 for (const name of [
   'DINKSTER_MAC_CURRENT_APP',
   'DINKSTER_MAC_CURRENT_VERSION',

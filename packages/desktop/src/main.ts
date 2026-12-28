@@ -16,7 +16,7 @@ import { saveFile } from './save-file.js'
 import { CredentialStore, credentialOrigin, hasAuthorizationHeader, type CredentialCipher } from './credential-store.js'
 import { canRegisterDeepLinks, deepLinkFromArgv, parseDeepLink } from './deep-link.js'
 import { RotatingLog } from './rotating-log.js'
-import { desktopTitle, parseDesktopServices } from './services.js'
+import { desktopTitle, machineStartUrl, parseDesktopServices, pendingSignInUrl } from './services.js'
 import { ShellUpdater } from './shell-updater.js'
 import type { LocalDesktopUpdate } from './desktop-update-store.js'
 import { UpdateRestartBarrier, type UpdateWindowParticipant } from './update-restart.js'
@@ -58,6 +58,9 @@ const launcher = new LauncherSelection(dataDirectory, app.getVersion(), toolsRel
 const home = new HomeProcess({ frontend: appDirectory, dataDirectory, tools, desktopVersion: app.getVersion(),
   ...(app.isPackaged ? { selectLauncher: () => launcher.startup(logFailure) } : {}) })
 let homeIdentity: HomeStatus | undefined
+const setupRoot = process.env['DINKSTER_HOME_RUN_ROOT']
+const setupUrl = `${home.url}/?homeSetup=1`
+let operator: BrowserWindow | undefined
 const wslHost = new WslHost(dataDirectory, tools)
 if (app.isPackaged && process.platform === 'win32') {
   process.env['DINKSTER_MXC_EXECUTABLE'] = join(process.resourcesPath, 'sandbox', 'wxc-exec.exe')
@@ -296,7 +299,7 @@ async function shutdown(): Promise<void> {
     await wslHost.close()
     await home.stop()
     if (layoutWriteTimer !== undefined) clearTimeout(layoutWriteTimer)
-    await persistWindowLayout()
+    if (!setupRoot) await persistWindowLayout()
     for (const managed of windows.values()) managed.destroy()
     windows.clear()
     documents.clear()
@@ -429,8 +432,70 @@ async function createManagedWindow(id: string): Promise<BrowserWindow> {
   return managed
 }
 
+async function createHomeSetup(root: string): Promise<void> {
+  if (!home.owned) throw new Error('Quit the running Home before opening Home setup.')
+  await home.openHomeSetup(root)
+  const owner = await home.ownedStatus()
+  const isolated = session.fromPartition(`home-setup-${randomUUID()}`, { cache: false })
+  denyRendererPermissions(isolated)
+  const check = async (event?: Electron.IpcMainInvokeEvent) => {
+    const status = await home.ownedStatus()
+    if (quitting || status.state !== 'ready' || status.open?.root !== root || status.open.engine !== 'main'
+      || status.instance !== owner.instance || !Number.isSafeInteger(status.selectionEpoch) || status.selectionEpoch !== owner.selectionEpoch
+      || (event && (!operator || operator.isDestroyed() || event.sender !== operator.webContents
+        || event.senderFrame !== operator.webContents.mainFrame || event.senderFrame.url !== setupUrl))) {
+      throw new Error('Home setup is no longer available')
+    }
+  }
+  const request = async (operation: 'status' | 'sign-in') => {
+    // Chromium supplies same-origin fetch metadata. Keep the response out of the page's JS world.
+    if (panel.webContents.getURL() !== setupUrl) throw new Error('Unexpected Home setup page')
+    return await panel.webContents.executeJavaScriptInIsolatedWorld(1001, [{ code: `
+      fetch('/api/account/home-setup', {
+        method: 'POST', mode: 'same-origin', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(30000),
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ operation: '${operation}' }),
+      }).then(response => {
+        if (response.status !== 200) throw new Error('Dedicated Home setup unavailable')
+        return response.json()
+      })` }]) as { dedicated?: boolean; signedIn?: boolean; pending?: boolean; authorizationUrl?: unknown }
+  }
+  await check()
+  const panel = new BrowserWindow({
+    title: `${desktopTitle(services)} - Home setup`, show: false, backgroundColor: windowBackground(),
+    webPreferences: { ...secureWebPreferences(join(app.getAppPath(), 'dist', 'preload.cjs')),
+      session: isolated, additionalArguments: ['--dinkster-home-setup'] },
+  })
+  operator = panel
+  panel.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  panel.webContents.on('will-navigate', event => event.preventDefault())
+  panel.webContents.on('will-redirect', event => event.preventDefault())
+  panel.once('closed', () => { operator = undefined })
+  ipcMain.handle('desktop:open-home-setup', async event => {
+    await check(event)
+    panel.show()
+    panel.focus()
+  })
+  ipcMain.handle('desktop:sign-in-home-setup', async event => {
+    await check(event)
+    const initial = await request('status')
+    if (initial.dedicated !== true || initial.signedIn !== false || initial.pending !== false) throw new Error('Home sign-in unavailable')
+    await check(event)
+    const url = machineStartUrl((await request('sign-in')).authorizationUrl)
+    const pending = await request('status')
+    if (!url || pending.dedicated !== true || pending.signedIn !== false || pending.pending !== true) throw new Error('No pending Home sign-in')
+    await check(event)
+    await shell.openExternal(url)
+  })
+  await panel.loadURL(setupUrl)
+  await check()
+  if ((await request('status')).dedicated !== true) throw new Error('Home setup requires a dedicated installation')
+  await check()
+  panel.show()
+}
+
 async function createWindows(): Promise<void> {
   homeIdentity = await home.start()
+  if (setupRoot) return createHomeSetup(setupRoot)
   // The preload can request new windows before the primary finishes loading.
   await windowQueue.run(async () => {
     const primary = screen.getPrimaryDisplay().workArea
@@ -499,6 +564,50 @@ function requestOrigin(url: string): string | undefined {
 }
 
 let accountRevision = 0
+let startingSignIn = false
+
+ipcMain.handle('desktop:account-sign-in', async (event, ...args: unknown[]) => {
+  trustedIpc(event)
+  const id = senderWindowId(event)
+  const document = documents.get(id)
+  if (!document || document.origin !== home.url || args.length || startingSignIn) throw new Error('Sign-in requires Desktop Home')
+  const current = async () => {
+    const status = await home.ownedStatus()
+    trustedIpc(event)
+    if (documents.get(id) !== document || status.state !== 'ready' || !status.open?.root || !status.homeId) throw new Error('Sign-in context changed')
+    return JSON.stringify([status.instance, status.homeId, status.open.root, status.open.engine])
+  }
+  const endpoint = `${home.url}/api/account`
+  const options = { credentials: 'include', redirect: 'error', cache: 'no-store' } as const
+  const account = async () => {
+    const status = await event.sender.session.fetch(endpoint, { ...options, signal: AbortSignal.timeout(5000) })
+    if (!status.ok) throw new Error()
+    return await status.json() as { signedIn?: boolean; signIn?: { state?: string } }
+  }
+  startingSignIn = true
+  try {
+    const installation = await current()
+    // A second POST during a pending attempt returns its consumed one-use URL.
+    const before = await account()
+    if (before.signedIn !== false || (before.signIn?.state !== 'idle' && before.signIn?.state !== 'failed')
+      || installation !== await current()) throw new Error()
+    const response = await event.sender.session.fetch(`${endpoint}/sign-in`, {
+      ...options, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(30000),
+    })
+    if (response.status !== 202) throw new Error()
+    const revision = accountRevision
+    const url = pendingSignInUrl(services, await response.json())
+    if (!url) throw new Error()
+    const pending = await account()
+    if (pending.signedIn !== false || pending.signIn?.state !== 'pending' || installation !== await current()
+      || revision !== accountRevision) throw new Error()
+    await shell.openExternal(url)
+  } catch {
+    throw new Error('Could not open the pending account sign-in')
+  } finally {
+    startingSignIn = false
+  }
+})
 
 function applyCredentialHeaders(): void {
   session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] }, (details, callback) => {
@@ -985,11 +1094,16 @@ if (canRegisterDeepLinks(process.argv, process.env)) {
     if (process.argv[1]) app.setAsDefaultProtocolClient('dinkster', process.execPath, [resolve(process.argv[1])])
   } else app.setAsDefaultProtocolClient('dinkster')
 }
-const primaryInstance = app.requestSingleInstanceLock({ services })
+const primaryInstance = app.requestSingleInstanceLock({ services, setupRoot })
 lifecycleDiagnostic('instance-lock', { primaryInstance, services })
 if (!primaryInstance) app.quit()
 app.on('second-instance', (_event, argv, _directory, additionalData) => {
   startupInterrupted = true
+  if ((additionalData as { setupRoot?: unknown } | undefined)?.setupRoot !== setupRoot) {
+    dialog.showErrorBox('Profile in use', 'Quit Dinkster before switching between Home setup and the editor.')
+    return
+  }
+  if (setupRoot) { operator?.show(); operator?.focus(); return }
   const incoming = (additionalData as { services?: unknown } | undefined)?.services
   if (incoming !== services) { dialog.showErrorBox('Hosted services do not match', `Dinkster is already running with ${services} services. Close it before launching with different services.`); return }
   const link = deepLinkFromArgv(argv)
@@ -998,7 +1112,7 @@ app.on('second-instance', (_event, argv, _directory, additionalData) => {
   if (primary) { primary.show(); primary.focus() }
 })
 app.on('open-url', (event, url) => { event.preventDefault(); const link = parseDeepLink(url); if (link) void routeDeepLink(link) })
-app.on('activate', () => { const primary = windows.get('primary'); if (primary) { primary.show(); primary.focus() } })
+app.on('activate', () => { const primary = operator ?? windows.get('primary'); if (primary) { primary.show(); primary.focus() } })
 if (primaryInstance) app.whenReady().then(async () => {
   lifecycleDiagnostic('startup-ready')
   lifecycleLease = await acquireLifecycleLease(dataDirectory)
@@ -1021,6 +1135,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     }
   })
   lifecycleDiagnostic('windows-loading')
+  if (setupRoot) return createWindows()
   await shellUpdater.start()
   // Before the first window there is no owned Home to stop. A live listener
   // belongs to someone else; let the normal startup path adopt it instead.
@@ -1081,6 +1196,7 @@ if (primaryInstance) app.whenReady().then(async () => {
   tray.on('double-click', () => { const primary = windows.get('primary'); if (primary) { primary.show(); primary.focus() } })
 }).catch((error: unknown) => {
   lifecycleDiagnostic('startup-failed')
+  if (setupRoot) dialog.showErrorBox('Home setup unavailable', 'Quit any running Dinkster using this profile, then check the dedicated installation and try again.')
   logFailure(error)
   app.quit()
 })

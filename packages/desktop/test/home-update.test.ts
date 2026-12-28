@@ -20,6 +20,7 @@ if (!/^[a-f0-9-]{36}$/.test(owner) || owner === instance) process.exit(2)
 let prepared
 let commits = 0
 let wrongOwnerReported = false
+let selected
 const requests = []
 const server = createServer(async (request, response) => {
   const chunks = []
@@ -29,6 +30,21 @@ const server = createServer(async (request, response) => {
   if (request.url === '/fixture/requests') return reply(requests)
   requests.push({ method: request.method, path: request.url, port: request.socket.remotePort })
   const status = { protocol: 1, role: 'home', instance, supervisor: { pid: process.pid }, state: 'ready' }
+  if (process.env.DINKSTER_HOME_RUN_ROOT) {
+    if (request.headers.origin || Object.keys(request.headers).some(key => key.startsWith('sec-fetch-'))) return reply({}, 403)
+    const root = process.env.DINKSTER_HOME_RUN_ROOT
+    if (request.url === '/supervisor/installations/facts?root=' + encodeURIComponent(root)) {
+      const state = process.env.DINKSTER_FIXTURE_ENGINE ?? 'stopped'
+      return reply({ root, engines: [{ name: 'main', state }] })
+    }
+    if (request.url === '/supervisor/engine' && request.method === 'POST') {
+      if (selected || body.root !== process.env.DINKSTER_HOME_RUN_ROOT || body.engine !== 'main') return reply({}, 409)
+      selected = body
+      return reply({})
+    }
+    if (request.url === '/supervisor/status') return reply({ ...status, homeId: 'dedicated', open: selected,
+      state: selected ? 'ready' : 'stopped', selectionEpoch: selected ? 1 : null })
+  }
   if (request.url.startsWith('/api/projects/')) return reply({ project: { id: 'film', revision: 2, deleted: false } })
   if (request.url === '/supervisor/status') {
     if (process.env.DINKSTER_FIXTURE_COMMIT === 'no-engine') return reply({ ...status, homeId: 'local', state: 'stopped', execution: null })
@@ -109,6 +125,25 @@ async function home(): Promise<HomeProcess> {
 }
 
 describe('owned Home Desktop restart session', () => {
+  it('opens only the configured installation once and refuses to switch an occupied Home', async () => {
+    const root = join(tmpdir(), 'dedicated')
+    vi.stubEnv('DINKSTER_HOME_RUN_ROOT', root)
+    const owner = await home()
+    await expect(owner.openHomeSetup(join(root, 'other'))).rejects.toThrow(/Invalid dedicated/)
+    await owner.openHomeSetup(root)
+    expect((await owner.ownedStatus()).open).toEqual({ root, engine: 'main' })
+    await expect(owner.openHomeSetup(root)).rejects.toThrow(/without another installation/)
+  })
+
+  it.each(['starting', 'ready', 'failed'])('does not adopt a %s engine even when Home is empty', async (state) => {
+    const root = join(tmpdir(), 'owner & guest')
+    vi.stubEnv('DINKSTER_HOME_RUN_ROOT', root)
+    vi.stubEnv('DINKSTER_FIXTURE_ENGINE', state)
+    const owner = await home()
+    await expect(owner.openHomeSetup(root)).rejects.toThrow(/stopped/)
+    expect((await owner.ownedStatus()).open).toBeUndefined()
+  })
+
   it('confirms a stopped project without inventing an execution binding or trusting a different project', async () => {
     vi.stubEnv('DINKSTER_FIXTURE_COMMIT', 'no-engine')
     const owner = await home()

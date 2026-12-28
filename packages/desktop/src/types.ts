@@ -165,8 +165,11 @@ export interface RemoteRuns {
 }
 
 export interface DesktopBridge {
+  openAccountSignIn(): Promise<void>
   readonly remoteRuns: RemoteRuns
   readonly remoteProjects: RemoteProjects
+  openHomeSetup?(): Promise<void>
+  signInHomeSetup?(): Promise<void>
   wslStatus(): Promise<WslStatus>
   prepareWsl(): Promise<WslJob>
   wslProjectRoot(id: string): Promise<string>

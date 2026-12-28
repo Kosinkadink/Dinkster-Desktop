@@ -26,6 +26,7 @@ export interface HomeStatus {
   readonly state: string
   readonly open?: { readonly root: string; readonly engine: string }
   readonly homeId?: string
+  readonly selectionEpoch?: number | null
   readonly execution?: {
     readonly project: { readonly id: string; readonly revision: number } | null
     readonly host: { readonly kind: string; readonly distribution: string | null }
@@ -94,7 +95,7 @@ export class HomeProcess {
     } finally { agent.destroy() }
   }
 
-  private async ownedRequest(path: string, method: 'GET' | 'POST') {
+  private async ownedRequest(path: string, method: 'GET' | 'POST', open?: { root: string; engine: 'main' }) {
     const owner = this.started
     if (!owner) throw new Error('This request requires an owned Home')
     const agent = new Agent({ keepAlive: true, maxSockets: 1 })
@@ -105,11 +106,38 @@ export class HomeProcess {
         callback?.(new Error('The owned Home connection closed'), new Socket())
         return undefined
       }
-      const response = await this.json(path, method, agent, undefined, method === 'POST' ? owner.updateOwner : undefined)
+      if (open) {
+        if (status.state !== 'stopped' || status.open || status.selectionEpoch !== null) {
+          throw new Error('Dedicated Home must start without another installation open')
+        }
+        // An empty Home can still adopt an engine started outside this Desktop.
+        const facts = await this.json(`/supervisor/installations/facts?root=${encodeURIComponent(open.root)}`, 'GET', agent)
+        requireOwnedConnection(owner.child, facts.socket)
+        const installation = facts.value as { root?: unknown; engines?: unknown } | null
+        if (this.started !== owner || !facts.ok || installation?.root !== open.root || !Array.isArray(installation.engines)
+          || installation.engines.some(engine => engine?.state !== 'stopped')) {
+          throw new Error('Home setup requires all engines in this installation to be stopped. Quit the running engines and try again.')
+        }
+      }
+      const response = await this.json(path, method, agent, open, method === 'POST' && !open ? owner.updateOwner : undefined)
       requireOwnedConnection(owner.child, response.socket)
       if (this.started !== owner) throw new Error('The owned Home process changed')
       return { status, ok: response.ok, value: response.value }
     } finally { agent.destroy() }
+  }
+
+  async openHomeSetup(root: string): Promise<void> {
+    if (!isAbsolute(root) || root !== process.env['DINKSTER_HOME_RUN_ROOT']) throw new Error('Invalid dedicated Home installation')
+    const { ok } = await this.ownedRequest('/supervisor/engine', 'POST', { root, engine: 'main' })
+    if (!ok) throw new Error('Cannot open the dedicated Home installation')
+    const deadline = Date.now() + 120_000
+    while (Date.now() < deadline) {
+      const status = await this.ownedStatus()
+      if (status.open?.root !== root || status.open.engine !== 'main' || status.state === 'failed') break
+      if (status.state === 'ready') return
+      await setTimeout(250)
+    }
+    throw new Error('Dedicated Home did not become ready')
   }
 
   /** A project can be opened while execution and native file authority are absent. */
@@ -182,6 +210,7 @@ export class HomeProcess {
       const toolsPath = [dirname(python), ...(process.platform === 'win32' ? [join(dirname(python), 'Scripts')] : [])].join(delimiter)
       environment['PATH'] = hostPath ? `${toolsPath}${delimiter}${hostPath}` : toolsPath
       child = spawn(toNamespacedPath(python), ['-I', '-B', '-m', 'dinkster_supervisor.home',
+        ...(environment['DINKSTER_HOME_RUN_ROOT'] ? ['--host', '127.0.0.1', '--installation-frontend-port', '0'] : []),
         '--port', new URL(this.url).port, '--frontend-root', this.options.frontend, '--instance', instance], {
         env: environment, cwd: dirname(python), detached: true, windowsHide: true,
         stdio: ['ignore', log.fd, log.fd],

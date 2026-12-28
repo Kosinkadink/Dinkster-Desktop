@@ -31,6 +31,12 @@ const server = createServer(async (request, response) => {
   requests.push({ method: request.method, path: request.url, port: request.socket.remotePort })
   const status = { protocol: 1, role: 'home', instance, supervisor: { pid: process.pid }, state: 'ready' }
   if (process.env.DINKSTER_HOME_RUN_ROOT) {
+    if (request.headers.origin || Object.keys(request.headers).some(key => key.startsWith('sec-fetch-'))) return reply({}, 403)
+    const root = process.env.DINKSTER_HOME_RUN_ROOT
+    if (request.url === '/supervisor/installations/facts?root=' + encodeURIComponent(root)) {
+      const state = process.env.DINKSTER_FIXTURE_ENGINE ?? 'stopped'
+      return reply({ root, engines: [{ name: 'main', state }] })
+    }
     if (request.url === '/supervisor/engine' && request.method === 'POST') {
       if (selected || body.root !== process.env.DINKSTER_HOME_RUN_ROOT || body.engine !== 'main') return reply({}, 409)
       selected = body
@@ -127,6 +133,15 @@ describe('owned Home Desktop restart session', () => {
     await owner.openHomeSetup(root)
     expect((await owner.ownedStatus()).open).toEqual({ root, engine: 'main' })
     await expect(owner.openHomeSetup(root)).rejects.toThrow(/without another installation/)
+  })
+
+  it.each(['starting', 'ready', 'failed'])('does not adopt a %s engine even when Home is empty', async (state) => {
+    const root = join(tmpdir(), 'owner & guest')
+    vi.stubEnv('DINKSTER_HOME_RUN_ROOT', root)
+    vi.stubEnv('DINKSTER_FIXTURE_ENGINE', state)
+    const owner = await home()
+    await expect(owner.openHomeSetup(root)).rejects.toThrow(/stopped/)
+    expect((await owner.ownedStatus()).open).toBeUndefined()
   })
 
   it('confirms a stopped project without inventing an execution binding or trusting a different project', async () => {

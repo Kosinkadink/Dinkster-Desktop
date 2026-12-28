@@ -106,8 +106,18 @@ export class HomeProcess {
         callback?.(new Error('The owned Home connection closed'), new Socket())
         return undefined
       }
-      if (open && (status.state !== 'stopped' || status.open || status.selectionEpoch !== null)) {
-        throw new Error('Dedicated Home must start without another installation open')
+      if (open) {
+        if (status.state !== 'stopped' || status.open || status.selectionEpoch !== null) {
+          throw new Error('Dedicated Home must start without another installation open')
+        }
+        // An empty Home can still adopt an engine started outside this Desktop.
+        const facts = await this.json(`/supervisor/installations/facts?root=${encodeURIComponent(open.root)}`, 'GET', agent)
+        requireOwnedConnection(owner.child, facts.socket)
+        const installation = facts.value as { root?: unknown; engines?: unknown } | null
+        if (this.started !== owner || !facts.ok || installation?.root !== open.root || !Array.isArray(installation.engines)
+          || installation.engines.some(engine => engine?.state !== 'stopped')) {
+          throw new Error('Home setup requires all engines in this installation to be stopped. Quit the running engines and try again.')
+        }
       }
       const response = await this.json(path, method, agent, open, method === 'POST' && !open ? owner.updateOwner : undefined)
       requireOwnedConnection(owner.child, response.socket)

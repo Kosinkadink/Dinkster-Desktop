@@ -5,6 +5,7 @@ import { createReadStream } from 'node:fs'
 import { appendFile, readFile, stat, unlink } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { _electron, expect, request } from '@playwright/test'
 import {
   desktopOfferDigest,
@@ -236,10 +237,91 @@ try {
     assert.equal((await stopped.json()).state, 'stopped')
     await report('Older Stable engine explicitly stopped before replacement.')
   }
-  await Promise.all([
-    app.waitForEvent('close', { timeout: 600000 }),
-    restart.click(),
-  ])
+  const started = Date.now()
+  const trace = (step) =>
+    console.log(`PAIR: +${Date.now() - started}ms ${step}`)
+  await page.evaluate(() => {
+    window.dinksterDesktop.onUpdateRestart(({ phase }) =>
+      console.log(`restart:${phase}`),
+    )
+    window.dinksterDesktop.onInfo(({ update }) =>
+      console.log(`update:${update.state}`),
+    )
+  })
+  let blocked = false
+  page.on('console', (event) => {
+    const text = event.text()
+    if (
+      /^(restart:(prepare|confirm|save|commit|abort)|update:(installing|blocked|failed))$/.test(
+        text,
+      )
+    ) {
+      trace(text)
+      if (text === 'update:blocked') blocked = true
+    }
+  })
+  const child = app.process()
+  assert.equal(child.pid, (await lease()).pid)
+  app.once('close', () => trace('Electron transport closed'))
+  const save = page
+    .getByRole('dialog', { name: 'Save changes before restarting?' })
+    .getByRole('button', { name: 'Save all', exact: true })
+  await restart.click()
+  try {
+    await expect
+      .poll(
+        async () => {
+          if (blocked || child.exitCode !== null || child.signalCode !== null)
+            return true
+          if (!page.isClosed() && (await save.isVisible().catch(() => false))) {
+            trace('Confirming save of the disposable project')
+            await save.click({ timeout: 10000 })
+          }
+          return false
+        },
+        { timeout: 600000, intervals: [500, 1000] },
+      )
+      .toBe(true)
+    assert.equal(child.exitCode, 0)
+    assert.equal((await journal()).attempt?.digest, expected)
+  } catch (error) {
+    const update = await Promise.race([
+      page
+        .evaluate(async () => (await window.dinksterDesktop.info()).update)
+        .catch(() => null),
+      delay(5000, null, { ref: false }),
+    ])
+    // Report only known categories. Errors can contain paths, tokens and command lines.
+    const reason = [
+      'Home is busy',
+      'Home update preparation expired',
+      'Home update identity',
+      'The owned Home update session was lost',
+      'The owned Home update connection closed',
+      'Home refused',
+      'The owned Home child did not exit',
+      'Home update abort',
+      'A Desktop window',
+      'A Desktop document',
+      'Desktop restart was postponed',
+      'Local NSIS readiness timed out',
+      'NSIS',
+      'The local NSIS offer',
+      'Windows update publisher',
+      'Command failed',
+      'Cannot find channel',
+      'No published versions',
+      'New version',
+      'net::',
+      'ENOENT',
+      'EPERM',
+      'EACCES',
+    ].find((prefix) => update?.detail?.startsWith(prefix))
+    trace(
+      `Blocked=${blocked} reason=${reason ?? 'unknown'} exit=${child.exitCode} lease=${(await lease().catch(() => null))?.pid === child.pid} handoff=${(await journal()).attempt?.digest === expected}`,
+    )
+    throw error
+  }
   await report('A closed after Restart to update.')
   if (!mac)
     driver = spawn(
@@ -254,9 +336,19 @@ try {
       { env, stdio: 'inherit' },
     )
   let pid, instance
+  let installerSeen = false
   await expect
     .poll(
       async () => {
+        if (!mac && !installerSeen) {
+          const installers = await json(
+            join(root, 'installer-processes.json'),
+          ).catch(() => [])
+          if (installers.length) {
+            trace('Assisted installer detected')
+            installerSeen = true
+          }
+        }
         try {
           pid = (await lease()).pid
           process.kill(pid, 0)

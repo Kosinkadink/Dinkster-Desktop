@@ -665,7 +665,14 @@ if (platform === 'macos') {
 const binding = await get('projects/default/installation')
 assert.equal(binding.root, install)
 assert.equal(binding.project.uid, before.project)
-const after = await generate(api, home, install, output, second.version)
+const after = await generate(
+  api,
+  home,
+  install,
+  output,
+  second.version,
+  first.version,
+)
 assert.deepEqual(after, before)
 await writeFile(
   join(output, 'confirmed.json'),

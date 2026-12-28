@@ -1,11 +1,18 @@
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect } from '@playwright/test'
 import { selectDefaultInstallation } from './acceptance-candidate.mjs'
 
-export async function generate(request, home, root, evidence, version) {
+export async function generate(
+  request,
+  home,
+  root,
+  evidence,
+  version,
+  previous,
+) {
   const get = async (url) => {
     const response = await request.get(url, { timeout: 180_000 })
     assert.equal(response.status(), 200, await response.text())
@@ -28,9 +35,21 @@ export async function generate(request, home, root, evidence, version) {
       { timeout: 180_000 },
     )
     .toBe('ready')
-  await selectDefaultInstallation(request, home, root)
+  if (!previous) await selectDefaultInstallation(request, home, root)
   const api = new URL('/api/', status.installationFrontend).href
   const { project } = await get(`${api}projects/default`)
+  if (previous) {
+    const prior = JSON.parse(
+      await readFile(join(evidence, `${previous}.json`), 'utf8'),
+    )
+    const name = prior.result.artifacts[0].name
+    assert.match(name, /^RCproof-[a-f0-9-]+_00001\.png$/)
+    assert.deepEqual(
+      await readFile(join(project.folder, name)),
+      await readFile(join(evidence, `${previous}.png`)),
+    )
+    console.log('Retained original project output', name)
+  }
   const { environment } = await get(`${api}environment`)
   const binding = await get(`${home}/supervisor/projects/default/installation`)
   assert.equal(binding.project.uid, project.uid)
@@ -40,12 +59,10 @@ export async function generate(request, home, root, evidence, version) {
   )
   assert.equal(plan.channel, 'stable')
   assert.equal(plan.stale, false)
-  const lock = JSON.parse(
-    await readFile(
-      join(root, 'builds', environment.snapshot, 'dinkster.lock'),
-      'utf8',
-    ),
+  const lockBytes = await readFile(
+    join(root, 'builds', environment.snapshot, 'dinkster.lock'),
   )
+  const lock = JSON.parse(lockBytes.toString('utf8'))
   const packs = lock.packs.map((pack) => pack.pack).sort()
   assert(packs.includes('dinkster-image'))
   const components = plan.components
@@ -104,6 +121,7 @@ export async function generate(request, home, root, evidence, version) {
   const identity = {
     project: project.uid,
     environment,
+    lockSha256: createHash('sha256').update(lockBytes).digest('hex'),
     packs,
     engine: plan.engineRelease,
   }

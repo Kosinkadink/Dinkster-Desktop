@@ -1,0 +1,56 @@
+name: RC Windows verification diagnostic
+on:
+  push:
+    branches: [updates/rc1-windows-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v5
+        with:
+          version: 11.28.8
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26.15.1
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @dinkster/desktop build
+      - name: Compare publisher checks without executing the installer
+        working-directory: packages/desktop
+        run: |
+          $file = Join-Path $env:RUNNER_TEMP 'Dinkster-Desktop-0.2.9-Setup.exe'
+          Invoke-WebRequest 'https://github.com/Kosinkadink/Dinkster-Desktop/releases/download/desktop-v0.2.9/Dinkster-Desktop-0.2.9-Setup.exe' -OutFile $file
+          if ((Get-FileHash $file).Hash -ne 'bc4edbc0a40ec7a8758f8808b8621f28b3daae851955b18d36f6b46e3e160b4b') { throw 'Archive differs' }
+          $s = Get-AuthenticodeSignature -LiteralPath $file
+          if ($s.Status -ne 'Valid' -or !$s.TimeStamperCertificate) { throw 'Invalid reference' }
+          $env:REFERENCE_SUBJECT = $s.SignerCertificate.Subject
+          $env:REFERENCE_FILE = $file
+          @'
+          import { verifyWindowsExecutable } from './dist/platform-update.js'
+          import { execFile } from 'node:child_process'
+          import { promisify } from 'node:util'
+          const { SystemRoot, REFERENCE_FILE: file, REFERENCE_SUBJECT: subject } = process.env
+          const check = async (label, fn) => {
+            const start = Date.now()
+            try {
+              console.log(label, await fn(), Date.now() - start)
+            } catch (e) {
+              console.log(label, { timeout: e.timedOut, code: e.code, stdout: e.stdout, stderr: e.stderr?.slice(0, 300), ms: Date.now() - start })
+              if (label === 'original') process.exitCode = 1
+            }
+          }
+          await check('original', async () => (await verifyWindowsExecutable(file, subject)) === subject)
+          const minimal = { SystemRoot, PATH: SystemRoot + '\\System32', DINKSTER_VERIFY_FILE: file }
+          const profile = { ...minimal }
+          for (const k of ['USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP']) profile[k] = process.env[k]
+          for (const [label, env] of [['minimal',minimal],['profile',profile]]) {
+            await check(label, async () => (await promisify(execFile)(SystemRoot+'\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', ['-NoLogo','-NoProfile','-NonInteractive','-Command',
+              `$ErrorActionPreference='Stop'; [Console]::WriteLine('started'); $s=Get-AuthenticodeSignature -LiteralPath $env:DINKSTER_VERIFY_FILE; [Console]::WriteLine($s.Status.ToString()); $s.SignerCertificate.Subject | ConvertTo-Json -Compress`], {env, windowsHide:true, timeout:120000})).stdout)
+          }
+          await check('repeat', async () => (await verifyWindowsExecutable(file, subject)) === subject)
+          '@ | node --input-type=module

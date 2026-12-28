@@ -1,0 +1,47 @@
+name: Installed public RC upgrade
+on:
+  push:
+    branches: [updates/rc-installed-proof]
+permissions:
+  contents: read
+jobs:
+  installed:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v5
+        with:
+          version: 11.28.8
+          dest: ${{ runner.tool_cache }}/setup-pnpm
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26.15.1
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @dinkster/desktop build
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb openbox libasound2t64 libatk-bridge2.0-0 libgbm1
+      - shell: bash
+        run: |
+          set -eu
+          RC1_COMMIT=$(git rev-parse --verify 'refs/tags/desktop-v0.2.10-rc.1^{commit}')
+          RC2_COMMIT=$(git rev-parse --verify 'refs/tags/desktop-v0.2.10-rc.2^{commit}')
+          export RC1_COMMIT RC2_COMMIT
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run -a sh -c 'openbox & node packages/e2e/scripts/rc-installed.mjs'
+          else
+            node packages/e2e/scripts/rc-installed.mjs
+          fi
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: rc-installed-${{ matrix.os }}
+          path: ${{ runner.temp }}/rc-installed/evidence/
+          retention-days: 14

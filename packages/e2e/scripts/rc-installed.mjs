@@ -1,0 +1,297 @@
+import assert from 'node:assert/strict'
+import { execFileSync, spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdir, readFile, writeFile, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { FuseV1Options, getCurrentFuseWire } from '@electron/fuses'
+import { FuseState } from '@electron/fuses/dist/constants.js'
+import { _electron as electron, expect, request } from '@playwright/test'
+import {
+  DESKTOP_OFFER_KEYS,
+  verifyDesktopOffer,
+  desktopOfferDigest,
+} from '../../desktop/src/desktop-offer.ts'
+import { defaultDataDirectory } from '../../desktop/src/desktop-manager.ts'
+import { verifyMacApp } from '../../desktop/src/mac-update.ts'
+import { verifyWindowsExecutable } from '../../desktop/dist/platform-update.js'
+import {
+  installedSmokeArgs,
+  verifyInstalledLaunch,
+} from './installed-smoke.mjs'
+import { generate } from './rc-project.mjs'
+
+assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
+const root = join(process.env.RUNNER_TEMP, 'rc-installed')
+const output = join(root, 'evidence')
+await mkdir(root)
+await mkdir(output)
+const home = 'http://127.0.0.1:3638'
+await assert.rejects(
+  fetch(`${home}/supervisor/status`),
+  (error) => error.cause?.code === 'ECONNREFUSED',
+)
+const data = defaultDataDirectory()
+for (const directory of [data, join(homedir(), '.dinkster')])
+  await assert.rejects(stat(directory), { code: 'ENOENT' })
+const platform = { win32: 'windows', darwin: 'macos', linux: 'linux' }[
+  process.platform
+]
+const arch = process.arch
+const channel = `rc-${platform}-${arch}`
+const versions = ['0.2.10-rc.1', '0.2.10-rc.2']
+const publicUrl = (version, asset) =>
+  `https://github.com/Kosinkadink/Dinkster-Desktop/releases/download/desktop-v${version}/${asset}`
+const offers = []
+for (const [index, version] of versions.entries()) {
+  const response = await fetch(publicUrl(version, `desktop-${channel}.json`))
+  assert(response.ok)
+  const envelope = await response.text()
+  const offer = verifyDesktopOffer(
+    envelope,
+    { currentVersion: versions[0], keys: DESKTOP_OFFER_KEYS, platform, arch },
+    index === 0,
+  )
+  assert.equal(offer.version, version)
+  assert.equal(offer.release, index + 1)
+  assert.equal(offer.commit, process.env[`RC${index + 1}_COMMIT`])
+  await writeFile(join(output, `${version}-offer.json`), envelope)
+  offers.push(offer)
+}
+const [first, second] = offers
+assert.equal(second.publisher.identity, first.publisher.identity)
+assert.equal(first.compatibility.minimumDesktop, '0.2.9')
+assert.equal(second.compatibility.minimumDesktop, first.version)
+const response = await fetch(publicUrl(first.version, first.archive), {
+  signal: AbortSignal.timeout(600000),
+})
+assert(response.ok)
+const archive = join(root, first.archive)
+const bytes = Buffer.from(await response.arrayBuffer())
+assert.equal(bytes.length, first.size)
+assert.equal(createHash('sha256').update(bytes).digest('hex'), first.sha256)
+await writeFile(archive, bytes, { mode: 0o755 })
+let executablePath = archive
+const bundle = join(root, 'Dinkster.app')
+if (platform === 'macos') {
+  execFileSync('ditto', ['-x', '-k', archive, root])
+  await verifyMacApp(bundle, first.version, first.publisher.identity)
+  const flags = await getCurrentFuseWire(bundle)
+  await writeFile(join(output, 'rc1-fuses.json'), JSON.stringify(flags))
+  assert.equal(
+    flags[FuseV1Options.EnableNodeCliInspectArguments],
+    FuseState.ENABLE,
+    'Sealed RC1 does not allow Playwright main-process inspection',
+  )
+  executablePath = join(bundle, 'Contents/MacOS/Dinkster')
+}
+if (platform === 'windows') {
+  await verifyWindowsExecutable(archive, first.publisher.identity)
+  const folder = join(root, 'Dinkster')
+  execFileSync(
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-Command',
+      `$p=Start-Process -FilePath $env:RC_INPUT -ArgumentList @('/S','/currentuser','/NODESKTOPSHORTCUT',"/D=$env:RC_DEST") -Wait -PassThru;exit $p.ExitCode`,
+    ],
+    {
+      env: { ...process.env, RC_INPUT: archive, RC_DEST: folder },
+      timeout: 180000,
+    },
+  )
+  executablePath = join(folder, 'Dinkster.exe')
+  await verifyWindowsExecutable(executablePath, first.publisher.identity)
+}
+const env = Object.fromEntries(
+  Object.entries(process.env).filter(
+    ([key]) =>
+      !/TOKEN|CREDENTIAL|SECRET|PASSWORD|^DINKSTER_|^GIT_|^ELECTRON_/i.test(
+        key,
+      ),
+  ),
+)
+env.APPIMAGE_EXTRACT_AND_RUN = '1'
+env.CUDA_VISIBLE_DEVICES = ''
+env.DINKSTER_ACCELERATOR = 'cpu'
+const app = await electron.launch({
+  executablePath,
+  env,
+  args: installedSmokeArgs(root),
+  timeout: 180000,
+})
+await writeFile(
+  join(output, 'rc1-launch.json'),
+  JSON.stringify(await verifyInstalledLaunch(app, root)),
+)
+const page = await app.firstWindow({ timeout: 180000 })
+assert.equal(await app.evaluate(({ app }) => app.getVersion()), first.version)
+const api = await request.newContext({ timeout: 180000 })
+const get = async (path) => {
+  const res = await api.get(`${home}/supervisor/${path}`)
+  assert.equal(res.status(), 200, await res.text())
+  return res.json()
+}
+await expect(page).toHaveURL(/^http:\/\/127\.0\.0\.1:3638\//, {
+  timeout: 180000,
+})
+const old = await get('status')
+assert.equal(old.role, 'home')
+assert(old.instance)
+const install = join(root, 'installation')
+const variant = { windows: 'win-cpu', linux: 'linux-cpu', macos: 'mac-arm64' }[
+  platform
+]
+const { plan } = await get(
+  `setup?root=${encodeURIComponent(install)}&variant=${variant}`,
+)
+assert.equal(plan.channel, 'stable')
+assert.equal(plan.refusal, null)
+const start = await api.post(`${home}/supervisor/setup`, {
+  data: { planId: plan.id },
+})
+assert.equal(start.status(), 202, await start.text())
+const job = await start.json()
+await expect
+  .poll(
+    async () => {
+      const step = await get(`setup/${job.id}`)
+      assert(
+        !['failed', 'cancelled'].includes(step.state),
+        JSON.stringify(step.error),
+      )
+      return step.state
+    },
+    { timeout: 1800000, intervals: [3000] },
+  )
+  .toBe('completed')
+const before = await generate(api, home, install, output, first.version)
+const open = page.getByTestId('projects-open').filter({ visible: true })
+const canvas = page.getByTestId('graph-canvas')
+await expect(open.or(canvas).first()).toBeVisible({ timeout: 120000 })
+if (await open.isVisible()) await open.click()
+await expect(canvas).toBeVisible({ timeout: 120000 })
+const journal = async () =>
+  JSON.parse(
+    await readFile(join(data, 'updates', channel, 'journal.json'), 'utf8'),
+  )
+const expected = desktopOfferDigest(second)
+await expect
+  .poll(
+    async () => {
+      try {
+        return (await journal()).queued?.digest
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error
+      }
+    },
+    { timeout: 600000 },
+  )
+  .toBe(expected)
+await page
+  .getByTestId('app-shell-editor')
+  .getByTestId('settings-button')
+  .click()
+await page.getByRole('button', { name: 'Open Updates', exact: true }).click()
+const restart = page.getByRole('button', {
+  name: 'Restart to update',
+  exact: true,
+})
+await expect(restart).toBeEnabled({ timeout: 60000 })
+await page.screenshot({ path: join(output, 'restart.png') })
+// Windows checks the cache, installed publisher and staged installer before exit.
+await Promise.all([
+  app.waitForEvent('close', {
+    timeout: platform === 'windows' ? 450000 : 180000,
+  }),
+  restart.click(),
+])
+let driver
+if (platform === 'windows')
+  driver = spawn(
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-File',
+      join(import.meta.dirname, 'advance-update-installer.ps1'),
+      '-Root',
+      root,
+    ],
+    { env, stdio: 'inherit' },
+  )
+await expect
+  .poll(
+    async () => {
+      try {
+        const owner = JSON.parse(
+          await readFile(join(data, 'engine', 'lifecycle.lock'), 'utf8'),
+        )
+        const log = await readFile(join(data, 'logs', 'desktop.log'), 'utf8')
+        const started = log.split('\n').some((line) => {
+          try {
+            const row = JSON.parse(line)
+            return (
+              row.event === 'desktop-startup' &&
+              row.pid === owner.pid &&
+              row.version === second.version
+            )
+          } catch {
+            return false
+          }
+        })
+        return (
+          started &&
+          (await journal()).healthy?.digest === expected &&
+          (await get('status')).instance !== old.instance
+        )
+      } catch {
+        return false
+      }
+    },
+    { timeout: 300000 },
+  )
+  .toBe(true)
+if (platform === 'windows')
+  await verifyWindowsExecutable(executablePath, second.publisher.identity)
+if (platform === 'linux')
+  assert.equal(
+    createHash('sha256')
+      .update(await readFile(executablePath))
+      .digest('hex'),
+    second.sha256,
+  )
+if (platform === 'macos') {
+  await verifyMacApp(bundle, second.version, first.publisher.identity)
+  // ShipIt relaunches through Launch Services, outside Playwright's process.
+  const { pid } = JSON.parse(
+    await readFile(join(data, 'engine', 'lifecycle.lock'), 'utf8'),
+  )
+  assert(Number.isSafeInteger(pid) && pid > 0)
+  const command = execFileSync(
+    '/bin/ps',
+    ['-ww', '-p', String(pid), '-o', 'command='],
+    { encoding: 'utf8' },
+  ).trim()
+  assert(command === executablePath || command.startsWith(`${executablePath} `))
+  await writeFile(
+    join(output, 'rc2-launch.json'),
+    JSON.stringify({
+      pid,
+      executablePath,
+      mockKeychain: command.includes('--use-mock-keychain'),
+      profileOverride: command.includes('--user-data-dir'),
+      debugger: /--(?:inspect|remote-debugging)/.test(command),
+    }),
+  )
+}
+const binding = await get('projects/default/installation')
+assert.equal(binding.root, install)
+assert.equal(binding.project.uid, before.project)
+const after = await generate(api, home, install, output, second.version)
+assert.deepEqual(after, before)
+await writeFile(
+  join(output, 'confirmed.json'),
+  JSON.stringify({ before, after, journal: await journal() }, null, 2),
+)
+await api.dispose()
+driver?.unref()

@@ -65,6 +65,9 @@ importers:
 
   packages/e2e:
     devDependencies:
+      '@electron/fuses':
+        specifier: 1.8.0
+        version: 1.8.0
       '@playwright/test':
         specifier: ^1.50.0
         version: 1.63.0

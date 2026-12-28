@@ -202,6 +202,7 @@ export interface DesktopBridge {
   redockWindow(): Promise<void>
   switchProject(projectId: string): Promise<void>
   openProjectWindow(projectId: string): Promise<void>
+  openConnectedOriginal(selection: { origin: string; homeId: string; projectId: string; uid: string }): Promise<void>
   setConnectionCredential(profileId: string, url: string | undefined, secret: string | null): Promise<void>
   /**
    * Clear a deleted profile's credential and permanently refuse later sets

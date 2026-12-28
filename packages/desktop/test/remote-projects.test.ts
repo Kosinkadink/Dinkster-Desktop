@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { remoteProjectsRequest } from '../src/remote-projects.js'
+import { checkConnectedOriginal, connectedOriginal, remoteProjectsRequest } from '../src/remote-projects.js'
 import type { DesktopBridge } from '../src/types.js'
 
 const electron = vi.hoisted(() => ({
@@ -8,6 +8,32 @@ const electron = vi.hoisted(() => ({
   webUtils: {},
 }))
 vi.mock('electron', () => electron)
+
+it('constructs only an origin-bound original and refuses a replaced Home or project', async () => {
+  const local = 'http://127.0.0.1:3638'
+  const selection = { origin: 'https://studio.test:8443', projectId: 'film', homeId: 'a'.repeat(32), uid: '3be99434-5b3c-49a6-8a0d-806f91c92e0e' }
+  const link = connectedOriginal(selection, local)
+  expect(link.href).toBe(`https://studio.test:8443/?dinksterProject=film&dinksterHome=${selection.homeId}&dinksterUid=${selection.uid}`)
+  for (const origin of [local, 'file:///tmp', 'https://user@studio.test', 'https://studio.test/path', 'https://studio.test?token=test', 'https://studio.test#fragment']) {
+    expect(() => connectedOriginal({ ...selection, origin }, local)).toThrow()
+  }
+  for (const change of [{ projectId: '../film' }, { homeId: 'wrong' }, { uid: '' }, { token: 'extra' }]) {
+    expect(() => connectedOriginal({ ...selection, ...change }, local)).toThrow()
+  }
+  const home = { role: 'home', homeId: selection.homeId }
+  const project = { id: 'film', uid: selection.uid, deleted: false }
+  vi.stubGlobal('fetch', async (url: URL) => Response.json(url.pathname === '/supervisor/status' ? home : { project }))
+  try {
+    await checkConnectedOriginal(link)
+    home.homeId = 'b'.repeat(32)
+    await expect(checkConnectedOriginal(link)).rejects.toThrow()
+    home.homeId = selection.homeId
+    project.uid = '4be99434-5b3c-49a6-8a0d-806f91c92e0e'
+    await expect(checkConnectedOriginal(link)).rejects.toThrow()
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
 
 it('recovers a failed editor read even when consecutive discovery polls agree', async () => {
   await import('../src/preload.js')

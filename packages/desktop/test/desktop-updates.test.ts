@@ -362,6 +362,10 @@ describe('offline Desktop queue and recovery', () => {
       const local = await openLocalUpdateFeed({ ...update, offer: { ...update.offer, platform } })
       try {
         const endpoint = platform === 'macos' ? local.url : `${local.url}/latest.yml`
+        if (platform === 'windows') {
+          expect((await fetch(`${endpoint}?noCache=1katmcec9`)).status).toBe(200)
+          expect((await fetch(`${endpoint}.blockmap?noCache=1katmcec9`)).status).toBe(404)
+        }
         const document = await (await fetch(endpoint)).json() as { url?: string; files?: { url: string; size: number; sha512: string }[]; name?: string; version?: string }
         const archive = platform === 'macos' ? document.url! : `${local.url}/${document.files![0]!.url}`
         expect(new URL(archive).origin).toBe(new URL(local.url).origin)

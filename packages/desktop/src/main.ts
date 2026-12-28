@@ -564,43 +564,48 @@ function requestOrigin(url: string): string | undefined {
 }
 
 let accountRevision = 0
-let signInPage: { document: object; installation: string; revision: number; url: string } | undefined
+let startingSignIn = false
 
-ipcMain.handle('desktop:account-sign-in', async (event, reopen: unknown) => {
+ipcMain.handle('desktop:account-sign-in', async (event, ...args: unknown[]) => {
   trustedIpc(event)
   const id = senderWindowId(event)
   const document = documents.get(id)
-  if (!document || document.origin !== home.url || typeof reopen !== 'boolean') throw new Error('Sign-in requires Desktop Home')
+  if (!document || document.origin !== home.url || args.length || startingSignIn) throw new Error('Sign-in requires Desktop Home')
   const current = async () => {
     const status = await home.ownedStatus()
     trustedIpc(event)
     if (documents.get(id) !== document || status.state !== 'ready' || !status.open?.root || !status.homeId) throw new Error('Sign-in context changed')
     return JSON.stringify([status.instance, status.homeId, status.open.root, status.open.engine])
   }
-  const installation = await current()
   const endpoint = `${home.url}/api/account`
   const options = { credentials: 'include', redirect: 'error', cache: 'no-store' } as const
-  try {
-    let page = signInPage
-    if (!reopen) {
-      const response = await event.sender.session.fetch(`${endpoint}/sign-in`, {
-        ...options, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(30000),
-      })
-      if (response.status !== 202) throw new Error()
-      const url = pendingSignInUrl(services, await response.json())
-      if (!url) throw new Error()
-      page = { document, installation, revision: accountRevision, url }
-    }
-    if (!page || page.document !== document || page.installation !== installation || page.revision !== accountRevision) throw new Error()
+  const account = async () => {
     const status = await event.sender.session.fetch(endpoint, { ...options, signal: AbortSignal.timeout(5000) })
     if (!status.ok) throw new Error()
-    const account = await status.json() as { signedIn?: boolean; signIn?: { state?: string } }
-    if (account.signedIn !== false || account.signIn?.state !== 'pending' || installation !== await current()
-      || page.revision !== accountRevision || (reopen && page !== signInPage)) throw new Error()
-    signInPage = page
-    await shell.openExternal(page.url)
+    return await status.json() as { signedIn?: boolean; signIn?: { state?: string } }
+  }
+  startingSignIn = true
+  try {
+    const installation = await current()
+    // A second POST during a pending attempt returns its consumed one-use URL.
+    const before = await account()
+    if (before.signedIn !== false || (before.signIn?.state !== 'idle' && before.signIn?.state !== 'failed')
+      || installation !== await current()) throw new Error()
+    const response = await event.sender.session.fetch(`${endpoint}/sign-in`, {
+      ...options, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(30000),
+    })
+    if (response.status !== 202) throw new Error()
+    const revision = accountRevision
+    const url = pendingSignInUrl(services, await response.json())
+    if (!url) throw new Error()
+    const pending = await account()
+    if (pending.signedIn !== false || pending.signIn?.state !== 'pending' || installation !== await current()
+      || revision !== accountRevision) throw new Error()
+    await shell.openExternal(url)
   } catch {
     throw new Error('Could not open the pending account sign-in')
+  } finally {
+    startingSignIn = false
   }
 })
 
@@ -1125,7 +1130,6 @@ if (primaryInstance) app.whenReady().then(async () => {
   session.defaultSession.cookies.on('changed', (_event, cookie) => {
     if (cookie.name !== 'dinkster_account' || cookie.domain !== '127.0.0.1') return
     accountRevision++
-    signInPage = undefined
     for (const managed of windows.values()) {
       if (!managed.isDestroyed()) managed.webContents.send('desktop:remote-homes-changed')
     }

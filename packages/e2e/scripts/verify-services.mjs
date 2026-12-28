@@ -669,28 +669,55 @@ try {
         : []),
       ...(hostPath ? [hostPath] : []),
     ].join(delimiter)
+    const releases = new Map()
     for (const channel of receipt.channels) {
-      if (channelSwitch)
-        receipt.channelSwitch = {
-          ...receipt.channelSwitch,
-          from: 'stable',
-          to: candidate.channel,
-          result:
-            channel === 'stable' ? 'before transition' : 'transition started',
-        }
-      let selected
-      if (candidate && channel === candidate.channel) {
-        selected = await readSignedRelease(tools.python, channel, candidate, {
-          bootstrap: !channelSwitch,
-        })
+      const pin = candidate?.channel === channel ? candidate : undefined
+      if (!pin && !channelSwitch) continue
+      const selected = await readSignedRelease(tools.python, channel, pin, {
+        bootstrap: !channelSwitch,
+      })
+      releases.set(channel, selected)
+      if (pin) {
         receipt.candidateRelease = {
           channel: selected.channel,
           engine: selected.manifest,
           tools: selected.toolsManifest,
         }
       }
+    }
+    if (channelSwitch) {
+      const versions = receipt.channels.map(
+        (name) => releases.get(name).manifest.version,
+      )
+      const comparison = await promisify(execFile)(
+        tools.python,
+        [
+          '-I',
+          '-c',
+          'import sys; from packaging.version import Version; a,b=map(Version,sys.argv[1:]); print((a>b)-(a<b))',
+          ...versions,
+        ],
+        { env, timeout: 30_000 },
+      )
+      const order = JSON.parse(comparison.stdout)
+      assert(
+        [-1, 1].includes(order),
+        `Forward upgrade requires distinct engine versions: ${versions.join(' and ')}`,
+      )
+      if (order > 0) receipt.channels.reverse()
+      const [from, to] = receipt.channels
+      receipt.channelSwitch = {
+        from,
+        to,
+        fromEngineVersion: releases.get(from).manifest.version,
+        toEngineVersion: releases.get(to).manifest.version,
+        result: 'before transition',
+      }
+    }
+    for (const channel of receipt.channels) {
+      const selected = releases.get(channel)
       progress('setup started', channel)
-      const switching = channelSwitch && channel === candidate.channel
+      const switching = channel === receipt.channelSwitch?.to
       const project = {
         channel,
         root: switching ? installedRoot : join(root, channel),
@@ -727,26 +754,11 @@ try {
           throw error
         })
       if (switching) {
+        receipt.channelSwitch.result = 'transition started'
         assert.equal(project.root, receipt.installations[0].root)
-        const fromVersion = receipt.installations[0].engine.version
-        const toVersion = selected.manifest.version
-        const comparison = await promisify(execFile)(
-          tools.python,
-          [
-            '-I',
-            '-c',
-            'import json,sys; from packaging.version import Version; print(json.dumps(Version(sys.argv[2]) > Version(sys.argv[1])))',
-            fromVersion,
-            toVersion,
-          ],
-          { env, timeout: 30_000 },
-        )
-        receipt.channelSwitch.fromEngineVersion = fromVersion
-        receipt.channelSwitch.toEngineVersion = toVersion
         assert.equal(
-          JSON.parse(comparison.stdout),
-          true,
-          `Forward upgrade requires a newer engine: ${fromVersion} -> ${toVersion}`,
+          receipt.installations[0].channel,
+          receipt.channelSwitch.from,
         )
         const previous = (
           await readFile(join(project.root, 'current'), 'utf8')
@@ -757,7 +769,7 @@ try {
           '--channel',
           channel,
           '--engine-release',
-          candidate.engineRelease,
+          selected.channel.engine.release,
           '--base-id',
           selected.channel.base[variant].id,
           '--mirror',
@@ -767,9 +779,9 @@ try {
           (await environment(...target, '--plan')).stdout,
         )
         assert.equal(review.status, 'planned')
-        assert.equal(review.sourceChannel, 'stable')
+        assert.equal(review.sourceChannel, receipt.channelSwitch.from)
         assert.equal(review.channel, channel)
-        assert.equal(review.engineRelease, candidate.engineRelease)
+        assert.equal(review.engineRelease, selected.channel.engine.release)
         assert.match(review.approval, /^sha256:[a-f0-9]{64}$/)
         assert.equal(
           (await readFile(join(project.root, 'current'), 'utf8')).trim(),
@@ -794,7 +806,7 @@ try {
         const settings = JSON.parse(
           await readFile(join(project.root, 'environment.json'), 'utf8'),
         )
-        assert.equal(settings.channel, candidate.channel)
+        assert.equal(settings.channel, channel)
         receipt.channelSwitch = {
           ...receipt.channelSwitch,
           root: project.root,
@@ -805,7 +817,7 @@ try {
         const home = await launch('production', installedRoot)
         const params = {
           root: project.root,
-          ...(channelSwitch ? {} : { channel }),
+          ...(channel === 'stable' ? {} : { channel }),
           variant,
         }
         const planResponse = await home.request.get(
@@ -859,8 +871,8 @@ try {
         }
         assert.equal(plan.refusal, null)
         assert.equal(plan.channel, channel)
-        if (candidate && channel === candidate.channel)
-          assert.equal(plan.engineRelease, candidate.engineRelease)
+        if (selected)
+          assert.equal(plan.engineRelease, selected.channel.engine.release)
         const started = await home.request.post(`${homeUrl}/supervisor/setup`, {
           data: { planId: plan.id },
           // Home revalidates the complete plan before returning a job.
@@ -888,7 +900,7 @@ try {
           .toBe('completed')
         // Bind before the next launch can restore the previous channel.
         await selectDefaultInstallation(home.request, homeUrl, project.root)
-        if (channelSwitch) {
+        if (channelSwitch || channel === 'stable') {
           const review = await home.request.get(
             `${homeUrl}/supervisor/installations/update`,
             { params: { root: project.root }, timeout: 120_000 },
@@ -898,7 +910,9 @@ try {
           assert.equal(update.sourceChannel, channel)
           assert.equal(update.channel, channel)
           assert.equal(update.engineRelease, plan.engineRelease)
-          receipt.channelSwitch.defaultReview = update.engineRelease
+          if (channelSwitch)
+            receipt.channelSwitch.defaultReview = update.engineRelease
+          else receipt.defaultReview = update.engineRelease
         }
         progress('setup applied; closing Desktop', channel)
         await quit()
@@ -911,11 +925,18 @@ try {
       assert.equal(installed.status, 'clean')
       assert.equal(typeof installed.engine?.version, 'string')
       assert.match(installed.engine.release, /^sha256:[a-f0-9]{64}$/)
-      if (candidate && channel === candidate.channel) {
-        assert.equal(installed.engine.release, candidate.engineRelease)
-        await readSignedRelease(tools.python, channel, candidate, {
-          bootstrap: !channelSwitch,
-        })
+      if (selected) {
+        assert.equal(installed.engine.release, selected.channel.engine.release)
+        assert.equal(installed.engine.version, selected.manifest.version)
+        const live = await readSignedRelease(
+          tools.python,
+          channel,
+          candidate?.channel === channel ? candidate : undefined,
+          {
+            bootstrap: !channelSwitch,
+          },
+        )
+        assert.equal(live.channelText, selected.channelText)
       }
       installedRoot = project.root
       receipt.installations.push({

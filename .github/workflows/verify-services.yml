@@ -33,7 +33,7 @@ jobs:
       DINKSTER_SERVICES_HOST: ${{ matrix.host }}
       DINKSTER_ACCEPTANCE_CANDIDATE: ${{ matrix.host == 'native' && inputs.acceptance_candidate || '' }}
       DINKSTER_ACCEPTANCE_SWITCH: ${{ matrix.host == 'native' && inputs.channel_switch && '1' || '0' }}
-      CUDA_VISIBLE_DEVICES: ''
+      CUDA_VISIBLE_DEVICES: ${{ startsWith(matrix.os, 'windows-') && '-1' || '' }}
       DINKSTER_ACCELERATOR: cpu
     steps:
       - uses: actions/checkout@v5

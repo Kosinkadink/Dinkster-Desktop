@@ -5,7 +5,7 @@ import { appendFileSync } from 'node:fs'
 import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join, resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { _electron as electron, expect } from '@playwright/test'
 import { acquireEnvironmentTools } from '../../desktop/dist/environment-tools.js'
 import toolsPin from '../../desktop/src/environment-tools-release.json' with { type: 'json' }
@@ -15,6 +15,7 @@ import {
   selectDefaultInstallation,
 } from './acceptance-candidate.mjs'
 import { forwardMirror } from './forward-mirror.mjs'
+import { cpuEnvironment } from './cpu-environment.mjs'
 
 assert.equal(
   process.env.RUNNER_ENVIRONMENT,
@@ -99,8 +100,7 @@ Object.assign(env, {
   USERPROFILE: home,
   DINKSTER_HOME: home,
   DINKSTER_DESKTOP_DATA: join(root, 'desktop'),
-  DINKSTER_ACCELERATOR: 'cpu',
-  CUDA_VISIBLE_DEVICES: '',
+  ...cpuEnvironment,
   XDG_DATA_HOME: join(root, 'xdg-data'),
   XDG_CONFIG_HOME: join(root, 'xdg-config'),
   XDG_CACHE_HOME: join(root, 'xdg-cache'),
@@ -426,6 +426,8 @@ assert Version(packages['dinkster-inference']) >= Version('0.1.2')
 assert Version(packages['dinkster-frontend']) >= Version('0.1.0')
 lock = json.loads((root / 'dinkster.lock').read_text())
 minimums = json.loads(sys.argv[2])
+probe = sys.argv[3]
+cuda_visibility = [json.loads(subprocess.check_output([sys.executable, '-I', probe], text=True))]
 packs = {entry['pack']: entry['version'] for entry in lock['packs']}
 assert len(packs) == len(lock['packs'])
 assert packs.keys() == minimums.keys(), (packs, minimums)
@@ -441,10 +443,12 @@ for name, version in packs.items():
     pack_python = root / 'packs' / name / ('Scripts/python.exe' if sys.platform == 'win32' else 'bin/python')
     actual = subprocess.check_output([str(pack_python), '-I', '-c', 'import importlib.metadata as m, sys; print(m.version(sys.argv[1]))', name], text=True).strip()
     assert actual == version, (name, actual, version)
-print(json.dumps({'python': sys.executable, 'packages': packages, 'packs': packs, 'sourceLock': lock}))
+    cuda_visibility.append(json.loads(subprocess.check_output([str(pack_python), '-I', probe], text=True)))
+print(json.dumps({'python': sys.executable, 'packages': packages, 'packs': packs, 'sourceLock': lock, 'cudaVisibility': cuda_visibility}))
 `,
         generation,
         JSON.stringify(manifest.defaultPacks),
+        fileURLToPath(new URL('./cpu-visibility.py', import.meta.url)),
       ],
       { encoding: 'utf8', env, timeout: 120_000 },
     ),

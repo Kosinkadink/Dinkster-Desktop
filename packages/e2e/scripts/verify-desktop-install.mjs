@@ -3,6 +3,7 @@ import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { resolve, join } from 'node:path'
 import { _electron as electron, expect } from '@playwright/test'
 import { installedSmokeArgs, verifyInstalledLaunch } from './installed-smoke.mjs'
+import { cpuEnvironment } from './cpu-environment.mjs'
 
 const executablePath = process.env.DINKSTER_DESKTOP_EXECUTABLE
 const directory = process.env.DINKSTER_DESKTOP_VERIFY_ROOT
@@ -36,8 +37,7 @@ Object.assign(env, {
   XDG_CACHE_HOME: join(root, 'xdg-cache'),
   LOCALAPPDATA: join(root, 'local-app-data'),
   APPDATA: join(root, 'app-data'),
-  CUDA_VISIBLE_DEVICES: '',
-  DINKSTER_ACCELERATOR: 'cpu',
+  ...cpuEnvironment,
   // AppImage needs shell utilities; Home must use its verified bundled interpreter.
   PATH: process.platform === 'win32' ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32') : '/usr/bin:/bin',
 })

@@ -10,6 +10,7 @@ import { promisify } from 'node:util'
 import { HomeProcess } from '../../desktop/dist/home-process.js'
 import { WslHost, wslWindowsPath } from '../../desktop/dist/wsl.js'
 import desktop from '../../desktop/package.json' with { type: 'json' }
+import { cpuEnvironment } from './cpu-environment.mjs'
 
 assert.equal(process.platform, 'win32', 'Run on Windows, not inside WSL')
 assert(process.env.DINKSTER_WSL_ARTIFACTS, 'Set an owned evidence directory')
@@ -72,8 +73,7 @@ for (const [key, folder] of Object.entries({
   process.env[key] = join(scratch, folder)
   await mkdir(process.env[key])
 }
-process.env.CUDA_VISIBLE_DEVICES = ''
-process.env.DINKSTER_ACCELERATOR = 'cpu'
+Object.assign(process.env, cpuEnvironment)
 await writeFile(
   join(process.env.DINKSTER_HOME, 'model-settings.json'),
   JSON.stringify({ version: 1, locations: [] }),

@@ -27,7 +27,7 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     env:
       DINKSTER_ACCEPTANCE_CANDIDATE: ${{ inputs.acceptance_candidate }}
-      CUDA_VISIBLE_DEVICES: ''
+      CUDA_VISIBLE_DEVICES: ${{ startsWith(matrix.os, 'windows-') && '-1' || '' }}
       DINKSTER_ACCELERATOR: cpu
     steps:
       - uses: actions/checkout@v5

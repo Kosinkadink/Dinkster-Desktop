@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { Transform } from 'node:stream'
 import { _electron as electron, chromium, expect } from '@playwright/test'
+import { cpuEnvironment } from './cpu-environment.mjs'
 
 // Only disposable installed fixtures and a private loopback feed are accepted.
 for (const name of [
@@ -246,8 +247,7 @@ async function scenario(name, body) {
     XDG_CACHE_HOME: join(directory, 'cache'),
     APPDATA: join(directory, 'roaming'),
     LOCALAPPDATA: join(directory, 'local'),
-    DINKSTER_ACCELERATOR: 'cpu',
-    CUDA_VISIBLE_DEVICES: '',
+    ...cpuEnvironment,
     APPIMAGE_EXTRACT_AND_RUN: '1',
     TEMP: temporary,
     TMP: temporary,

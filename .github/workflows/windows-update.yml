@@ -15,7 +15,6 @@ permissions:
 
 env:
   DINKSTER_ACCELERATOR: cpu
-  CUDA_VISIBLE_DEVICES: ''
 
 jobs:
   installed:
@@ -25,6 +24,8 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      CUDA_VISIBLE_DEVICES: ${{ startsWith(matrix.os, 'windows-') && '-1' || '' }}
     timeout-minutes: 50
     defaults:
       run:

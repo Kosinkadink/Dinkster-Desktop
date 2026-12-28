@@ -165,6 +165,8 @@ export interface RemoteRuns {
 }
 
 export interface DesktopBridge {
+  openHomeSetup?(): Promise<void>
+  signInHomeSetup?(): Promise<void>
   openAccountSignIn(reopen: boolean): Promise<void>
   readonly remoteRuns: RemoteRuns
   readonly remoteProjects: RemoteProjects

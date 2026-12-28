@@ -154,4 +154,8 @@ const bridge: DesktopBridge = {
   },
 }
 
-contextBridge.exposeInMainWorld('dinksterDesktop', bridge)
+const setup = process.argv.includes('--dinkster-home-setup')
+contextBridge.exposeInMainWorld('dinksterDesktop', setup ? {
+  openHomeSetup: () => ipcRenderer.invoke('desktop:open-home-setup'),
+  signInHomeSetup: () => ipcRenderer.invoke('desktop:sign-in-home-setup'),
+} satisfies Pick<DesktopBridge, 'openHomeSetup' | 'signInHomeSetup'> : bridge)

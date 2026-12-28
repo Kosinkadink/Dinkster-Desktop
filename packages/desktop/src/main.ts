@@ -16,7 +16,7 @@ import { saveFile } from './save-file.js'
 import { CredentialStore, credentialOrigin, hasAuthorizationHeader, type CredentialCipher } from './credential-store.js'
 import { canRegisterDeepLinks, deepLinkFromArgv, parseDeepLink } from './deep-link.js'
 import { RotatingLog } from './rotating-log.js'
-import { desktopTitle, parseDesktopServices, pendingSignInUrl } from './services.js'
+import { desktopTitle, machineStartUrl, parseDesktopServices, pendingSignInUrl } from './services.js'
 import { ShellUpdater } from './shell-updater.js'
 import type { LocalDesktopUpdate } from './desktop-update-store.js'
 import { UpdateRestartBarrier, type UpdateWindowParticipant } from './update-restart.js'
@@ -58,6 +58,9 @@ const launcher = new LauncherSelection(dataDirectory, app.getVersion(), toolsRel
 const home = new HomeProcess({ frontend: appDirectory, dataDirectory, tools, desktopVersion: app.getVersion(),
   ...(app.isPackaged ? { selectLauncher: () => launcher.startup(logFailure) } : {}) })
 let homeIdentity: HomeStatus | undefined
+const setupRoot = process.env['DINKSTER_HOME_RUN_ROOT']
+const setupUrl = `${home.url}/?homeSetup=1`
+let operator: BrowserWindow | undefined
 const wslHost = new WslHost(dataDirectory, tools)
 if (app.isPackaged && process.platform === 'win32') {
   process.env['DINKSTER_MXC_EXECUTABLE'] = join(process.resourcesPath, 'sandbox', 'wxc-exec.exe')
@@ -296,7 +299,7 @@ async function shutdown(): Promise<void> {
     await wslHost.close()
     await home.stop()
     if (layoutWriteTimer !== undefined) clearTimeout(layoutWriteTimer)
-    await persistWindowLayout()
+    if (!setupRoot) await persistWindowLayout()
     for (const managed of windows.values()) managed.destroy()
     windows.clear()
     documents.clear()
@@ -429,8 +432,67 @@ async function createManagedWindow(id: string): Promise<BrowserWindow> {
   return managed
 }
 
+async function createHomeSetup(root: string): Promise<void> {
+  if (!home.owned) throw new Error('Quit the running Home before opening Home setup.')
+  await home.openHomeSetup(root)
+  const owner = await home.ownedStatus()
+  const isolated = session.fromPartition(`home-setup-${randomUUID()}`, { cache: false })
+  denyRendererPermissions(isolated)
+  const check = async (event?: Electron.IpcMainInvokeEvent) => {
+    const status = await home.ownedStatus()
+    if (quitting || status.state !== 'ready' || status.open?.root !== root || status.open.engine !== 'main'
+      || status.instance !== owner.instance || !Number.isSafeInteger(status.selectionEpoch) || status.selectionEpoch !== owner.selectionEpoch
+      || (event && (!operator || operator.isDestroyed() || event.sender !== operator.webContents
+        || event.senderFrame !== operator.webContents.mainFrame || event.senderFrame.url !== setupUrl))) {
+      throw new Error('Home setup is no longer available')
+    }
+  }
+  const request = async (operation: 'status' | 'sign-in') => {
+    const response = await isolated.fetch(`${home.url}/api/account/home-setup`, {
+      method: 'POST', credentials: 'include', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(30000),
+      headers: { Origin: home.url, 'Content-Type': 'application/json' }, body: JSON.stringify({ operation }),
+    })
+    if (response.status !== 200) throw new Error('Dedicated Home setup unavailable')
+    return await response.json() as { dedicated?: boolean; signedIn?: boolean; pending?: boolean; authorizationUrl?: unknown }
+  }
+  await check()
+  if ((await request('status')).dedicated !== true) throw new Error('Home setup requires a dedicated installation')
+  await check()
+  const panel = new BrowserWindow({
+    title: `${desktopTitle(services)} - Home setup`, show: false, backgroundColor: windowBackground(),
+    webPreferences: { ...secureWebPreferences(join(app.getAppPath(), 'dist', 'preload.cjs')),
+      session: isolated, additionalArguments: ['--dinkster-home-setup'] },
+  })
+  operator = panel
+  panel.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  panel.webContents.on('will-navigate', event => event.preventDefault())
+  panel.webContents.on('will-redirect', event => event.preventDefault())
+  panel.once('closed', () => { operator = undefined })
+  ipcMain.handle('desktop:open-home-setup', async event => {
+    await check(event)
+    panel.show()
+    panel.focus()
+  })
+  ipcMain.handle('desktop:sign-in-home-setup', async event => {
+    await check(event)
+    const initial = await request('status')
+    if (initial.dedicated !== true || initial.signedIn !== false || initial.pending !== false) throw new Error('Home sign-in unavailable')
+    await check(event)
+    const url = machineStartUrl((await request('sign-in')).authorizationUrl)
+    const pending = await request('status')
+    if (!url || pending.dedicated !== true || pending.signedIn !== false || pending.pending !== true) throw new Error('No pending Home sign-in')
+    await check(event)
+    await shell.openExternal(url)
+  })
+  await panel.loadURL(setupUrl)
+  await check()
+  if (panel.webContents.getURL() !== setupUrl) throw new Error('Unexpected Home setup page')
+  panel.show()
+}
+
 async function createWindows(): Promise<void> {
   homeIdentity = await home.start()
+  if (setupRoot) return createHomeSetup(setupRoot)
   // The preload can request new windows before the primary finishes loading.
   await windowQueue.run(async () => {
     const primary = screen.getPrimaryDisplay().workArea
@@ -1024,11 +1086,16 @@ if (canRegisterDeepLinks(process.argv, process.env)) {
     if (process.argv[1]) app.setAsDefaultProtocolClient('dinkster', process.execPath, [resolve(process.argv[1])])
   } else app.setAsDefaultProtocolClient('dinkster')
 }
-const primaryInstance = app.requestSingleInstanceLock({ services })
+const primaryInstance = app.requestSingleInstanceLock({ services, setupRoot })
 lifecycleDiagnostic('instance-lock', { primaryInstance, services })
 if (!primaryInstance) app.quit()
 app.on('second-instance', (_event, argv, _directory, additionalData) => {
   startupInterrupted = true
+  if ((additionalData as { setupRoot?: unknown } | undefined)?.setupRoot !== setupRoot) {
+    dialog.showErrorBox('Profile in use', 'Quit Dinkster before switching between Home setup and the editor.')
+    return
+  }
+  if (setupRoot) { operator?.show(); operator?.focus(); return }
   const incoming = (additionalData as { services?: unknown } | undefined)?.services
   if (incoming !== services) { dialog.showErrorBox('Hosted services do not match', `Dinkster is already running with ${services} services. Close it before launching with different services.`); return }
   const link = deepLinkFromArgv(argv)
@@ -1037,7 +1104,7 @@ app.on('second-instance', (_event, argv, _directory, additionalData) => {
   if (primary) { primary.show(); primary.focus() }
 })
 app.on('open-url', (event, url) => { event.preventDefault(); const link = parseDeepLink(url); if (link) void routeDeepLink(link) })
-app.on('activate', () => { const primary = windows.get('primary'); if (primary) { primary.show(); primary.focus() } })
+app.on('activate', () => { const primary = operator ?? windows.get('primary'); if (primary) { primary.show(); primary.focus() } })
 if (primaryInstance) app.whenReady().then(async () => {
   lifecycleDiagnostic('startup-ready')
   lifecycleLease = await acquireLifecycleLease(dataDirectory)
@@ -1061,6 +1128,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     }
   })
   lifecycleDiagnostic('windows-loading')
+  if (setupRoot) return createWindows()
   await shellUpdater.start()
   // Before the first window there is no owned Home to stop. A live listener
   // belongs to someone else; let the normal startup path adopt it instead.
@@ -1121,6 +1189,7 @@ if (primaryInstance) app.whenReady().then(async () => {
   tray.on('double-click', () => { const primary = windows.get('primary'); if (primary) { primary.show(); primary.focus() } })
 }).catch((error: unknown) => {
   lifecycleDiagnostic('startup-failed')
+  if (setupRoot) dialog.showErrorBox('Home setup unavailable', 'Quit any running Dinkster using this profile, then check the dedicated installation and try again.')
   logFailure(error)
   app.quit()
 })

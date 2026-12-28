@@ -21,16 +21,18 @@ export function desktopTitle(services: DesktopServices, development = false): st
   return development ? 'Dinkster - Development - unpublished sources' : 'Dinkster'
 }
 
+export function machineStartUrl(url: unknown): string | undefined {
+  if (typeof url !== 'string') return
+  const match = /^http:\/\/127\.0\.0\.1:([1-9]\d{3,4})\/start\?token=[\w-]{43}$/.exec(url)
+  if (match && Number(match[1]) >= 1024 && Number(match[1]) <= 65535) return url
+}
+
 export function pendingSignInUrl(services: DesktopServices, payload: unknown): string | undefined {
   const reply = payload as { signedIn?: unknown; signIn?: { state?: unknown; machineSignIn?: unknown }; authorizationUrl?: unknown } | null
   if (reply?.signedIn !== false || reply.signIn?.state !== 'pending') return
   const url = reply.authorizationUrl
   if (typeof url !== 'string' || url.length > 8192) return
-  if (reply.signIn.machineSignIn === true) {
-    const match = /^http:\/\/127\.0\.0\.1:([1-9]\d{3,4})\/start\?token=[\w-]{43}$/.exec(url)
-    if (match && Number(match[1]) >= 1024 && Number(match[1]) <= 65535) return url
-    return
-  }
+  if (reply.signIn.machineSignIn === true) return machineStartUrl(url)
   const issuer = services === 'qa' ? 'https://qa-id.dinkster.org' : 'https://id.dinkster.org'
   if (reply.signIn.machineSignIn !== undefined || !url.startsWith(`${issuer}/authorize?`)) return
   const parsed = new URL(url)

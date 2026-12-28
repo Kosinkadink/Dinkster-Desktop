@@ -22,7 +22,7 @@ jobs:
       - shell: bash
         run: |
           node --input-type=module <<'JS'
-          import {readFileSync,writeFileSync} from 'node:fs'
+          import {readFileSync,writeFileSync,mkdirSync} from 'node:fs'
           import {spawn} from 'node:child_process'
           import assert from 'node:assert/strict'
           import {_electron,expect} from './packages/e2e/node_modules/@playwright/test/index.mjs'
@@ -31,9 +31,11 @@ jobs:
           const code=script.slice(script.indexOf('  const owner = await app.evaluate'),script.indexOf("  app.once('close'"))
           assert(code.includes('WaitForExit'))
           const observe=new (async()=>{}).constructor('app','lease','mac','spawn','env','executablePath','expect','assert','let observer;'+code+';return {owner,child}')
-          writeFileSync('probe.cjs',`require('electron').app.whenReady().then(()=>new (require('electron').BrowserWindow)())`)
+          mkdirSync('probe')
+          writeFileSync('probe/package.json',JSON.stringify({name:'observer',main:'index.js',version:'1.0.0'}))
+          writeFileSync('probe/index.js',`const {app,BrowserWindow}=require('electron'); app.whenReady().then(()=>{global.win=new BrowserWindow();win.loadURL('data:text/html,probe')})`)
           for(const exit of [0,7]){
-            const app=await _electron.launch({executablePath,args:['probe.cjs']})
+            const app=await _electron.launch({executablePath,args:['--no-sandbox',process.cwd()+'\\probe'],timeout:30000})
             const pid=await app.evaluate(()=>process.pid)
             assert.notEqual(app.process().pid,pid)
             const {owner,child}=await observe(app,async()=>({pid}),false,spawn,process.env,executablePath,expect,assert)

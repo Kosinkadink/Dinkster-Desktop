@@ -199,7 +199,14 @@ Actions artifacts, checks and contents. Never put credentials in the inputs.
 2. After Dinkster signs that reviewed approval, run
    `node scripts/desktop-actions.mjs review DINKSTER_RUN_ID`. Verify the printed
    job, attempt, commit, release and artifact against the approved signing run.
-3. After publication approval, select `phase=resume` and paste that one JSON
+3. For the first automatic RC after `0.2.10-rc.3`, run **Verify signed RC before
+   promotion** from the exact candidate `main` commit with that JSON in `resume`.
+   This read-only workflow installs public RC3 and serves the signed candidate
+   on loopback. Require all three hosted platforms to pass discovery, download,
+   Restart to update, cold recovery and retained-project generation. Check the
+   source, offer digest and installer hashes in the summaries against the reviewed
+   candidate. Stop on a failure or changed inputs. Do not issue a test release.
+4. After publication approval, select `phase=resume` and paste that one JSON
    object into `resume`. This skips all builds and signing. It rechecks both
    jobs, notices, raw ZIPs, approval on protected main, Mac promotion settings,
    previous triplet and installed-client signatures before publishing. Keep

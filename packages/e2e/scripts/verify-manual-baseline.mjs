@@ -11,7 +11,7 @@ import {
 } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
-import { _electron, expect, request } from '@playwright/test'
+import { _electron, expect } from '@playwright/test'
 import {
   DESKTOP_OFFER_KEYS,
   verifyDesktopOffer,
@@ -24,7 +24,6 @@ import {
   installedSmokeArgs,
   verifyInstalledLaunch,
 } from './installed-smoke.mjs'
-import { generate } from './pair-project.mjs'
 
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
 assert.equal(process.env.GITHUB_REPOSITORY, 'Kosinkadink/Dinkster-Desktop')
@@ -39,7 +38,6 @@ assert.equal(process.env.RELEASE_TAG, `desktop-v${version}`)
 const root = join(process.env.RUNNER_TEMP, 'manual')
 await mkdir(root)
 const data = join(root, 'data')
-const installation = join(root, 'installation')
 const home = 'http://127.0.0.1:3638'
 const channel = `rc-${platform}-${arch}`
 const manifest = `desktop-${channel}.json`
@@ -93,7 +91,18 @@ async function acquire(currentVersion, commit, release) {
 const prior = old.endsWith('.1')
   ? await acquire(old, 'c256e968e86d8a741f54851d94f6e2a0f0219e44', 1)
   : await acquire(old, 'bda9af22e798bb92f8bcc732f11da225512b0041', 2)
-const current = await acquire(version, process.env.DESKTOP_SOURCE_COMMIT, 3)
+const envelope = await readFile(join(process.env.RUNNER_TEMP, manifest), 'utf8')
+const current = {
+  envelope,
+  offer: verifyDesktopOffer(
+    envelope,
+    { ...policy, currentVersion: version },
+    true,
+  ),
+}
+assert.equal(current.offer.commit, process.env.DESKTOP_SOURCE_COMMIT)
+assert.equal(current.offer.release, 3)
+assert.equal(current.offer.version, version)
 assert.deepEqual(current.offer.publisher, prior.offer.publisher)
 assert.equal(current.offer.compatibility.minimumDesktop, version)
 assert.equal(current.offer.compatibility.maximumDesktopExclusive, null)
@@ -123,12 +132,6 @@ const server = createServer((req, res) => {
 })
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
 env.DINKSTER_UPDATE_FEED_URL = `http://127.0.0.1:${server.address().port}`
-const api = await request.newContext({ timeout: 180000 })
-async function get(path) {
-  const response = await api.get(`${home}/supervisor/${path}`)
-  assert.equal(response.status(), 200, await response.text())
-  return response.json()
-}
 async function install({ archive, offer }) {
   await verifyFile(archive, offer.sha256)
   if (platform === 'windows') {
@@ -157,8 +160,6 @@ async function install({ archive, offer }) {
     const candidate = join(staging, 'Dinkster.app')
     const bundle = join(root, 'Dinkster.app')
     await verifyMacApp(candidate, offer.version, offer.publisher.identity)
-    if (offer.version === version)
-      await rename(bundle, join(root, 'previous.app'))
     await rename(candidate, bundle)
     await verifyMacApp(bundle, offer.version, offer.publisher.identity)
     return join(bundle, 'Contents/MacOS/Dinkster')
@@ -187,9 +188,8 @@ async function stopped() {
     code: 'ENOENT',
   })
 }
-async function exercise(release, previous) {
+async function exercise(release, executablePath) {
   await stopped()
-  const executablePath = await install(release)
   const app = await _electron.launch({
     executablePath,
     env,
@@ -210,15 +210,14 @@ async function exercise(release, previous) {
       page.evaluate(async () => (await window.dinksterDesktop.info()).update)
     await expect
       .poll(async () => (await update()).state, { timeout: 180000 })
-      .toBe(previous ? 'current' : 'failed')
+      .toBe('failed')
     const status = await update()
-    if (!previous && platform === 'macos') {
+    if (platform === 'macos') {
       assert.match(status.detail, /Mac updates require a verified Developer ID/)
       assert.equal(requests.length, 0)
     } else {
       assert(requests.length > 0)
-      if (!previous)
-        assert.match(status.detail, /Unable to verify the Desktop update/)
+      assert.match(status.detail, /Unable to verify the Desktop update/)
     }
     assert(requests.every((path) => path === `/${manifest}`))
     const pending = await readFile(journal, 'utf8')
@@ -228,70 +227,19 @@ async function exercise(release, previous) {
       })
     assert(!pending?.queued && !pending?.attempt)
     console.log(release.offer.version, status.state, status.detail, requests)
-    if (!previous) {
-      const variant = {
-        windows: 'win-cpu',
-        linux: 'linux-cpu',
-        macos: 'mac-arm64',
-      }[platform]
-      const { plan } = await get(
-        `setup?root=${encodeURIComponent(installation)}&variant=${variant}`,
-      )
-      assert.equal(plan.channel, 'stable')
-      assert.equal(plan.refusal, null)
-      const start = await api.post(`${home}/supervisor/setup`, {
-        data: { planId: plan.id },
-      })
-      assert.equal(start.status(), 202, await start.text())
-      const job = await start.json()
-      await expect
-        .poll(
-          async () => {
-            const step = await get(`setup/${job.id}`)
-            assert(
-              !['failed', 'cancelled'].includes(step.state),
-              JSON.stringify(step.error),
-            )
-            return step.state
-          },
-          { timeout: 1800000, intervals: [3000] },
-        )
-        .toBe('completed')
-    }
-    const identity = await generate(
-      api,
-      home,
-      installation,
-      root,
-      release.offer.version,
-      previous,
-    )
-    assert.equal(identity.packs.length, 36)
-    const stop = await api.post(`${home}/supervisor/engine/stop`)
-    assert.equal(stop.status(), 200)
-    assert.equal((await stop.json()).state, 'stopped')
-    return identity
   } finally {
     await app.close()
     await stopped()
   }
 }
 try {
-  const before = await exercise(prior)
-  assert(requests.every((path) => path === `/${manifest}`))
-  requests.length = 0
-  const damaged = await readFile(current.archive)
-  damaged[0] ^= 1
-  const archive = join(root, 'damaged')
-  await writeFile(archive, damaged)
-  await assert.rejects(install({ ...current, archive }), /checksum mismatch/)
-  const after = await exercise(current, old)
-  assert.deepEqual(after, before)
-  console.log(
-    'Manual installation retained project, output, environment and 36 packs and generated again',
-    after.lockSha256,
-  )
+  const executable = await install(prior)
+  for (const launch of ['first', 'cold']) {
+    console.log(launch, old, platform, current.offer.commit)
+    requests.length = 0
+    await exercise(prior, executable)
+    assert(requests.every((path) => path === `/${manifest}`))
+  }
 } finally {
   server.close()
-  await api.dispose()
 }

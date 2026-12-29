@@ -1,0 +1,54 @@
+name: Check shipped Desktop clients against signed RC3
+on:
+  push:
+    branches: [probe/rc3-refusal-2864]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  refusal:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        prior: [0.2.10-rc.1, 0.2.10-rc.2]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v5
+        with:
+          version: 11.28.8
+          dest: ${{ runner.tool_cache }}/setup-pnpm
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26.15.1
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api repos/Kosinkadink/Dinkster/actions/artifacts/18132927272/zip > offers.zip
+      - shell: python
+        run: |
+          import hashlib, os, pathlib, zipfile
+          archive = pathlib.Path('offers.zip')
+          assert hashlib.sha256(archive.read_bytes()).hexdigest() == '6b6c020ac72fcf9729f269d57d62e10779009abef5ea195c78e2950c7503d704'
+          with zipfile.ZipFile(archive) as offers:
+              assert sorted(offers.namelist()) == ['desktop-rc-linux-x64.json', 'desktop-rc-macos-arm64.json', 'desktop-rc-windows-x64.json']
+              offers.extractall(os.environ['RUNNER_TEMP'])
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @dinkster/desktop build
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb libasound2t64 libatk-bridge2.0-0 libgbm1
+      - shell: bash
+        env:
+          PRIOR_RC: ${{ matrix.prior }}
+          RELEASE_TAG: desktop-v0.2.10-rc.3
+          DESKTOP_SOURCE_COMMIT: c9df3b7792fcb4846a74b2064231bb31100298c1
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run -a node packages/e2e/scripts/verify-manual-baseline.mjs
+          else
+            node packages/e2e/scripts/verify-manual-baseline.mjs
+          fi

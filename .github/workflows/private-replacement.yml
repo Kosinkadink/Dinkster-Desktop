@@ -1,5 +1,5 @@
 name: Private native replacement
-run-name: Private replacement ${{ inputs.platform }} at ${{ inputs.reviewed_sha }}
+run-name: Private replacement ${{ inputs.platform }} after ${{ inputs.scenario }} at ${{ inputs.reviewed_sha }}
 on:
   workflow_dispatch:
     inputs:
@@ -12,6 +12,12 @@ on:
         required: true
         type: choice
         options: [windows, macos]
+      scenario:
+        description: Installation state before restarting Desktop
+        required: true
+        type: choice
+        default: setup
+        options: [setup, repair]
 
 permissions:
   contents: read
@@ -21,6 +27,7 @@ jobs:
     if: >-
       github.repository == 'Kosinkadink/Dinkster-Desktop' &&
       github.ref == 'refs/heads/main' && github.sha == inputs.reviewed_sha &&
+      (inputs.scenario == 'setup' || inputs.scenario == 'repair') &&
       (inputs.platform == 'windows' || inputs.platform == 'macos')
     environment: ${{ inputs.platform == 'macos' && 'mac-signing' || 'desktop-signing' }}
     runs-on: ${{ inputs.platform == 'macos' && 'macos-latest' || 'windows-latest' }}
@@ -74,6 +81,8 @@ jobs:
         run: node packages/e2e/scripts/native-pair.mjs offer
       - name: Verify automatic replacement and cold project recovery
         shell: bash
+        env:
+          PAIR_SCENARIO: ${{ inputs.scenario }}
         run: |
           # Never upload application logs, installers, profiles or test keys.
           log="$RUNNER_TEMP/pair.log"

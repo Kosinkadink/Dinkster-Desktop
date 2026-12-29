@@ -1,0 +1,34 @@
+name: Diagnose native Home preparation
+on:
+  push:
+    branches: [updates/home-preparation-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v5
+        with:
+          version: 11.28.8
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26.15.1
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm --filter @dinkster/e2e exec playwright install chromium
+      - shell: bash
+        run: |
+          status=0
+          node packages/e2e/scripts/probe-preparation.mjs > "$RUNNER_TEMP/probe.log" 2>&1 || status=$?
+          grep '^PROBE:' "$RUNNER_TEMP/probe.log" || true
+          grep -Eo '(probe-preparation|pair-project|home-process)\.(mjs|js):[0-9]+:[0-9]+' "$RUNNER_TEMP/probe.log" || true
+          exit "$status"

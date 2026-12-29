@@ -20,19 +20,19 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - name: Verify the private tools artifact from Dinkster run 52428701868
+      - name: Verify the private tools artifact from Dinkster run 52431098033
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api repos/Kosinkadink/Dinkster/actions/artifacts/18106910127/zip > "$RUNNER_TEMP/tools.zip"
+          gh api repos/Kosinkadink/Dinkster/actions/artifacts/18105719321/zip > "$RUNNER_TEMP/tools.zip"
           python - <<'PY'
           from pathlib import Path
           import os, hashlib, zipfile
           root = Path(os.environ['RUNNER_TEMP'])
           archive = root / 'tools.zip'
           with archive.open('rb') as stream:
-              assert hashlib.file_digest(stream, 'sha256').hexdigest() == 'bb33f37c04d45f7c2be7984d74a60c93d328defbd691a8c38ec72d18c01eaf64'
+              assert hashlib.file_digest(stream, 'sha256').hexdigest() == 'ba8befe6f6134ef789e50c69f3d3d697c045973a5ecc7f8c60127e7bb7c9c327'
           with zipfile.ZipFile(archive) as z:
               z.extractall(root / 'candidate')
           PY
@@ -47,7 +47,7 @@ jobs:
       - run: pnpm --filter @dinkster/e2e exec playwright install chromium
       - shell: bash
         env:
-          MANAGER_COMMIT: 19d92635c902dbf591ac3cdaaafed94051361440
+          MANAGER_COMMIT: a3eded83f0617858dad2264083de25bfcb2a542e
         run: |
           status=0
           node packages/e2e/scripts/probe-preparation.mjs > "$RUNNER_TEMP/probe.log" 2>&1 || status=$?

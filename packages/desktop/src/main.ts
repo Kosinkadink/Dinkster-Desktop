@@ -297,7 +297,9 @@ async function shutdown(): Promise<void> {
   await windowQueue.run(async () => {})
   try {
     await wslHost.close()
+    lifecycleDiagnostic('shutdown-stopping-home')
     await home.stop()
+    lifecycleDiagnostic('shutdown-home-stopped')
     if (layoutWriteTimer !== undefined) clearTimeout(layoutWriteTimer)
     if (!setupRoot) await persistWindowLayout()
     for (const managed of windows.values()) managed.destroy()
@@ -310,6 +312,7 @@ async function shutdown(): Promise<void> {
     app.exit(0)
   } catch (error) {
     quitting = false
+    lifecycleDiagnostic('shutdown-failed', { error: error instanceof Error ? error.name : 'unknown' })
     logFailure(error)
     await dialog.showMessageBox({ type: 'error', title: 'Dinkster could not quit',
       message: 'Dinkster could not stop every process it started.', detail: 'Dinkster is still running. Inspect its support report before trying Quit again.' })

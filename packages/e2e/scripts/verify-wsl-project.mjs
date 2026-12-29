@@ -69,6 +69,10 @@ function checkpoint(stage) {
 function retainHomeLog() {
   try {
     copyFileSync(join(data, 'home.log'), join(scratch, 'home.log'))
+    copyFileSync(
+      join(data, 'logs', 'desktop.log'),
+      join(scratch, 'desktop.log'),
+    )
   } catch (error) {
     if (error.code !== 'ENOENT') {
       appendFileSync(join(scratch, 'progress.log'), `Home log: ${error}\n`)
@@ -160,7 +164,15 @@ async function quit() {
   checkpoint('requesting Desktop quit')
   const closed = app.waitForEvent('close')
   await app
-    .evaluate(({ Menu }) => {
+    .evaluate(({ Menu, dialog }) => {
+      // An unattended error dialog would hold the lifecycle queue and block cleanup.
+      const original = dialog.showMessageBox
+      dialog.showMessageBox = async (...args) => {
+        if (args[0]?.title !== 'Dinkster could not quit')
+          return original(...args)
+        console.error('WSL acceptance: Desktop reported a failed Quit')
+        return { response: 0, checkboxChecked: false }
+      }
       Menu.getApplicationMenu()
         .items[0].submenu.items.find((item) => item.label === 'Quit')
         .click()

@@ -25,6 +25,7 @@ import {
   verifyInstalledLaunch,
 } from './installed-smoke.mjs'
 import { generate } from './pair-project.mjs'
+import { acquirePublicRC } from './public-rc.mjs'
 
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
 assert.equal(process.env.GITHUB_REPOSITORY, 'Kosinkadink/Dinkster-Desktop')
@@ -64,32 +65,8 @@ await writeFile(
   join(env.DINKSTER_HOME, 'model-settings.json'),
   JSON.stringify({ version: 1, downloadLocation: null, locations: [] }),
 )
-async function acquire(currentVersion, commit, release) {
-  const url = `https://github.com/Kosinkadink/Dinkster-Desktop/releases/download/desktop-v${currentVersion}`
-  const response = await fetch(`${url}/${manifest}`, {
-    signal: AbortSignal.timeout(60000),
-  })
-  assert.equal(response.status, 200)
-  const envelope = await response.text()
-  const offer = verifyDesktopOffer(
-    envelope,
-    { ...policy, currentVersion },
-    true,
-  )
-  assert.equal(offer.version, currentVersion)
-  assert.equal(offer.commit, commit)
-  assert.equal(offer.release, release)
-  const archive = join(root, offer.archive)
-  const download = await fetch(`${url}/${offer.archive}`, {
-    signal: AbortSignal.timeout(600000),
-  })
-  assert.equal(download.status, 200)
-  const bytes = Buffer.from(await download.arrayBuffer())
-  assert.equal(bytes.length, offer.size)
-  await writeFile(archive, bytes, { flag: 'wx' })
-  await verifyFile(archive, offer.sha256)
-  return { archive, envelope, offer }
-}
+const acquire = (version, commit, release) =>
+  acquirePublicRC(root, policy, version, commit, release)
 const prior = old.endsWith('.1')
   ? await acquire(old, 'c256e968e86d8a741f54851d94f6e2a0f0219e44', 1)
   : await acquire(old, 'bda9af22e798bb92f8bcc732f11da225512b0041', 2)

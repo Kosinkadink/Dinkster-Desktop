@@ -1,0 +1,73 @@
+name: Verify signed RC before promotion
+run-name: Verify public RC3 replacement at ${{ github.sha }}
+on:
+  workflow_dispatch:
+    inputs:
+      resume:
+        description: Exact reviewed JSON from desktop-actions.mjs review for the next RC
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+  checks: read
+
+jobs:
+  replace:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - name: Require the reviewed main source
+        shell: bash
+        run: |
+          [[ "$GITHUB_REPOSITORY" == Kosinkadink/Dinkster-Desktop && "$GITHUB_REF" == refs/heads/main && "$GITHUB_REF_PROTECTED" == true && "$RUNNER_ENVIRONMENT" == github-hosted ]]
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320
+        with:
+          version: 11.28.8
+          dest: ${{ runner.tool_cache }}/setup-pnpm
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 26.15.1
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @dinkster/desktop build
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb openbox wmctrl libasound2t64 libatk-bridge2.0-0 libgbm1
+      - name: Authenticate frozen installers and signed offers against the ledger
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DESKTOP_RESUME: ${{ inputs.resume }}
+        run: node scripts/desktop-actions.mjs resume
+      - name: Upgrade unmodified public RC3 and verify cold recovery
+        shell: bash
+        env:
+          PAIR_SCENARIO: candidate
+        run: |
+          log="$RUNNER_TEMP/replacement.log"
+          status=0
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run -a sh -c 'openbox & node packages/e2e/scripts/replace-pair.mjs' > "$log" 2>&1 || status=$?
+          else
+            node packages/e2e/scripts/replace-pair.mjs > "$log" 2>&1 || status=$?
+          fi
+          grep '^PAIR: ' "$log" || true
+          if [ "$status" != 0 ]; then
+            grep -Eo '(replace-pair|public-rc|pair-project|installed-smoke)\.mjs:[0-9]+:[0-9]+' "$log" || true
+            exit "$status"
+          fi
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: rc-replacement-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/private-pair/*-rc.*.json
+            ${{ runner.temp }}/private-pair/*-rc.*.png
+          if-no-files-found: error
+          retention-days: 14

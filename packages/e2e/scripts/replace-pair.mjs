@@ -2,15 +2,28 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { appendFile, readFile, stat, unlink } from 'node:fs/promises'
+import {
+  appendFile,
+  chmod,
+  mkdir,
+  readFile,
+  stat,
+  unlink,
+  writeFile,
+} from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { _electron, expect, request } from '@playwright/test'
 import {
+  DESKTOP_OFFER_KEYS,
   desktopOfferDigest,
   verifyDesktopOffer,
 } from '../../desktop/src/desktop-offer.ts'
+import { defaultDataDirectory } from '../../desktop/src/desktop-manager.ts'
+import pkg from '../../desktop/package.json' with { type: 'json' }
+import { acquirePublicRC } from './public-rc.mjs'
 import { verifyWindowsExecutable } from '../../desktop/dist/platform-update.js'
 import { verifyMacApp } from '../../desktop/dist/mac-update.js'
 import { verifyFile } from '../../desktop/dist/io.js'
@@ -27,43 +40,76 @@ assert.equal(process.env.GITHUB_REPOSITORY, 'Kosinkadink/Dinkster-Desktop')
 assert.equal(process.env.GITHUB_REF, 'refs/heads/main')
 assert.equal(process.env.GITHUB_EVENT_NAME, 'workflow_dispatch')
 const scenario = process.env.PAIR_SCENARIO
-assert(['setup', 'repair'].includes(scenario))
+assert(['setup', 'repair', 'candidate'].includes(scenario))
+const candidate = scenario === 'candidate'
 const mac = process.platform === 'darwin'
-assert(mac || process.platform === 'win32')
-const platform = mac ? 'macos' : 'windows'
+const windows = process.platform === 'win32'
+const linux = process.platform === 'linux'
+assert(mac || windows || (candidate && linux))
+const platform = mac ? 'macos' : windows ? 'windows' : 'linux'
+const variant = mac ? 'mac-arm64' : windows ? 'win-cpu' : 'linux-cpu'
 const arch = process.arch
 const root = join(process.env.RUNNER_TEMP, 'private-pair')
-const data = join(root, 'data')
+// Native installers relaunch without the initial shell environment.
+const data = candidate ? defaultDataDirectory() : join(root, 'data')
 const json = async (path) => JSON.parse(await readFile(path, 'utf8'))
-const keys = await json(join(root, 'keys.json'))
 const report = (message) => {
   console.log(`PAIR: ${message}`)
   return appendFile(process.env.GITHUB_STEP_SUMMARY, `${message}\n\n`)
 }
-await report(`### ${platform} ${arch} private replacement`)
+await report(`### ${platform} ${arch} ${scenario} replacement`)
+const channel = `${candidate ? 'rc' : 'stable'}-${platform}-${arch}`
 const pair = []
-for (const i of [0, 1]) {
-  const envelope = join(root, `${i}.json`)
-  const offer = verifyDesktopOffer(
-    await readFile(envelope, 'utf8'),
-    { keys, platform, arch, currentVersion: '0.2.11' },
-    i === 0,
-  )
-  assert.equal(offer.version, ['0.2.11', '0.2.12'][i])
+if (candidate) {
+  const currentVersion = '0.2.10-rc.3'
+  const policy = { keys: DESKTOP_OFFER_KEYS, platform, arch, currentVersion }
+  const envelope = join('release-assets', 'offers', `desktop-${channel}.json`)
+  const offer = verifyDesktopOffer(await readFile(envelope, 'utf8'), policy)
+  assert.equal(offer.version, pkg.version)
   assert.equal(offer.commit, process.env.GITHUB_SHA)
-  const path = join(root, offer.version, mac ? 'sealed' : '', offer.archive)
-  assert.equal(
-    createHash('sha256')
-      .update(await readFile(path))
-      .digest('hex'),
-    offer.sha256,
+  assert(offer.release > 3)
+  const path = join(
+    'release-assets',
+    windows ? 'release' : `${platform}-release`,
+    offer.archive,
   )
-  pair.push({ offer, path, envelope })
+  await verifyFile(path, offer.sha256)
+  await mkdir(root)
+  const prior = await acquirePublicRC(
+    root,
+    policy,
+    currentVersion,
+    'c9df3b7792fcb4846a74b2064231bb31100298c1',
+    3,
+  )
+  pair.push(
+    { offer: prior.offer, path: prior.archive },
+    { offer, path, envelope },
+  )
+} else {
+  const keys = await json(join(root, 'keys.json'))
+  for (const i of [0, 1]) {
+    const envelope = join(root, `${i}.json`)
+    const offer = verifyDesktopOffer(
+      await readFile(envelope, 'utf8'),
+      { keys, platform, arch, currentVersion: '0.2.11' },
+      i === 0,
+    )
+    assert.equal(offer.version, ['0.2.11', '0.2.12'][i])
+    assert.equal(offer.commit, process.env.GITHUB_SHA)
+    const path = join(root, offer.version, mac ? 'sealed' : '', offer.archive)
+    assert.equal(
+      createHash('sha256')
+        .update(await readFile(path))
+        .digest('hex'),
+      offer.sha256,
+    )
+    pair.push({ offer, path, envelope })
+  }
 }
 const [a, b] = pair
 assert.deepEqual(a.offer.publisher, b.offer.publisher)
 const expected = desktopOfferDigest(b.offer)
-const channel = `stable-${platform}-${arch}`
 const journal = () => json(join(data, 'updates', channel, 'journal.json'))
 const lease = () => json(join(data, 'engine', 'lifecycle.lock'))
 const home = 'http://127.0.0.1:3638'
@@ -120,6 +166,7 @@ async function liveMain(install, snapshot, homeId) {
     engine: status.engine.instance,
   }
 }
+const requests = []
 const server = createServer(async (req, res) => {
   const path =
     req.url === `/desktop-${channel}.json`
@@ -128,11 +175,12 @@ const server = createServer(async (req, res) => {
         ? b.path
         : null
   if (!path || req.method !== 'GET') return res.writeHead(404).end()
+  requests.push(req.url)
   res.writeHead(200, { 'Content-Length': (await stat(path)).size })
   createReadStream(path).pipe(res)
 })
-const port = await json(join(root, 'port.json'))
-assert(Number.isInteger(port) && port > 0 && port < 65536)
+const port = candidate ? 0 : await json(join(root, 'port.json'))
+if (!candidate) assert(Number.isInteger(port) && port > 0 && port < 65536)
 await new Promise((done, fail) =>
   server.once('error', fail).listen(port, '127.0.0.1', done),
 )
@@ -140,7 +188,9 @@ const bundle = join(root, 'Dinkster.app')
 const folder = join(root, 'Dinkster')
 const executablePath = mac
   ? join(bundle, 'Contents/MacOS/Dinkster')
-  : join(folder, 'Dinkster.exe')
+  : windows
+    ? join(folder, 'Dinkster.exe')
+    : a.path
 const env = {
   ...Object.fromEntries(
     Object.entries(process.env).filter(
@@ -153,6 +203,17 @@ const env = {
   ...cpuEnvironment,
 }
 env.GITHUB_ACTIONS = process.env.GITHUB_ACTIONS
+if (candidate) {
+  await assert.rejects(stat(data), { code: 'ENOENT' })
+  env.DINKSTER_HOME = join(homedir(), '.dinkster')
+  await mkdir(env.DINKSTER_HOME)
+  await writeFile(
+    join(env.DINKSTER_HOME, 'model-settings.json'),
+    JSON.stringify({ version: 1, downloadLocation: null, locations: [] }),
+  )
+  env.DINKSTER_UPDATE_FEED_URL = `http://127.0.0.1:${server.address().port}`
+  if (linux) env.APPIMAGE_EXTRACT_AND_RUN = '1'
+}
 const ps = (command, extra = {}) =>
   execFileSync(
     'powershell.exe',
@@ -161,6 +222,11 @@ const ps = (command, extra = {}) =>
   )
 async function launch(version) {
   if (mac) await verifyMacApp(bundle, version, a.offer.publisher.identity)
+  else if (linux)
+    await verifyFile(
+      executablePath,
+      version === a.offer.version ? a.offer.sha256 : b.offer.sha256,
+    )
   else await verifyWindowsExecutable(executablePath, a.offer.publisher.identity)
   const app = await _electron.launch({
     executablePath,
@@ -186,6 +252,7 @@ async function project(page) {
 let driver, observer
 try {
   if (mac) execFileSync('ditto', ['-x', '-k', a.path, root])
+  else if (linux) await chmod(a.path, 0o755)
   else {
     await verifyWindowsExecutable(a.path, a.offer.publisher.identity)
     ps(
@@ -199,7 +266,7 @@ try {
   assert(old.instance)
   const install = join(root, 'installation')
   const { plan } = await get(
-    `setup?root=${encodeURIComponent(install)}&variant=${mac ? 'mac-arm64' : 'win-cpu'}`,
+    `setup?root=${encodeURIComponent(install)}&variant=${variant}`,
   )
   assert.equal(plan.channel, 'stable')
   assert.equal(plan.refusal, null)
@@ -212,11 +279,11 @@ try {
     const build = join(install, 'builds', snapshot)
     const installed = await json(join(build, 'build.json'))
     assert.equal(installed.engine.release, plan.engineRelease)
-    assert.equal(installed.variant, mac ? 'mac-arm64' : 'win-cpu')
-    const venv = mac ? 'bin/python' : 'Scripts/python.exe'
+    assert.equal(installed.variant, variant)
+    const venv = windows ? 'Scripts/python.exe' : 'bin/python'
     const shared = join(build, 'inference', 'shared-inference', venv)
     const interpreters = [
-      join(build, 'python', mac ? 'bin/python3' : 'python.exe'),
+      join(build, 'python', windows ? 'python.exe' : 'bin/python3'),
       join(build, 'packs', 'dinkster-image', venv),
     ]
     if (
@@ -260,6 +327,17 @@ try {
     })
     .toBe(expected)
   await report(`Staged B: ${b.offer.sha256}`)
+  if (candidate) {
+    assert.equal(requests[0], `/desktop-${channel}.json`)
+    assert(requests.includes(`/${b.offer.archive}`))
+    const staged = join(data, 'updates', channel, expected)
+    assert.deepEqual(
+      await readFile(join(staged, 'offer.json')),
+      await readFile(b.envelope),
+    )
+    await verifyFile(join(staged, b.offer.archive), b.offer.sha256)
+    await report(`Automatic discovery and download: ${requests.join(', ')}`)
+  }
   let replacement
   if (scenario === 'repair') {
     const prior = await liveMain(install, snapshot, old.homeId)
@@ -344,7 +422,7 @@ try {
   // On Windows Playwright returns cmd.exe, which can outlive Electron.
   const owner = await app.evaluate(() => process.pid)
   assert.equal(owner, (await lease()).pid)
-  if (!mac) {
+  if (windows) {
     observer = spawn(
       'powershell.exe',
       [
@@ -445,7 +523,7 @@ try {
     throw error
   }
   await report('A closed after Restart to update.')
-  if (!mac)
+  if (windows)
     driver = spawn(
       'powershell.exe',
       [
@@ -462,7 +540,7 @@ try {
   await expect
     .poll(
       async () => {
-        if (!mac && !installerSeen) {
+        if (windows && !installerSeen) {
           const installers = await json(
             join(root, 'installer-processes.json'),
           ).catch(() => [])
@@ -513,7 +591,7 @@ try {
     .toBe(true)
   assert.equal((await lease()).pid, pid)
   assert(Number.isSafeInteger(pid) && pid > 1)
-  if (mac) {
+  if (mac && !candidate) {
     assert.equal(
       await readFile(join(root, `mock-${pid}`), 'utf8'),
       b.offer.version,
@@ -533,7 +611,19 @@ try {
       ],
       { timeout: 90000 },
     )
-  else
+  else if (linux) {
+    const windowsForOwner = () =>
+      execFileSync('wmctrl', ['-lp'], { encoding: 'utf8', timeout: 10000 })
+        .trim()
+        .split('\n')
+        .map((line) => line.trim().split(/\s+/))
+        .filter((fields) => fields[2] === String(pid))
+        .map((fields) => fields[0])
+    await expect.poll(windowsForOwner, { timeout: 30000 }).toHaveLength(1)
+    const [id] = windowsForOwner()
+    assert.equal((await lease()).pid, pid)
+    execFileSync('wmctrl', ['-ic', id], { timeout: 10000 })
+  } else
     ps(
       `$p=Get-Process -Id ${pid};if($p.Path -ne $env:PAIR_EXE -or !$p.CloseMainWindow()){throw 'Wrong successor'}`,
       { PAIR_EXE: executablePath },
@@ -581,6 +671,14 @@ try {
     ...before,
     environment: { ...before.environment, snapshot },
   })
+  if (candidate) {
+    const first = await json(join(root, `${a.offer.version}.json`))
+    const last = await json(join(root, `${b.offer.version}.json`))
+    assert.notEqual(first.result.jobId, last.result.jobId)
+    for (const { result } of [first, last]) {
+      assert(result.executed.length > 0 && result.cached.length === 0)
+    }
+  }
   await cold.app.close()
   await report(
     JSON.stringify({
@@ -604,5 +702,5 @@ try {
   driver?.kill()
   server.close()
   await api.dispose()
-  await unlink(join(root, 'runner-only'))
+  if (!candidate) await unlink(join(root, 'runner-only'))
 }

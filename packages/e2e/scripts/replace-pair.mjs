@@ -13,6 +13,7 @@ import {
 } from '../../desktop/src/desktop-offer.ts'
 import { verifyWindowsExecutable } from '../../desktop/dist/platform-update.js'
 import { verifyMacApp } from '../../desktop/dist/mac-update.js'
+import { verifyFile } from '../../desktop/dist/io.js'
 import {
   installedSmokeArgs,
   verifyInstalledLaunch,
@@ -25,6 +26,8 @@ assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
 assert.equal(process.env.GITHUB_REPOSITORY, 'Kosinkadink/Dinkster-Desktop')
 assert.equal(process.env.GITHUB_REF, 'refs/heads/main')
 assert.equal(process.env.GITHUB_EVENT_NAME, 'workflow_dispatch')
+const scenario = process.env.PAIR_SCENARIO
+assert(['setup', 'repair'].includes(scenario))
 const mac = process.platform === 'darwin'
 assert(mac || process.platform === 'win32')
 const platform = mac ? 'macos' : 'windows'
@@ -70,6 +73,52 @@ async function get(path) {
   const response = await api.get(`${home}/supervisor/${path}`)
   assert.equal(response.status(), 200)
   return response.json()
+}
+async function applyPlan(path, planId, jobs) {
+  const response = await api.post(`${home}/supervisor/${path}`, {
+    data: { planId },
+  })
+  assert.equal(response.status(), 202)
+  const job = await response.json()
+  await expect
+    .poll(
+      async () => {
+        const { state } = await get(`${jobs}/${job.id}`)
+        assert(!['failed', 'cancelled'].includes(state), `${path} ${state}`)
+        return state
+      },
+      { timeout: 1800000, intervals: [3000] },
+    )
+    .toBe('completed')
+}
+async function liveMain(install, snapshot, homeId) {
+  const record = await json(join(install, 'runtime', snapshot, 'main.json'))
+  assert(homeId && record.homeOwner === homeId)
+  assert.equal(record.generation, Number(snapshot))
+  assert.equal(record.name, 'main')
+  assert(Number.isSafeInteger(record.pid) && record.pid > 1)
+  assert(
+    Number.isInteger(record.port) && record.port > 0 && record.port <= 65535,
+  )
+  assert.equal(record.url, `http://127.0.0.1:${record.port}`)
+  const response = await api.get(`${record.url}/supervisor/status`, {
+    maxRedirects: 0,
+  })
+  assert.equal(response.status(), 200)
+  const status = await response.json()
+  assert.equal(status.state, 'ready')
+  assert.equal(status.supervisor.pid, record.pid)
+  assert(
+    record.instance &&
+      status.instance === record.instance &&
+      status.engine.instance,
+  )
+  process.kill(record.pid, 0)
+  return {
+    pid: record.pid,
+    supervisor: record.instance,
+    engine: status.engine.instance,
+  }
 }
 const server = createServer(async (req, res) => {
   const path =
@@ -154,24 +203,12 @@ try {
   )
   assert.equal(plan.channel, 'stable')
   assert.equal(plan.refusal, null)
-  const start = await api.post(`${home}/supervisor/setup`, {
-    data: { planId: plan.id },
-  })
-  assert.equal(start.status(), 202)
-  const job = await start.json()
-  await expect
-    .poll(
-      async () => {
-        const step = await get(`setup/${job.id}`)
-        assert(!['failed', 'cancelled'].includes(step.state), step.state)
-        return step.state
-      },
-      { timeout: 1800000, intervals: [3000] },
-    )
-    .toBe('completed')
-  const snapshot = (await readFile(join(install, 'current'), 'utf8')).trim()
-  assert.match(snapshot, /^[1-9][0-9]*$/)
-  {
+  await applyPlan('setup', plan.id, 'setup')
+  const current = async () =>
+    (await readFile(join(install, 'current'), 'utf8')).trim()
+  let snapshot = await current()
+  async function verifyBuild(snapshot) {
+    assert.match(snapshot, /^[1-9][0-9]*$/)
     const build = join(install, 'builds', snapshot)
     const installed = await json(join(build, 'build.json'))
     assert.equal(installed.engine.release, plan.engineRelease)
@@ -210,6 +247,7 @@ try {
       'Installed Torch reported zero CUDA devices and no CUDA access.',
     )
   }
+  await verifyBuild(snapshot)
   const before = await generate(api, home, install, root, a.offer.version)
   assert.equal(before.environment.snapshot, snapshot)
   assert.equal(before.engine, plan.engineRelease)
@@ -222,6 +260,43 @@ try {
     })
     .toBe(expected)
   await report(`Staged B: ${b.offer.sha256}`)
+  let replacement
+  if (scenario === 'repair') {
+    const prior = await liveMain(install, snapshot, old.homeId)
+    const { plan: repair } = await get(
+      `installations/repair?root=${encodeURIComponent(install)}`,
+    )
+    assert(repair.id && !repair.refusal && repair.operation === 'repair')
+    assert.equal(repair.root, install)
+    assert.equal(String(repair.current), snapshot)
+    await applyPlan('installations/repair', repair.id, 'installations/jobs')
+    await expect
+      .poll(
+        async () => {
+          const status = await get('status')
+          assert.equal(status.homeId, old.homeId)
+          return status.state
+        },
+        { timeout: 180000 },
+      )
+      .toBe('ready')
+    snapshot = await current()
+    assert(Number(snapshot) > Number(before.environment.snapshot))
+    assert.match(snapshot, /^[1-9][0-9]*$/)
+    await verifyFile(
+      join(install, 'builds', snapshot, 'dinkster.lock'),
+      before.lockSha256,
+    )
+    assert.throws(() => process.kill(prior.pid, 0), { code: 'ESRCH' })
+    replacement = await liveMain(install, snapshot, old.homeId)
+    assert.notEqual(replacement.pid, prior.pid)
+    assert.notEqual(replacement.supervisor, prior.supervisor)
+    assert.notEqual(replacement.engine, prior.engine)
+    await report(
+      `Repair replaced snapshot ${before.environment.snapshot} with ${snapshot} and retained the Home owner and pack lock.`,
+    )
+    await project(page)
+  }
   await page
     .getByTestId('app-shell-editor')
     .getByTestId('settings-button')
@@ -238,6 +313,7 @@ try {
     before.engine ===
     'sha256:f4ba1777bbc20e6f133d05bfa1d06f92ed7b39d21db60843007952c4c24408ff'
   if (manualStop) {
+    assert.equal(scenario, 'setup')
     const stopped = await api.post(`${home}/supervisor/engine/stop`)
     assert.equal((await stopped.json()).state, 'stopped')
     await report('Older Stable engine explicitly stopped before replacement.')
@@ -300,12 +376,11 @@ try {
     assert.equal(running.state, 'ready')
     assert.equal(running.open.root, install)
     assert.equal(running.open.engine, 'main')
-    enginePid = (await json(join(install, 'runtime', snapshot, 'main.json')))
-      .pid
-    assert(
-      Number.isSafeInteger(enginePid) && enginePid > 1 && enginePid !== owner,
-    )
-    process.kill(enginePid, 0)
+    assert.equal(running.homeId, old.homeId)
+    const live = await liveMain(install, snapshot, old.homeId)
+    if (replacement) assert.deepEqual(live, replacement)
+    enginePid = live.pid
+    assert.notEqual(enginePid, owner)
     trace('Installed engine running at Restart')
   }
   await restart.click()
@@ -493,6 +568,7 @@ try {
   await expect
     .poll(async () => (await journal()).healthy?.digest, { timeout: 600000 })
     .toBe(expected)
+  if (replacement) await verifyBuild(snapshot)
   const after = await generate(
     api,
     home,
@@ -501,7 +577,10 @@ try {
     b.offer.version,
     a.offer.version,
   )
-  assert.deepEqual(after, before)
+  assert.deepEqual(after, {
+    ...before,
+    environment: { ...before.environment, snapshot },
+  })
   await cold.app.close()
   await report(
     JSON.stringify({
@@ -512,6 +591,8 @@ try {
       to: b.offer.sha256,
       healthy: expected,
       engine: after.engine,
+      scenario,
+      snapshot,
       manualStop,
       lock: after.lockSha256,
       packs: after.packs.length,

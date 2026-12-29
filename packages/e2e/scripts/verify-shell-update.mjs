@@ -7,7 +7,10 @@ import { createServer } from 'node:http'
 import { basename, join, resolve } from 'node:path'
 import { Transform } from 'node:stream'
 import { _electron as electron, expect } from '@playwright/test'
+import { defaultDataDirectory } from '../../desktop/src/desktop-manager.ts'
+import { verifyMacApp } from '../../desktop/src/mac-update.ts'
 import { cpuEnvironment } from './cpu-environment.mjs'
+import { installedSmokeArgs } from './installed-smoke.mjs'
 
 // Supply real packaged builds, not a development Electron process or a fake updater.
 const executable = resolve(process.env.DINKSTER_UPDATE_OLD_EXECUTABLE ?? '')
@@ -21,11 +24,13 @@ assert(
   !publicFeed || !(corrupt || unavailable),
   'Negative controls require the isolated feed',
 )
-if (process.platform === 'win32') {
+const mac = process.platform === 'darwin'
+const bundle = resolve(executable, '../../..')
+if (process.platform === 'win32' || mac) {
   assert(
     process.env.GITHUB_ACTIONS === 'true' &&
       process.env.RUNNER_ENVIRONMENT === 'github-hosted',
-    'Windows installed-update verification requires a disposable GitHub-hosted runner',
+    'Native installed-update verification requires a disposable GitHub-hosted runner',
   )
 }
 assert(
@@ -87,7 +92,7 @@ const server = createServer(async (request, response) => {
       ...(range ? { 'content-range': `bytes ${start}-${end}/${size}` } : {}),
     })
     const source = createReadStream(path, { start, end })
-    if (corrupt && /\.(AppImage|exe)$/.test(name)) {
+    if (corrupt && /\.(AppImage|exe|zip)$/.test(name)) {
       let changed = false
       source
         .pipe(
@@ -125,6 +130,15 @@ env.XDG_CONFIG_HOME = join(root, 'config')
 env.XDG_CACHE_HOME = join(root, 'cache')
 env.APPDATA = join(root, 'roaming')
 env.LOCALAPPDATA = join(root, 'local')
+if (mac) {
+  // Squirrel relaunches via Launch Services without the launch overrides.
+  env.HOME = process.env.HOME
+  delete env.XDG_DATA_HOME
+  env.DINKSTER_HOME = join(env.HOME, '.dinkster')
+  env.DINKSTER_DESKTOP_DATA = defaultDataDirectory()
+  await assert.rejects(stat(env.DINKSTER_DESKTOP_DATA), { code: 'ENOENT' })
+  await assert.rejects(stat(env.DINKSTER_HOME), { code: 'ENOENT' })
+}
 if (process.platform === 'win32') {
   // NSIS relaunches through the Windows shell, which does not inherit overrides.
   // Use only the disposable hosted user's normal paths for the entire update.
@@ -158,7 +172,7 @@ await mkdir(env.TEMP)
 const launch = () =>
   electron.launch({
     executablePath: executable,
-    args: ['--no-sandbox'],
+    args: mac ? installedSmokeArgs(root) : ['--no-sandbox'],
     env,
     timeout: 120_000,
   })
@@ -293,7 +307,18 @@ async function closeSuccessor(owner) {
   assert.deepEqual(JSON.parse(await readFile(lock, 'utf8')), owner)
   trackToolsProcesses(true)
   // Use the native window-close path, not SIGTERM, so detached Home stops too.
-  if (process.platform === 'win32') {
+  if (mac) {
+    assert(Number.isSafeInteger(owner.pid) && owner.pid > 1)
+    execFileSync(
+      '/usr/bin/swift',
+      [
+        '-e',
+        `import AppKit; guard let app = NSRunningApplication(processIdentifier: ${owner.pid}), app.bundleIdentifier == "com.dinkster.desktop", app.bundleURL?.resolvingSymlinksInPath() == URL(fileURLWithPath: CommandLine.arguments[1]).resolvingSymlinksInPath(), app.terminate() else { exit(1) }`,
+        bundle,
+      ],
+      { timeout: 90000 },
+    )
+  } else if (process.platform === 'win32') {
     execFileSync(
       'powershell.exe',
       [
@@ -349,8 +374,9 @@ if (-not $process.CloseMainWindow()) { throw 'Successor has no closeable native 
   await assert.rejects(readFile(lock), { code: 'ENOENT' })
 }
 const channel = expected.includes('-rc.') ? 'rc' : 'stable'
-const platform = process.platform === 'linux' ? 'linux' : 'windows'
-const identity = `${channel}-${platform}-x64`
+const platform =
+  process.platform === 'linux' ? 'linux' : mac ? 'macos' : 'windows'
+const identity = `${channel}-${platform}-${process.arch}`
 const manifest = `desktop-${identity}.json`
 const storage = join(env.DINKSTER_DESKTOP_DATA, 'updates', identity)
 const marker = join(storage, 'journal.json')
@@ -401,7 +427,7 @@ try {
     assert.equal(pending?.attempt, undefined)
     if (corrupt) assert.equal(pending.highest.release, signed.release)
     const downloaded = startupRequests.some((request) =>
-      /\.(AppImage|exe)$/.test(request.name),
+      /\.(AppImage|exe|zip)$/.test(request.name),
     )
     assert.equal(
       downloaded,
@@ -465,16 +491,20 @@ try {
       )
     }
     const output = openSync(join(root, 'installing-output.txt'), 'w')
-    const installing = spawn(executable, ['--no-sandbox'], {
-      env,
-      stdio: ['ignore', output, output],
-    })
+    const installing = spawn(
+      executable,
+      mac ? installedSmokeArgs(root) : ['--no-sandbox'],
+      {
+        env,
+        stdio: ['ignore', output, output],
+      },
+    )
     closeSync(output)
     installing.on('error', (error) => {
       console.error(error)
       process.exitCode = 1
     })
-    const deadline = Date.now() + 120_000
+    const deadline = Date.now() + 600_000
     let owner
     for (;;) {
       try {
@@ -524,6 +554,7 @@ try {
     if (process.platform === 'linux') {
       assert.equal(sha256, signed.sha256)
     }
+    if (mac) await verifyMacApp(bundle, expected, signed.publisher.identity)
     let successorHome
     await expect
       .poll(

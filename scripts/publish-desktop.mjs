@@ -20,7 +20,7 @@ const view = () =>
       'view',
       tag,
       '--json',
-      'tagName,isDraft,isPrerelease,targetCommitish,assets',
+      'tagName,isDraft,isPrerelease,targetCommitish,assets,body',
     ),
   )
 assert.equal(
@@ -115,6 +115,7 @@ if (mode === 'validate') {
   await verifyUpdateFeed(join(root, 'linux-release'), pkg.version, 'linux')
   const test = /-rc\.\d+$/.test(pkg.version)
   const channel = test ? 'rc' : 'latest'
+  const notes = tag === 'desktop-v0.2.10-rc.3' ? `docs/${tag}.md` : null
   const files = [
     ...offers,
     join(root, 'release', windows.archive),
@@ -141,11 +142,14 @@ if (mode === 'validate') {
     '--verify-tag',
     '--title',
     `Dinkster ${pkg.version}`,
+    ...(notes ? ['--notes-file', notes] : []),
     ...(test ? ['--prerelease', '--latest=false'] : ['--latest']),
   )
   const published = view()
   assert.equal(published.isDraft, false, 'Publication did not complete')
   assert.equal(published.tagName, tag)
+  if (notes)
+    assert.equal(published.body.trim(), readFileSync(notes, 'utf8').trim())
   assert.deepEqual(
     published.assets.map((asset) => asset.name).sort(),
     files.map((file) => basename(file)).sort(),

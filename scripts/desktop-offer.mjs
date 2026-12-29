@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { lstat, readFile, readdir, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import {
   DESKTOP_OFFER_KEYS,
@@ -10,6 +11,10 @@ import { sha256 } from '../packages/desktop/src/io.ts'
 import pkg from '../packages/desktop/package.json' with { type: 'json' }
 import tools from '../packages/desktop/src/environment-tools-release.json' with { type: 'json' }
 import frontend from './frontend-release.json' with { type: 'json' }
+
+const { lt } = createRequire(
+  new URL('../packages/desktop/package.json', import.meta.url),
+)('semver')
 
 async function inspectInstallers(root, source, version) {
   const installers = []
@@ -90,13 +95,34 @@ export async function verifyReleaseOffers(
     const path = join(directory, name)
     const info = await lstat(path)
     assert(info.isFile() && info.size <= 128 * 1024, `Invalid ${name}`)
-    const offer = verifyDesktopOffer(
-      await readFile(path, 'utf8'),
-      { keys, currentVersion: version, platform, arch },
-      true,
-    )
+    const envelope = await readFile(path, 'utf8')
+    const policy = { keys, currentVersion: version, platform, arch }
+    const offer = verifyDesktopOffer(envelope, policy, true)
     assert.equal(offer.version, version)
     assert.equal(offer.commit, source)
+    if (version === '0.2.10-rc.3') {
+      assert.equal(offer.release, 3, 'Unexpected RC3 release counter')
+      assert.equal(offer.compatibility.minimumDesktop, version)
+      assert.equal(offer.compatibility.maximumDesktopExclusive, null)
+      for (const currentVersion of ['0.2.10-rc.1', '0.2.10-rc.2']) {
+        assert.throws(
+          () =>
+            verifyDesktopOffer(envelope, { ...policy, currentVersion }, true),
+          /intermediate compatible update/,
+        )
+      }
+    } else {
+      assert(
+        lt(offer.compatibility.minimumDesktop, version),
+        'Invalid automatic update floor',
+      )
+      if (channel === 'rc' && lt('0.2.10-rc.3', version)) {
+        assert(
+          !lt(offer.compatibility.minimumDesktop, '0.2.10-rc.3'),
+          'Automatic updates require the RC3 baseline',
+        )
+      }
+    }
     if (expectedRelease !== undefined)
       assert.equal(offer.release, expectedRelease)
     assert.equal(offer.archive, receipt.archive)

@@ -638,7 +638,8 @@ try {
   }
   if (!sourceOnly && wsl) {
     const artifacts = join(root, 'wsl')
-    const result = await promisify(execFile)(
+    progress('WSL verification started', 'wsl2')
+    const pending = promisify(execFile)(
       process.execPath,
       [join(repository, 'packages/e2e/scripts/verify-wsl-project.mjs')],
       {
@@ -651,7 +652,25 @@ try {
         maxBuffer: 4 * 1024 * 1024,
       },
     )
-    await writeFile(join(root, 'wsl-output.log'), result.stdout + result.stderr)
+    for (const stream of [pending.child.stdout, pending.child.stderr]) {
+      stream.on('data', (bytes) =>
+        appendFileSync(join(root, 'wsl-output.log'), bytes),
+      )
+    }
+    try {
+      await pending
+    } catch (error) {
+      receipt.wslFailure = {
+        message: error.message,
+        code: error.code,
+        signal: error.signal,
+        killed: error.killed,
+        timedOut: error.timedOut,
+      }
+      progress('WSL verification failed', 'wsl2')
+      throw error
+    }
+    progress('WSL verification exited', 'wsl2')
     const entries = await readdir(artifacts)
     assert.equal(entries.length, 1)
     receipt.wsl = JSON.parse(

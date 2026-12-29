@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import {
+  appendFileSync,
+  copyFileSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs'
 import { mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
@@ -37,7 +43,42 @@ const tools = {
 }
 const data = join(scratch, 'desktop')
 const host = new WslHost(data, tools)
-const receipt = { distribution: host.distribution, data, tools, steps: [] }
+const receipt = {
+  distribution: host.distribution,
+  data,
+  tools,
+  result: 'running',
+  steps: [],
+}
+function checkpoint(stage) {
+  receipt.stage = stage
+  receipt.updatedAt = new Date().toISOString()
+  // Windows can terminate this process without running finally or signal handlers.
+  // Persist before each operation, including cleanup, rather than only at exit.
+  writeFileSync(
+    join(scratch, 'receipt.pending'),
+    JSON.stringify(receipt, null, 2) + '\n',
+  )
+  renameSync(join(scratch, 'receipt.pending'), join(scratch, 'receipt.json'))
+  appendFileSync(
+    join(scratch, 'progress.log'),
+    `${receipt.updatedAt} ${stage}\n`,
+  )
+  console.log(`WSL acceptance: ${stage}`)
+}
+function retainHomeLog() {
+  try {
+    copyFileSync(join(data, 'home.log'), join(scratch, 'home.log'))
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      appendFileSync(join(scratch, 'progress.log'), `Home log: ${error}\n`)
+    }
+  }
+}
+checkpoint('initializing')
+writeFileSync(join(scratch, 'home.log'), '')
+const logTimer = setInterval(retainHomeLog, 5000)
+logTimer.unref()
 const env = Object.fromEntries(
   Object.entries(process.env).filter(
     ([name, value]) =>
@@ -77,6 +118,7 @@ async function homeStopped() {
     throw error
   }
 }
+checkpoint('checking Home port is unused')
 assert.equal(
   await homeStopped(),
   true,
@@ -87,6 +129,7 @@ let page
 
 async function finishWslJob(job) {
   let current = job
+  let previous
   await expect
     .poll(
       async () => {
@@ -94,6 +137,14 @@ async function finishWslJob(job) {
           (id) => window.dinksterDesktop.wslJob(id),
           job.id,
         )
+        receipt.job = current
+        const state = JSON.stringify(current)
+        if (state !== previous) {
+          checkpoint(
+            `job ${current.operation}: ${current.state} ${current.progress.stage}`,
+          )
+          previous = state
+        }
         return current.state
       },
       { timeout: 30 * 60_000 },
@@ -106,6 +157,7 @@ async function finishWslJob(job) {
 let restoreOwner = false
 let distributionPrepared = false
 async function quit() {
+  checkpoint('requesting Desktop quit')
   const closed = app.waitForEvent('close')
   await app
     .evaluate(({ Menu }) => {
@@ -116,6 +168,7 @@ async function quit() {
     .catch(() => undefined)
   await closed
   app = undefined
+  checkpoint('waiting for Home to stop')
   await expect.poll(homeStopped, { timeout: 30_000 }).toBe(true)
 }
 async function setOwner(owner) {
@@ -139,6 +192,7 @@ async function setOwner(owner) {
   )
 }
 try {
+  checkpoint('checking host status')
   receipt.initial = await host.status()
   assert.equal(receipt.initial.available, true, receipt.initial.detail)
   assert.equal(
@@ -146,6 +200,7 @@ try {
     false,
     'Use a fresh data directory, never an existing private distribution',
   )
+  checkpoint('checking existing distributions')
   const { stdout } = await promisify(execFile)(
     'wsl.exe',
     ['--list', '--quiet'],
@@ -162,6 +217,7 @@ try {
     false,
     'Never prepare or terminate a pre-existing distribution',
   )
+  checkpoint('launching Desktop')
   app = await electron.launch({
     executablePath: process.env.DINKSTER_DESKTOP_EXECUTABLE
       ? resolve(process.env.DINKSTER_DESKTOP_EXECUTABLE)
@@ -177,6 +233,21 @@ try {
     env,
     timeout: 180_000,
   })
+  receipt.desktopPid = app.process().pid
+  app
+    .process()
+    .stderr?.on('data', (bytes) =>
+      appendFileSync(join(scratch, 'desktop-stderr.log'), bytes),
+    )
+  app
+    .process()
+    .once('exit', (code, signal) =>
+      appendFileSync(
+        join(scratch, 'desktop-stderr.log'),
+        `\nDesktop exit: ${code}, signal: ${signal}\n`,
+      ),
+    )
+  checkpoint('waiting for Home window')
   page = await app.firstWindow({ timeout: 180_000 })
   await expect(page).toHaveURL(
     new RegExp(`^${homeUrl.replaceAll('.', '\\.')}[/?]`),
@@ -185,10 +256,12 @@ try {
     'data-desktop-chrome',
     '',
   )
+  checkpoint('checking native bridge status')
   const initial = await page.evaluate(() => window.dinksterDesktop.wslStatus())
   assert.equal(initial.distribution, host.distribution)
   assert.equal(initial.ready, false)
   distributionPrepared = true
+  checkpoint('preparing private distribution')
   receipt.ready = await finishWslJob(
     await page.evaluate(() => window.dinksterDesktop.prepareWsl()),
   )
@@ -202,6 +275,7 @@ try {
     'Shared Home native bridge prepared its derived private distribution',
   )
 
+  checkpoint('checking project root and cancelled model copy')
   const projectRoot = await page.evaluate(() =>
     window.dinksterDesktop.wslProjectRoot('wsl-check'),
   )
@@ -230,12 +304,14 @@ try {
       filePaths: [source],
     })
   }, source)
+  checkpoint('copying model fixture')
   assert.equal(
     await finishWslJob(
       await page.evaluate(() => window.dinksterDesktop.copyWslModels()),
     ),
     '/home/dinkster/models/models',
   )
+  checkpoint('checking model bytes and replacement refusal')
   const copied = wslWindowsPath(
     host.distribution,
     '/home/dinkster/models/models/sentinel.safetensors',
@@ -259,6 +335,7 @@ try {
     'Real Windows-to-WSL copy preserved originals and refused replacement',
   )
 
+  checkpoint('checking ownership revocation during folder choice')
   const revokedSource = join(scratch, 'revoked-models')
   await mkdir(revokedSource)
   await writeFile(join(revokedSource, 'sentinel.safetensors'), bytes)
@@ -281,6 +358,7 @@ try {
     .poll(() => app.evaluate(() => globalThis.wslDialogEntered))
     .toBe(true)
   restoreOwner = true
+  checkpoint('replacing distribution owner')
   await setOwner('unrecognized-owner')
   try {
     await app.evaluate(
@@ -310,9 +388,11 @@ try {
     )
     receipt.ownerReplacementRefused = true
   } finally {
+    checkpoint('restoring distribution owner')
     await setOwner(host.distribution)
     restoreOwner = false
   }
+  checkpoint('checking restored ownership')
   assert.equal(
     (await page.evaluate(() => window.dinksterDesktop.wslStatus())).ready,
     true,
@@ -336,6 +416,7 @@ try {
   await quit()
   receipt.ownedShutdown = true
   receipt.result = 'pass'
+  checkpoint('verification passed')
 } catch (error) {
   receipt.result = 'fail'
   receipt.error = {
@@ -343,14 +424,19 @@ try {
     message: error.message,
     stack: error.stack,
   }
+  receipt.failureStage = receipt.stage
+  checkpoint('verification failed')
   throw error
 } finally {
+  retainHomeLog()
+  checkpoint('cleanup started')
   if (restoreOwner)
     await setOwner(host.distribution).catch((error) => {
       receipt.restoreError = String(error)
       process.exitCode = 1
     })
   if (app) {
+    checkpoint('cleanup restoring dialog')
     await app
       .evaluate(({ dialog }) => {
         if (globalThis.wslOriginalDialog)
@@ -361,10 +447,12 @@ try {
     await quit().catch(async (error) => {
       receipt.stopError = String(error)
       process.exitCode = 1
+      checkpoint('cleanup closing Desktop after quit failure')
       await app?.close().catch(() => undefined)
     })
   }
-  if (distributionPrepared)
+  if (distributionPrepared) {
+    checkpoint('terminating owned distribution')
     await promisify(execFile)('wsl.exe', ['--terminate', host.distribution], {
       timeout: 30_000,
       windowsHide: true,
@@ -372,13 +460,10 @@ try {
       receipt.terminateError = String(error)
       process.exitCode = 1
     })
-  await writeFile(
-    join(scratch, 'home.log'),
-    await readFile(join(data, 'home.log'), 'utf8').catch(() => ''),
-  )
-  await writeFile(
-    join(scratch, 'receipt.json'),
-    JSON.stringify(receipt, null, 2) + '\n',
-  )
+  }
+  clearInterval(logTimer)
+  retainHomeLog()
+  if (process.exitCode) receipt.result = 'fail'
+  checkpoint('cleanup completed')
   console.log(`WSL acceptance artifacts: ${scratch}`)
 }

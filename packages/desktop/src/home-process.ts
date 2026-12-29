@@ -157,7 +157,7 @@ export class HomeProcess {
     return envelope
   }
 
-  private async readStatus(agent?: Agent, project?: string, owner?: NonNullable<HomeProcess['started']>): Promise<HomeStatus | undefined> {
+  private async statusResponse(agent?: Agent, project?: string) {
     let response: { ok: boolean; value: unknown; socket: Socket }
     try {
       response = await this.json(`/supervisor/status${project === undefined ? '' : `?${new URLSearchParams({ project })}`}`, 'GET', agent)
@@ -170,13 +170,19 @@ export class HomeProcess {
       || !Number.isSafeInteger(value.supervisor?.pid) || value.supervisor!.pid <= 0) {
       throw new Error('The selected port does not answer as the Dinkster process')
     }
+    return { status: value as HomeStatus, socket: response.socket }
+  }
+
+  private async readStatus(agent?: Agent, project?: string, owner?: NonNullable<HomeProcess['started']>): Promise<HomeStatus | undefined> {
+    const response = await this.statusResponse(agent, project)
+    if (!response) return undefined
     if (owner) {
       requireOwnedConnection(owner.child, response.socket)
-      if (this.started !== owner || value.supervisor!.pid !== owner.pid || value.instance !== owner.instance) {
+      if (this.started !== owner || response.status.supervisor.pid !== owner.pid || response.status.instance !== owner.instance) {
         throw new Error('The owned Dinkster process identity changed')
       }
     }
-    return value as HomeStatus
+    return response.status
   }
 
   start(): Promise<HomeStatus> {
@@ -359,18 +365,23 @@ export class HomeProcess {
     if (!this.started) return
     const agent = new Agent({ keepAlive: true, maxSockets: 1 })
     try {
-      const status = await this.readStatus(agent)
-      if (!status || status.instance !== this.started.instance || status.supervisor.pid !== this.started.pid) {
+      // Status can start WSL installation discovery. Use the first answer rather
+      // than forcing another scan. Only retry an expired read, never the POST.
+      const probe = await this.statusResponse(agent).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ABORT_ERR') throw error
+        return this.statusResponse(agent)
+      })
+      if (!probe || probe.status.instance !== this.started.instance || probe.status.supervisor.pid !== this.started.pid) {
         this.started = undefined
         return
       }
+      requireOwnedConnection(this.started.child, probe.socket)
       // Shutdown must use the connection that answered status. A new connection
       // could reach an unrelated process that replaced it on the same port.
       agent.createConnection = (_options, callback) => {
         callback?.(new Error('The owned Dinkster process connection closed before shutdown'), new Socket())
         return undefined
       }
-      await this.readStatus(agent, undefined, this.started)
       const response = await this.json('/supervisor/shutdown', 'POST', agent)
       const result = response.value as { status?: string } | null
       if (!response.ok || result?.status !== 'stopped') throw new Error('Dinkster did not stop every engine it started')

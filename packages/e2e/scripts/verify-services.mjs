@@ -81,6 +81,26 @@ await writeFile(
   JSON.stringify({ version: 1, downloadLocation: null, locations: [] }),
 )
 const homeUrl = 'http://127.0.0.1:3638'
+async function waitForEngine(request, installation) {
+  let installationFrontend
+  await expect
+    .poll(
+      async () => {
+        const response = await request.get(`${homeUrl}/supervisor/status`)
+        assert.equal(response.status(), 200)
+        const status = await response.json()
+        assert.equal(status.open.root, installation)
+        assert.notEqual(status.state, 'failed', JSON.stringify(status))
+        installationFrontend = status.installationFrontend
+        return status.state
+      },
+      { timeout: 120_000 },
+    )
+    .toBe('ready')
+  assert.equal(typeof installationFrontend, 'string')
+  return installationFrontend
+}
+
 async function homeStopped() {
   try {
     await fetch(`${homeUrl}/supervisor/status`, {
@@ -898,7 +918,8 @@ try {
             { timeout: 30 * 60_000 },
           )
           .toBe('completed')
-        // Bind before the next launch can restore the previous channel.
+        // Setup opens the engine asynchronously. Home blocks library reads while starting.
+        await waitForEngine(home.request, project.root)
         await selectDefaultInstallation(home.request, homeUrl, project.root)
         if (channelSwitch || channel === 'stable') {
           const review = await home.request.get(
@@ -982,23 +1003,10 @@ try {
           },
         )
         assert.equal(opened.status(), 200)
-        let installationFrontend
-        await expect
-          .poll(
-            async () => {
-              const response = await engine.request.get(
-                `${homeUrl}/supervisor/status`,
-              )
-              const status = await response.json()
-              assert.equal(status.open.root, project.root)
-              assert.notEqual(status.state, 'failed', JSON.stringify(status))
-              installationFrontend = status.installationFrontend
-              return status.state
-            },
-            { timeout: 120_000 },
-          )
-          .toBe('ready')
-        assert.equal(typeof installationFrontend, 'string')
+        const installationFrontend = await waitForEngine(
+          engine.request,
+          project.root,
+        )
         const editorUrl = new URL(installationFrontend)
         editorUrl.searchParams.set('dinksterProject', 'default')
         // Home can replace the document while restoring the previous workspace.

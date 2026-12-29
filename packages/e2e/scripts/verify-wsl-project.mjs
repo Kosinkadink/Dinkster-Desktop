@@ -456,11 +456,15 @@ try {
         globalThis.wslFinishDialog?.({ canceled: true, filePaths: [] })
       })
       .catch(() => undefined)
-    await quit().catch(async (error) => {
+    await quit().catch((error) => {
       receipt.stopError = String(error)
       process.exitCode = 1
-      checkpoint('cleanup closing Desktop after quit failure')
-      await app?.close().catch(() => undefined)
+      // Playwright close requests graceful Quit again and can wait forever.
+      // Only terminate the Electron child we launched, never a Home by port.
+      if (app) {
+        checkpoint('terminating Desktop after cleanup quit failure')
+        app.process().kill()
+      }
     })
   }
   if (distributionPrepared) {

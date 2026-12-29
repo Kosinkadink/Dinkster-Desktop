@@ -47,6 +47,13 @@ const server = createServer(async (request, response) => {
   }
   if (request.url.startsWith('/api/projects/')) return reply({ project: { id: 'film', revision: 2, deleted: false } })
   if (request.url === '/supervisor/status') {
+    if (process.env.DINKSTER_FIXTURE_COMMIT === 'slow-discovery') {
+      if (request.socket.verified && !server.stalled) {
+        server.stalled = true
+        return
+      }
+      request.socket.verified = true
+    }
     if (process.env.DINKSTER_FIXTURE_COMMIT === 'no-engine') return reply({ ...status, homeId: 'local', state: 'stopped', execution: null })
     if (commits && !wrongOwnerReported && process.env.DINKSTER_FIXTURE_COMMIT === 'dropped-replacement') {
       wrongOwnerReported = true
@@ -55,6 +62,7 @@ const server = createServer(async (request, response) => {
     return reply(status)
   }
   if (request.url === '/supervisor/shutdown') {
+    if (process.env.DINKSTER_FIXTURE_COMMIT === 'slow-discovery' && !request.socket.verified) return reply({}, 403)
     if (request.headers['x-dinkster-desktop-owner'] !== undefined && (!prepared || prepared.state !== 'stopped' || request.headers['x-dinkster-desktop-owner'] !== owner)) return reply({}, 403)
     reply({ status: 'stopped' })
     server.close(() => process.exit(0))
@@ -125,6 +133,14 @@ async function home(): Promise<HomeProcess> {
 }
 
 describe('owned Home Desktop restart session', () => {
+  it('quits on the verified connection even if the next installation scan stalls', async () => {
+    vi.stubEnv('DINKSTER_FIXTURE_COMMIT', 'slow-discovery')
+    const owner = await home()
+    await owner.stop()
+    expect(owner.owned).toBe(false)
+    await expect(owner.status()).resolves.toBeUndefined()
+  })
+
   it('opens only the configured installation once and refuses to switch an occupied Home', async () => {
     const root = join(tmpdir(), 'dedicated')
     vi.stubEnv('DINKSTER_HOME_RUN_ROOT', root)

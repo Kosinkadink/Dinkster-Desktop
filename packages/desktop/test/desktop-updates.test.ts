@@ -128,12 +128,15 @@ describe('independently signed Desktop offers', () => {
     await expect(check()).rejects.toThrow(/equal/)
   })
 
-  it.each(['2.0.0', '2.0.0-rc.1'])('binds all signed offers to the same final %s archives and pins', async (version) => {
+  it.each(['2.0.0', '2.0.0-rc.1', '0.2.10-rc.3', '0.2.10-rc.4'])('binds all signed offers to the same final %s archives and pins', async (version) => {
     const root = await directory()
     await mkdir(join(root, 'offers'))
     const channel = version.includes('-rc.') ? 'rc' : 'stable'
-    const base = offer(20, version)
-    const compatibility = { ...base.compatibility, frontend: { version: frontend.version, sha256: frontend.sha256 }, tools: { manifestSha256: tools.manifest.sha256 } }
+    const baseline = version === '0.2.10-rc.3'
+    const base = offer(baseline ? 3 : 20, version)
+    const compatibility = { ...base.compatibility,
+      ...(version.startsWith('0.2.10-rc.') ? { minimumDesktop: '0.2.10-rc.3', maximumDesktopExclusive: null } : {}),
+      frontend: { version: frontend.version, sha256: frontend.sha256 }, tools: { manifestSha256: tools.manifest.sha256 } }
     const linux: DesktopOffer = { ...base, channel, compatibility }
     const windows: DesktopOffer = { ...linux, platform: 'windows', archive: `Dinkster-${version}-Setup.exe`, publisher: { kind: 'authenticode', identity: 'CN=Fixture' } }
     const mac: DesktopOffer = { ...linux, platform: 'macos', arch: 'arm64', archive: `Dinkster-${version}-macos-arm64.zip`, publisher: { kind: 'apple-team', identity: 'ABC1234567' } }
@@ -243,8 +246,15 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
       await writeFile(join(root, 'desktop-offers.zip'), 'changed')
       await expect(resume()).rejects.toThrow(/Changed Actions ZIP/)
     }
+    for (const row of [windows, linux, mac]) {
+      await writeFile(path(row), signDesktopOffer({ ...row, compatibility: {
+        ...compatibility, minimumDesktop: version.startsWith('0.2.10-rc.') ? '0.2.10-rc.2' : version,
+      } }, privateKey))
+    }
+    await expect(check()).rejects.toThrow()
+    for (const row of [windows, linux]) await writeFile(path(row), signDesktopOffer(row, privateKey))
     await writeFile(path(mac), signDesktopOffer({ ...mac, release: 21 }, privateKey))
-    await expect(check()).rejects.toThrow(/Mixed/)
+    await expect(check()).rejects.toThrow(baseline ? /RC3 release counter/ : /Mixed/)
     await writeFile(path(mac), signDesktopOffer(mac, privateKey))
     await writeFile(join(root, 'release', windows.archive), appImage('replaced'))
     await expect(check()).rejects.toThrow()

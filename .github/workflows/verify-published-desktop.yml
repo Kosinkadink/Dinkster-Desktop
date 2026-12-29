@@ -22,14 +22,129 @@ permissions:
   contents: read
 
 jobs:
-  windows:
-    name: Published Windows - ${{ matrix.scenario }}
-    runs-on: windows-latest
-    timeout-minutes: ${{ matrix.scenario == 'stable-project' && 45 || 15 }}
+  manual-baseline:
+    if: inputs.release_tag == 'desktop-v0.2.10-rc.3' && !inputs.stable_project_only
+    name: Manual RC3 installation over ${{ matrix.prior }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        scenario: ${{ fromJSON(inputs.stable_project_only && '["stable-project"]' || (contains(inputs.release_tag, '-rc.') && '["current", "update", "corruption", "downgrade"]' || '["current", "update", "corruption", "downgrade", "stable-project"]')) }}
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        prior: [0.2.10-rc.1, 0.2.10-rc.2]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.verification_source || inputs.source }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v5
+        with:
+          version: 11.28.8
+          dest: ${{ runner.tool_cache }}/setup-pnpm
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26.15.1
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @dinkster/desktop build
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb libasound2t64 libatk-bridge2.0-0 libgbm1
+      - shell: bash
+        env:
+          PRIOR_RC: ${{ matrix.prior }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          DESKTOP_SOURCE_COMMIT: ${{ inputs.source }}
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run -a node packages/e2e/scripts/verify-manual-baseline.mjs
+          else
+            node packages/e2e/scripts/verify-manual-baseline.mjs
+          fi
+      - uses: actions/upload-artifact@v6
+        with:
+          name: manual-${{ matrix.os }}-${{ matrix.prior }}
+          path: |
+            ${{ runner.temp }}/manual/*.json
+            ${{ runner.temp }}/manual/*.png
+          retention-days: 7
+          if-no-files-found: error
+
+  macos:
+    if: ${{ !inputs.stable_project_only && contains(inputs.release_tag, '-rc.') }}
+    name: Published Apple Silicon - ${{ matrix.scenario }}
+    runs-on: macos-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # RC1/2 fail installed-app verification before requesting a feed.
+        scenario: ${{ fromJSON(inputs.release_tag == 'desktop-v0.2.10-rc.3' && '["current", "downgrade"]' || '["current", "update", "corruption", "downgrade"]') }}
+    env:
+      SCENARIO: ${{ matrix.scenario }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.verification_source || inputs.source }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v5
+        with:
+          version: 11.28.8
+          dest: ${{ runner.tool_cache }}/setup-pnpm
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26.15.1
+      - run: pnpm install --frozen-lockfile
+      - run: echo "DINKSTER_VERIFY_WORK=$RUNNER_TEMP/published-update" >> "$GITHUB_ENV"
+      - name: Acquire and verify immutable published bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          DESKTOP_SOURCE_COMMIT: ${{ inputs.source }}
+        run: node packages/desktop/scripts/download-update-releases.mjs
+      - name: Verify the installed notarized bundle without acquisition credentials
+        shell: bash
+        run: |
+          while IFS= read -r name; do unset "$name"; done < <(compgen -e | grep -Ei 'TOKEN|SECRET|PASSWORD|CREDENTIAL|^GIT_')
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { execFileSync } from 'node:child_process'
+          import { readFile } from 'node:fs/promises'
+          import { join } from 'node:path'
+          import { verifyMacApp } from './packages/desktop/src/mac-update.ts'
+          assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
+          const root = process.env.DINKSTER_VERIFY_WORK
+          const { current, previous } = JSON.parse(await readFile(join(root, 'releases.json'), 'utf8'))
+          const scenario = process.env.SCENARIO
+          const installed = ['update', 'corruption'].includes(scenario) ? previous : current
+          execFileSync('ditto', ['-x', '-k', join(installed.directory, installed.archive), root])
+          const bundle = join(root, 'Dinkster.app')
+          await verifyMacApp(bundle, installed.version, installed.offer.publisher.identity)
+          const executable = join(bundle, 'Contents/MacOS/Dinkster')
+          if (scenario === 'current') {
+            process.env.DINKSTER_DESKTOP_EXECUTABLE = executable
+            process.env.DINKSTER_DESKTOP_VERIFY_ROOT = join(root, 'default-feed')
+            process.env.DINKSTER_VERIFY_PUBLIC_UPDATE = '1'
+            await import('./packages/e2e/scripts/verify-desktop-install.mjs')
+          } else {
+            const available = scenario === 'downgrade' ? previous : current
+            process.env.DINKSTER_UPDATE_OLD_EXECUTABLE = executable
+            process.env.DINKSTER_UPDATE_RELEASE = available.directory
+            process.env.DINKSTER_UPDATE_EXPECTED_VERSION = available.version
+            process.env.DINKSTER_UPDATE_PROOF_ROOT = join(root, 'update-proof')
+            process.env.DINKSTER_UPDATE_CORRUPT = scenario === 'corruption' ? '1' : '0'
+            process.env.DINKSTER_UPDATE_EXPECT_UNAVAILABLE = scenario === 'downgrade' ? '1' : '0'
+            process.env.DINKSTER_UPDATE_PUBLIC_FEED = scenario === 'update' ? '1' : '0'
+            await import('./packages/e2e/scripts/verify-shell-update.mjs')
+          }
+          JS
+
+  windows:
+    name: Published Windows - ${{ matrix.scenario }}
+    runs-on: windows-latest
+    timeout-minutes: ${{ matrix.scenario == 'stable-project' && 45 || 30 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: &scenarios ${{ fromJSON(inputs.stable_project_only && '["stable-project"]' || inputs.release_tag == 'desktop-v0.2.10-rc.3' && '["current", "corruption", "downgrade"]' || contains(inputs.release_tag, '-rc.') && '["current", "update", "corruption", "downgrade"]' || '["current", "update", "corruption", "downgrade", "stable-project"]') }}
     defaults:
       run:
         shell: pwsh
@@ -54,6 +169,7 @@ jobs:
       - name: Acquire and verify immutable published bytes
         env:
           GH_TOKEN: ${{ github.token }}
+          SCENARIO: ${{ matrix.scenario }}
           RELEASE_TAG: ${{ inputs.release_tag }}
           DESKTOP_SOURCE_COMMIT: ${{ inputs.source }}
         run: node packages/desktop/scripts/download-update-releases.mjs
@@ -130,7 +246,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: ${{ fromJSON(inputs.stable_project_only && '["stable-project"]' || (contains(inputs.release_tag, '-rc.') && '["current", "update", "corruption", "downgrade"]' || '["current", "update", "corruption", "downgrade", "stable-project"]')) }}
+        scenario: *scenarios
     env:
       DINKSTER_ACCELERATOR: cpu
       CUDA_VISIBLE_DEVICES: ''
@@ -152,6 +268,7 @@ jobs:
       - name: Acquire and verify immutable published bytes
         env:
           GH_TOKEN: ${{ github.token }}
+          SCENARIO: ${{ matrix.scenario }}
           RELEASE_TAG: ${{ inputs.release_tag }}
           DESKTOP_SOURCE_COMMIT: ${{ inputs.source }}
         run: node packages/desktop/scripts/download-update-releases.mjs

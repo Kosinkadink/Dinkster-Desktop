@@ -33,7 +33,7 @@ export interface LocalDesktopUpdate {
 
 export type DesktopRecovery =
   | { readonly state: 'empty' }
-  | { readonly state: 'ready'; readonly update: LocalDesktopUpdate }
+  | { readonly state: 'ready'; readonly update: LocalDesktopUpdate; readonly requiresRetry: boolean }
   | { readonly state: 'health-required'; readonly update: LocalDesktopUpdate; readonly attempt: string }
   | { readonly state: 'recovery'; readonly detail: string }
 
@@ -190,7 +190,7 @@ export class DesktopUpdateStore {
     })
   }
 
-  reconcile(explicitRetry = false): Promise<DesktopRecovery> {
+  reconcile(): Promise<DesktopRecovery> {
     return this.writer.run(async () => {
       try {
         const journal = await this.readJournal()
@@ -205,8 +205,8 @@ export class DesktopUpdateStore {
           if (journal.attempt?.digest !== update.digest) return { state: 'recovery', detail: 'The running Desktop has no matching handoff record' }
           return { state: 'health-required', update, attempt: journal.attempt.id }
         }
-        if (this.options.policy.currentVersion !== journal.queued.fromVersion || (journal.attempt && !explicitRetry)) return { state: 'recovery', detail: 'A previous Desktop handoff did not finish; use explicit Retry or Repair' }
-        return { state: 'ready', update }
+        if (this.options.policy.currentVersion !== journal.queued.fromVersion) return { state: 'recovery', detail: 'The queued update belongs to another Desktop version; use a trusted installer to repair it' }
+        return { state: 'ready', update, requiresRetry: !!journal.attempt }
       } catch {
         return { state: 'recovery', detail: 'Local Desktop update verification failed; use a trusted installer to repair it' }
       }

@@ -1,5 +1,34 @@
 # Dinkster
 
+## Install and open Desktop
+
+Download the Windows x64 `Setup.exe`, Linux x64 AppImage or Apple Silicon ZIP
+from the release you want below. Check the download against the release's
+SHA256 before opening it. Run the Windows installer or mark the AppImage as
+executable and open it. Desktop downloads the engine during setup, so stay
+online. You do not need a terminal or a separate Python installation.
+
+**Mac:** The [0.2.9 Mac ZIP is unsigned and not notarized](https://github.com/Kosinkadink/Dinkster-Desktop/releases/download/desktop-v0.2.9/desktop-macos-release.json).
+Wait for a signed stable release or opt into the preview. On Apple Silicon
+with macOS 14 or newer, unzip the signed and notarized RC4 ZIP in Finder,
+drag Dinkster to Applications and open it normally. Never bypass Gatekeeper.
+
+- [0.2.9 (latest stable)](https://github.com/Kosinkadink/Dinkster-Desktop/releases/tag/desktop-v0.2.9):
+  On **Projects**, expand **Manage a local installation**. Name the project,
+  enter the full installation path and choose **Inspect hardware and variants**.
+  Select a variant, then **Review environment plan** and **Confirm and apply**.
+- [0.2.10-rc.4 (preview)](https://github.com/Kosinkadink/Dinkster-Desktop/releases/tag/desktop-v0.2.10-rc.4):
+  Follow **Set up Dinkster** in Home, review the installation and choose
+  **Set up**. Open a project from **Projects**. Use **Installations** to
+  manage the engine and **Updates** to review updates.
+
+The `main` branch is development source. Unlike RC4, it lets you retry a
+restart offline if Desktop already downloaded and verified the update.
+See the [Dinkster installation guide](https://github.com/Kosinkadink/Dinkster/blob/main/docs/install.md)
+for browser and source installation options.
+
+## How Desktop works
+
 Electron host for the shared Dinkster process and its pages. Desktop verifies
 the native tools, starts or adopts Home, and retains native window, file,
 credential and update capabilities. Projects and engines belong to the shared

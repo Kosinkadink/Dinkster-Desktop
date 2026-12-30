@@ -137,7 +137,7 @@ export class ShellUpdater {
         const recovery = await this.store.reconcile()
         if (recovery.state === 'recovery') return this.setStatus('failed', recovery.detail)
         if (recovery.state === 'ready') {
-          if (this.automaticInstallValue) this.startupDigest = recovery.update.digest
+          if (this.automaticInstallValue && !recovery.requiresRetry) this.startupDigest = recovery.update.digest
           return this.ready(recovery.update)
         }
         if (recovery.state === 'health-required') {
@@ -262,9 +262,9 @@ export class ShellUpdater {
     try {
       if (!startupDigest) await this.checkPromise
       if (!this.options.packaged || !action) throw new Error('Desktop restart requires every window and owned process to agree. Dinkster will keep running.')
-      const recovery = await this.store.reconcile(!startupDigest)
+      const recovery = await this.store.reconcile()
       if (recovery.state !== 'ready') throw new Error('No complete verified Desktop update is ready; check for updates or repair the installation')
-      if (startupDigest && recovery.update.digest !== startupDigest) throw new Error('The queued Desktop update changed after startup; installation is deferred')
+      if (startupDigest && (recovery.requiresRetry || recovery.update.digest !== startupDigest)) throw new Error('The queued Desktop update changed after startup; installation is deferred')
       this.setStatus('installing', 'Preparing every Desktop window and owned process for restart',
         { version: recovery.update.offer.version, releaseNotes: recovery.update.offer.notes })
       let recorded = false

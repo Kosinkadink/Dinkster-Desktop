@@ -1,4 +1,8 @@
-# Dinkster
+# Dinkster Desktop
+
+Desktop opens Dinkster in a native window and starts Home for you. For the
+product overview, browser setup and first workflow, start with the
+[Dinkster guide](https://github.com/Kosinkadink/Dinkster).
 
 ## Install and open Desktop
 
@@ -41,13 +45,18 @@ The desktop shell and its external inputs are pinned independently:
 - `scripts/frontend-release.json` pins the permanent `dinkster-frontend` PyPI wheel by version, URL, size and SHA256. `pnpm prepare:frontend` verifies that wheel and copies its application and native branding into the package inputs. The engine selects the same published frontend release; Desktop does not build frontend source.
 - `packages/desktop/src/environment-tools-release.json` pins the native tools that start Home. Shell packaging does not embed backend source or engine wheels. Home acquires project snapshots; Desktop has no separate environment CLI client or single-engine launcher.
 
-A local build uses the same verified release as CI, without a frontend checkout:
+## Build the shell from source
+
+Use Node.js 26.15.1 and pnpm 11.28.8 to match CI. Run these commands from
+the repository root with network access for the pinned frontend wheel.
+You do not need a frontend checkout. This builds the shell, not an installer.
 
 ```powershell
 pnpm install --frozen-lockfile
-pnpm build
+pnpm lint
 pnpm typecheck
 pnpm test
+pnpm build
 ```
 
 `pnpm --filter @dinkster/desktop package:win` produces an unsigned Windows installer; `package:linux` produces a Linux AppImage; `package:mac` produces an unsigned Apple Silicon ZIP. All include the native standalone environment tools ZIP and its tools manifest, not backend source, engine wheels or base bundles. `packages/desktop/src/environment-tools-release.json` pins the independent tools publication label, sizes, SHA256 digests and pin date independently of the checkout-development backend. Build preparation downloads and verifies those public inputs from `https://releases.dinkster.org/tools/<label>` before packaging. The Windows release uses `package:win:signed` through the Artifact Signing account described in [Desktop signing](docs/desktop-signing.md). A merged version PR carrying the desk-applied `Release` label tags its squash commit. The desk dispatches publication separately on `main` with the approved Mac rehearsal. The verified installers, source metadata, checksums, Windows/Linux updater manifests and Windows blockmap publish on that existing `desktop-v<version>` tag. Release candidates publish without moving latest. See [Publishing installers](docs/desktop.md#publishing-installers). Local validation must not dispatch workflows or publish a release.
@@ -126,5 +135,5 @@ For isolated non-credential smoke tests on macOS, including ad hoc runs, pass
 Electron's `process.argv` on every start. Do not use these runs to validate
 credential storage or change the user's Keychain to dismiss a prompt.
 Pull requests run formatting, types, unit tests, a Linux build, cross-platform
-process ownership and Linux/Windows native-window checks. Installer and update
+process ownership and Linux, Windows and macOS native-window checks. Installer and update
 validation remain separate workflows; local checks never publish releases.

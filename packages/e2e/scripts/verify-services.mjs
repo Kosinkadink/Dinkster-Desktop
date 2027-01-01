@@ -742,15 +742,22 @@ try {
         { env, timeout: 30_000 },
       )
       const order = JSON.parse(comparison.stdout)
-      assert(
-        [-1, 1].includes(order),
-        `Forward upgrade requires distinct engine versions: ${versions.join(' and ')}`,
-      )
-      if (order > 0) receipt.channels.reverse()
+      assert([-1, 0, 1].includes(order))
+      if (order === 0) {
+        // A promotion can leave both channels on exactly the same release.
+        const selection = ({ channel, nightlyDate, ...inputs }) => inputs
+        assert.deepEqual(
+          selection(releases.get('nightly').channel),
+          selection(releases.get('stable').channel),
+          'Equal engine versions require identical signed release inputs',
+        )
+      }
+      if (order >= 0) receipt.channels.reverse()
       const [from, to] = receipt.channels
       receipt.channelSwitch = {
         from,
         to,
+        engineUpgrade: order !== 0,
         fromEngineVersion: releases.get(from).manifest.version,
         toEngineVersion: releases.get(to).manifest.version,
         result: 'before transition',
@@ -823,6 +830,7 @@ try {
         assert.equal(review.status, 'planned')
         assert.equal(review.sourceChannel, receipt.channelSwitch.from)
         assert.equal(review.channel, channel)
+        assert.equal(review.channelChanged, true)
         assert.equal(review.engineRelease, selected.channel.engine.release)
         assert.match(review.approval, /^sha256:[a-f0-9]{64}$/)
         assert.equal(

@@ -1,35 +1,51 @@
 # Dinkster Desktop
 
-Desktop opens Dinkster in a native window and starts Home for you. For the
-product overview, browser setup and first workflow, start with the
-[Dinkster guide](https://github.com/Kosinkadink/Dinkster).
-
 ## Install and open Desktop
 
-Download the Windows x64 `Setup.exe`, Linux x64 AppImage or Apple Silicon ZIP
-from the release you want below. Check the download against the release's
-SHA256 before opening it. Run the Windows installer or mark the AppImage as
-executable and open it. Desktop downloads the engine during setup, so stay
-online. You do not need a terminal or a separate Python installation.
+Choose your download for the [0.2.10-rc.4 preview](https://github.com/Kosinkadink/Dinkster-Desktop/releases/tag/desktop-v0.2.10-rc.4).
+RC4 means the fourth release candidate for Desktop 0.2.10. It includes guided
+setup in Home. Stay online for the engine download. No terminal or Python
+installation is required.
 
-**Mac:** The [0.2.9 Mac ZIP is unsigned and not notarized](https://github.com/Kosinkadink/Dinkster-Desktop/releases/download/desktop-v0.2.9/desktop-macos-release.json).
-Wait for a signed stable release or opt into the preview. On Apple Silicon
-with macOS 14 or newer, unzip the signed and notarized RC4 ZIP in Finder,
-drag Dinkster to Applications and open it normally. Never bypass Gatekeeper.
+- [Windows x64 with NVIDIA CUDA (.exe)](https://github.com/Kosinkadink/Dinkster-Desktop/releases/download/desktop-v0.2.10-rc.4/Dinkster-0.2.10-rc.4-Setup.exe): run the installer and open Dinkster.
+- [Linux x64 with NVIDIA CUDA (.AppImage)](https://github.com/Kosinkadink/Dinkster-Desktop/releases/download/desktop-v0.2.10-rc.4/Dinkster-0.2.10-rc.4-linux-x86_64.AppImage): allow execution in the file's permissions, then open it.
+- [Apple Silicon with MPS (.zip)](https://github.com/Kosinkadink/Dinkster-Desktop/releases/download/desktop-v0.2.10-rc.4/Dinkster-0.2.10-rc.4-macos-arm64.zip): on macOS 14 or newer, unzip in Finder, drag Dinkster to Applications and open it. This build is signed and notarized. Never bypass Gatekeeper.
 
-- [0.2.9 (latest stable)](https://github.com/Kosinkadink/Dinkster-Desktop/releases/tag/desktop-v0.2.9):
-  On **Projects**, expand **Manage a local installation**. Name the project,
-  enter the full installation path and choose **Inspect hardware and variants**.
-  Select a variant, then **Review environment plan** and **Confirm and apply**.
-- [0.2.10-rc.4 (preview)](https://github.com/Kosinkadink/Dinkster-Desktop/releases/tag/desktop-v0.2.10-rc.4):
-  Follow **Set up Dinkster** in Home, review the installation and choose
-  **Set up**. Open a project from **Projects**. Use **Installations** to
-  manage the engine and **Updates** to review updates.
+Check your file against [SHA256SUMS](https://github.com/Kosinkadink/Dinkster-Desktop/releases/download/desktop-v0.2.10-rc.4/SHA256SUMS) before opening it.
 
-The `main` branch is development source. Unlike RC4, it lets you retry a
-restart offline if Desktop already downloaded and verified the update.
-See the [Dinkster installation guide](https://github.com/Kosinkadink/Dinkster/blob/main/docs/install.md)
-for browser and source installation options.
+## First run
+
+1. In **Set up Dinkster**, check **Build** for your NVIDIA GPU or Apple Silicon.
+   If Home offers multiple choices, use **Change build**. For CUDA 13.2 use
+   a Turing or newer GPU and driver 580 or newer. Windows also offers CUDA
+   12.6 for [compatible older cards and drivers](https://github.com/Kosinkadink/Dinkster/blob/main/docs/environments-and-updates.md#choosing-the-nvidia-variant).
+2. Review the folder and download size, choose **Set up**, then open a local
+   project from **Projects**.
+3. Download the [first-image workflow](https://github.com/Kosinkadink/Dinkster/blob/main/docs/quickstart-sd15.json)
+   with **Download raw file**. Choose **Import workflow from file** in the
+   editor, select the JSON and click **Run**. If prompted, review the model
+   download. The [Dinkster guide](https://github.com/Kosinkadink/Dinkster)
+   explains how to use an existing checkpoint and find the saved image.
+
+## Update Desktop
+
+Open **Updates** in Home and choose **Check for updates**. For a Desktop
+update, download it if needed, save your work, stop running engines and
+choose **Restart to update** when ready. The installation manager and engine
+have separate updates. Review the installation changes before choosing
+**Apply update**. Restarting the app alone does not upgrade the engine.
+
+Desktop checks its own release channel. RC3 can update to RC4 in the app.
+On RC1 or RC2, install [RC3](https://github.com/Kosinkadink/Dinkster-Desktop/releases/tag/desktop-v0.2.10-rc.3)
+manually first. Stable does not offer RC4. To try the preview, use the
+[downloads above](#install-and-open-desktop).
+
+Staying on [Stable 0.2.9](https://github.com/Kosinkadink/Dinkster-Desktop/releases/tag/desktop-v0.2.9)?
+On Windows or Linux, open **Projects > Manage a local installation**, enter
+the project name and full installation path, then **Inspect hardware and variants**.
+Select the compatible NVIDIA build, **Review environment plan**, then **Confirm and apply**.
+The [0.2.9 Mac ZIP is unsigned](https://github.com/Kosinkadink/Dinkster-Desktop/releases/download/desktop-v0.2.9/desktop-macos-release.json).
+Use the signed preview or wait for a signed stable release.
 
 ## How Desktop works
 
@@ -103,8 +119,6 @@ Apple Silicon on macOS 14 or newer is the supported Mac target. Intel Macs
 are not supported. `pnpm --filter @dinkster/desktop package:mac` builds an
 arm64 ZIP containing an unsigned `.app`, without an Apple signing identity
 or notarization. The engine uses the `mac-arm64` base and MPS, not CUDA.
-Local project setup selects the Apple Silicon base from the channel catalog
-without requiring an NVIDIA GPU or an explicit CPU fallback.
 
 The Desktop release workflow builds this ZIP on hosted `macos-latest`,
 checks the extracted executable's arm64 architecture, and retains the ZIP,

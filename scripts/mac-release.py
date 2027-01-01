@@ -1,4 +1,4 @@
-"""Sign a pinned, credential-free build or independently check its final ZIP."""
+"""Produce and independently check the updater ZIP and manual-install DMG."""
 
 import base64
 import hashlib
@@ -104,17 +104,18 @@ def identity(work, team):
 
 def sign(path, flags, entitlements=None):
     options = ['--entitlements', entitlements] if entitlements else []
-    run('codesign', '--force', '--options', 'runtime', *flags, *options, path)
+    run('codesign', '--force', *flags, *options, path)
 
 
-def verify(path, team):
+def verify(path, team, *, image=False):
     # Without the leading '=', codesign reads the requirement as a filename.
     requirement = ('anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists '
                    f'and certificate leaf[subject.OU] = "{team}"')
     run('codesign', '--verify', '--strict', '--all-architectures', '-R', '=' + requirement, path)
     details = run('codesign', '-dvvv', path)
-    require(re.search(r'^CodeDirectory .*flags=.*\bruntime\b', details, re.M)
-            and re.search(r'^Timestamp=.+', details, re.M), 'Missing hardened runtime or timestamp')
+    if not image:
+        require(re.search(r'^CodeDirectory .*flags=.*\bruntime\b', details, re.M), 'Missing hardened runtime')
+    require(re.search(r'^Timestamp=.+', details, re.M), 'Missing secure timestamp')
     return details
 
 
@@ -206,26 +207,69 @@ def unpack(archive, work):
     return app
 
 
-def notarize(app, work, archive):
-    candidate = work / 'submission.zip'
-    pack(app, candidate)
-    key = work / 'notary.p8'
-    key.write_bytes(base64.b64decode(os.environ.pop('NOTARY_BASE64'), validate=True))
+def notarize(candidate, key, staple):
     response = json.loads(run('xcrun', 'notarytool', 'submit', candidate, '--key', key,
                               '--key-id', os.environ['NOTARY_ID'], '--issuer', os.environ['NOTARY_ISSUER'],
                               '--wait', '--timeout', '30m', '--output-format', 'json'))
     require(response['status'] == 'Accepted', 'Apple did not accept this submission')
-    run('xcrun', 'stapler', 'staple', app)
-    pack(app, archive)
-    return {'id': response['id'], 'status': response['status'], 'submittedSha256': digest(candidate)}
+    receipt = {'id': response['id'], 'status': response['status'], 'submittedSha256': digest(candidate)}
+    run('xcrun', 'stapler', 'staple', staple)
+    return receipt
 
 
-def check_download(archive, work, team):
+def disk_image(app, image, work, flags):
+    # Only the sealed application and shortcut belong on the volume, never signing inputs.
+    stage = work / 'volume'
+    stage.mkdir()
+    run('ditto', app, stage / 'Dinkster.app')
+    (stage / 'Applications').symlink_to('/Applications')
+    run('hdiutil', 'create', '-quiet', '-volname', 'Dinkster', '-fs', 'HFS+',
+        '-srcfolder', stage, '-format', 'UDZO', image)
+    run('codesign', *flags, '--identifier', 'com.dinkster.desktop.dmg', image)
+
+
+def copy_image(image, work):
+    run('hdiutil', 'verify', '-quiet', image)
+    work.mkdir()
+    mount = work / 'mounted'
+    mount.mkdir()
+    installed = work / 'Applications/Dinkster.app'
+    run('hdiutil', 'attach', '-quiet', '-readonly', '-nobrowse', '-noautoopen', '-mountpoint', mount, image)
+    try:
+        require({p.name for p in mount.iterdir() if not p.name.startswith('.')} == {'Dinkster.app', 'Applications'},
+                'Unexpected disk image contents')
+        app = mount / 'Dinkster.app'
+        require(app.is_dir() and not app.is_symlink() and os.readlink(mount / 'Applications') == '/Applications',
+                'Invalid app or Applications shortcut')
+        run('ditto', app, installed)
+    finally:
+        run('hdiutil', 'detach', '-quiet', mount)
+    run('codesign', '--verify', '--deep', '--strict', installed)
+    return installed
+
+
+def contents(app):
+    # Include nested tools, framework links and executable bits, without following links.
+    return {p.relative_to(app): os.readlink(p) if p.is_symlink() else
+            (digest(p), p.stat().st_mode & 0o111) if p.is_file() else None for p in app.rglob('*')}
+
+
+def check_download(archive, work, team, image=None):
     app = unpack(archive, work / 'download')
     run('codesign', '--verify', '--deep', '--strict', app)
     details = verify(app, team)
     run('xcrun', 'stapler', 'validate', app)
     run('spctl', '--assess', '--type', 'execute', app)
+    signer = re.search(r'^Authority=(.+)$', details, re.M)[1]
+    if image:
+        require(re.search(r'^Authority=(.+)$', verify(image, team, image=True), re.M)[1] == signer, 'DMG signer mismatch')
+        run('xcrun', 'stapler', 'validate', image)
+        run('spctl', '--assess', '--type', 'open', '--context', 'context:primary-signature', image)
+        installed = copy_image(image, work / 'dmg')
+        require(contents(app) == contents(installed), 'DMG and ZIP apps differ')
+        run('xcrun', 'stapler', 'validate', installed)
+        run('spctl', '--assess', '--type', 'execute', installed)
+        app = installed
     native = list(native_files(app))
     for path in native:
         verify(path, team)
@@ -234,12 +278,10 @@ def check_download(archive, work, team):
     (app / 'Contents/Resources/mac-tools-release.json').write_text('{}')
     result = subprocess.run(['codesign', '--verify', '--deep', '--strict', app], capture_output=True, env=child_env)
     require(result.returncode != 0, 'Modified copy passed validation')
-    return inventory, re.search(r'^Authority=(.+)$', details, re.M)[1]
+    return inventory, signer
 
 
-def smoke(archive, work, expected):
-    require(digest(archive) == expected, 'Sealed ZIP digest mismatch')
-    app = unpack(archive, work / 'startup')
+def smoke(app, work):
     run('codesign', '--verify', '--deep', '--strict', app)
     run('spctl', '--assess', '--type', 'execute', app)
     with socket.socket() as probe:
@@ -305,7 +347,7 @@ def smoke(archive, work, expected):
         time.sleep(0.2)
     else:
         raise TimeoutError('Home survived Desktop quit')
-    print('Signed ZIP passed primary window, owned Home and clean shutdown checks')
+    print('Signed app passed primary window, owned Home and clean shutdown checks')
 
 
 if __name__ == '__main__':
@@ -316,30 +358,54 @@ if __name__ == '__main__':
     name = f'Dinkster-{version}-macos-arm64.zip'
     output = Path('macos-release')
     archive = output / name
+    image = archive.with_suffix('.dmg')
     team = os.environ.get('MAC_TEAM', '')
     require(mode in ('adhoc', 'smoke') or re.fullmatch('[A-Z0-9]{10}', team), 'Missing team')
     with tempfile.TemporaryDirectory() as temp:
         work = Path(temp)
         if mode == 'smoke':
-            smoke(archive, work.resolve(), sys.argv[2])
+            require(digest(archive) == sys.argv[2] and digest(image) == sys.argv[3], 'Sealed download mismatch')
+            work = work.resolve()
+            smoke(unpack(archive, work / 'zip'), work / 'zip')
+            smoke(copy_image(image, work / 'dmg'), work / 'dmg')
         elif mode == 'verify':
-            inventory, signer = check_download(archive, work, team)
             metadata = json.loads((output / 'desktop-macos-release.json').read_text())
-            require(signer == metadata['signer'] and digest(archive) == metadata['sha256'], 'Candidate mismatch')
+            require(digest(archive) == metadata['sha256'] and digest(image) == metadata['dmg']['sha256'],
+                    'Candidate mismatch')
+            inventory, signer = check_download(archive, work, team, image)
+            require(signer == metadata['signer'], 'Unexpected signing identity')
         else:
             app = unpack(Path('unsigned') / name, work / 'input')
             if mode == 'adhoc':
+                # Ad hoc binaries have no team for hardened runtime library validation.
                 tools(app, work, team, ['--sign', '-'])
                 sign_app(app, work, ['--sign', '-'])
-                run('node', 'packages/desktop/scripts/check-mac-tools.mjs', app / 'Contents/Resources', work)
+                trial = work / image.name
+                disk_image(app, trial, work, ['--sign', '-'])
+                run('codesign', '--verify', '--strict', trial)
+                installed = copy_image(trial, Path(sys.argv[2]))
+                require(contents(app) == contents(installed), 'DMG changed the app')
+                run('node', 'packages/desktop/scripts/check-mac-tools.mjs', installed / 'Contents/Resources', work)
                 sys.exit(0)
-            require(mode == 'sign', 'Unknown mode')
+            # The disposable native updater pair needs only ZIPs, never extra Apple submissions.
+            require(mode in ('sign', 'release'), 'Unknown mode')
             output.mkdir()
+            key = work / 'notary.p8'
+            key.write_bytes(base64.b64decode(os.environ.pop('NOTARY_BASE64'), validate=True))
             with identity(work, team) as (flags, expected):
-                tools(app, work, team, flags)
-                sign_app(app, work, flags)
-            apple = notarize(app, work, archive)
-            inventory, signer = check_download(archive, work / 'checked', team)
+                runtime = ['--options', 'runtime', *flags]
+                tools(app, work, team, runtime)
+                sign_app(app, work, runtime)
+                submission = work / 'submission.zip'
+                pack(app, submission)
+                apple = notarize(submission, key, app)
+                pack(app, archive)
+                if mode == 'release':
+                    disk_image(app, image, work, flags)
+            if mode == 'release':
+                dmg = dict(archive=image.name, apple=notarize(image, key, image))
+                update(dmg, image)
+            inventory, signer = check_download(archive, work / 'checked', team, image if mode == 'release' else None)
             require(signer == expected, 'Unexpected signing identity')
             metadata = dict(repository='Kosinkadink/Dinkster-Desktop', commit=os.environ['GITHUB_SHA'],
                             tools=json.loads(Path('packages/desktop/src/environment-tools-release.json').read_text()),
@@ -347,5 +413,7 @@ if __name__ == '__main__':
                             platform={'os': 'macos', 'arch': 'arm64'}, signed=True, notarized=True,
                             archive=name, sha256=digest(archive), size=archive.stat().st_size,
                             signer=signer, team=team, apple=apple)
+            if mode == 'release':
+                metadata['dmg'] = dmg
             (output / 'desktop-macos-release.json').write_text(json.dumps(metadata, indent=2) + '\n')
             (output / 'native-inventory.json').write_text(json.dumps(inventory, indent=2) + '\n')

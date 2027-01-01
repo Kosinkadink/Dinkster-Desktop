@@ -15,6 +15,8 @@ installation is required.
 - [Linux x64 with NVIDIA CUDA (.AppImage)](https://github.com/Kosinkadink/Dinkster-Desktop/releases/download/desktop-v0.2.10-rc.4/Dinkster-0.2.10-rc.4-linux-x86_64.AppImage): allow execution in the file's permissions, then open it.
 - [Apple Silicon with MPS (.zip)](https://github.com/Kosinkadink/Dinkster-Desktop/releases/download/desktop-v0.2.10-rc.4/Dinkster-0.2.10-rc.4-macos-arm64.zip): on macOS 14 or newer, unzip in Finder, drag Dinkster to Applications and open it. This build is signed and notarized. Never bypass Gatekeeper.
 
+On [releases](https://github.com/Kosinkadink/Dinkster-Desktop/releases) with both Mac downloads, choose **macos-arm64.dmg** for manual installation. Check its matching `.dmg.sha256` file, open the disk image, drag Dinkster onto the Applications shortcut, eject the image and open Dinkster from Applications. Desktop uses the ZIP for automatic updates. RC4 has only the ZIP.
+
 Check your file against [SHA256SUMS](https://github.com/Kosinkadink/Dinkster-Desktop/releases/download/desktop-v0.2.10-rc.4/SHA256SUMS) before opening it.
 For example, on Linux save both files in the same folder and run
 `sha256sum -c SHA256SUMS --ignore-missing` there. Look for `OK` beside the
@@ -133,9 +135,9 @@ checks the extracted executable's arm64 architecture, and retains the ZIP,
 source metadata and SHA256 in `desktop-unsigned-macos-arm64`. Packaging
 changes also run this job on pull requests without signing credentials.
 That artifact is for validation only. [Mac signing](docs/desktop-signing.md#macos)
-creates a separate private, notarized ZIP. Only the exact approved ZIP can
-accompany the Windows and Linux installers on a new release. Check its SHA256,
-unzip in Finder, drag Dinkster into Applications and open normally.
+puts the same signed, notarized and stapled app in the updater ZIP and the
+manual-install DMG. The image is also signed, notarized and stapled. Both
+downloads need approval of their exact final bytes before publication.
 Do not remove quarantine or override a Gatekeeper rejection. Engine and base
 payloads are acquired during setup, not included in the app.
 Local project commands use the native environment tools, not host Python or uv.

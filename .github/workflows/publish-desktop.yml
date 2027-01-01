@@ -15,6 +15,10 @@ on:
         description: Approved SHA256 of the tested final Mac ZIP
         type: string
         required: true
+      mac_dmg_sha256:
+        description: Approved SHA256 of the tested final Mac DMG
+        type: string
+        required: true
       phase:
         description: Prepare installers or publish an approved signed return
         type: choice
@@ -68,16 +72,18 @@ jobs:
           RUN: ${{ inputs.mac_run }}
           SOURCE: ${{ steps.validate.outputs.source }}
           APPROVED_SHA256: ${{ inputs.mac_sha256 }}
+          APPROVED_DMG_SHA256: ${{ inputs.mac_dmg_sha256 }}
           RELEASE_TAG: ${{ inputs.release_tag }}
         shell: bash
         run: |
           [[ "$RUN" =~ ^[1-9][0-9]*$ ]]
           [[ "$APPROVED_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$APPROVED_DMG_SHA256" =~ ^[0-9a-f]{64}$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" | jq -e --arg sha "$SOURCE" '
             .path == ".github/workflows/release-desktop.yml" and .event == "workflow_dispatch" and
             .head_branch == "main" and .head_sha == $sha and .conclusion == "success"'
-          printf 'Public promotion: %s at %s, rehearsal %s, ZIP SHA256 %s\n' \
-            "$RELEASE_TAG" "$SOURCE" "$RUN" "$APPROVED_SHA256" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Public promotion: %s at %s, rehearsal %s, ZIP SHA256 %s, DMG SHA256 %s\n' \
+            "$RELEASE_TAG" "$SOURCE" "$RUN" "$APPROVED_SHA256" "$APPROVED_DMG_SHA256" >> "$GITHUB_STEP_SUMMARY"
 
   mac:
     needs: validate
@@ -106,6 +112,7 @@ jobs:
         env:
           DESKTOP_SOURCE_COMMIT: ${{ needs.validate.outputs.source }}
           APPROVED_SHA256: ${{ inputs.mac_sha256 }}
+          APPROVED_DMG_SHA256: ${{ inputs.mac_dmg_sha256 }}
           MAC_TEAM: ${{ vars.MAC_TEAM }}
           CANDIDATE_KEY: ${{ secrets.CANDIDATE_KEY }}
         run: |
@@ -117,6 +124,7 @@ jobs:
           name: desktop-approved-mac
           path: |
             macos-release/*-macos-arm64.zip
+            macos-release/*-macos-arm64.dmg
             macos-release/desktop-macos-release.json
           if-no-files-found: error
 
@@ -310,16 +318,25 @@ jobs:
           dest: ${{ runner.tool_cache }}/setup-pnpm
       - run: pnpm install --frozen-lockfile
       - name: Verify both producing jobs, the latest approval and the original ZIPs
+        id: handoff
         env:
           GH_TOKEN: ${{ github.token }}
           DESKTOP_RESUME: ${{ inputs.resume }}
         run: node scripts/desktop-actions.mjs resume
+      - name: Retrieve the manual download from the approved preparation run
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: desktop-approved-mac
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.handoff.outputs.prepare_run }}
+          path: manual-mac
       - name: Publish verified assets on the existing tag
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
           DESKTOP_SOURCE_COMMIT: ${{ needs.validate.outputs.source }}
           APPROVED_SHA256: ${{ inputs.mac_sha256 }}
+          APPROVED_DMG_SHA256: ${{ inputs.mac_dmg_sha256 }}
           MAC_TEAM: ${{ vars.MAC_TEAM }}
         run: node scripts/publish-desktop.mjs publish
 

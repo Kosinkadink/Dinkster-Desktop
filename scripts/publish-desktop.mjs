@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { appendFileSync, readFileSync } from 'node:fs'
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { validateMac } from './mac-candidate.mjs'
 
@@ -97,15 +97,22 @@ if (mode === 'validate') {
   assert.equal(linux.archive, `Dinkster-${pkg.version}-linux-x86_64.AppImage`)
   assert.deepEqual(linux.platform, { os: 'linux', arch: 'x64' })
   assert.equal(windows.archive, `Dinkster-${pkg.version}-Setup.exe`)
+  const image = join('manual-mac', `Dinkster-${pkg.version}-macos-arm64.dmg`)
   validateMac(
     mac,
     readFileSync(
       join(root, 'macos-release', `Dinkster-${pkg.version}-macos-arm64.zip`),
     ),
+    readFileSync(image),
     source,
     process.env.MAC_TEAM,
     process.env.APPROVED_SHA256,
+    process.env.APPROVED_DMG_SHA256,
   )
+  // The channel signer freezes SHA256SUMS for exactly the three updater archives.
+  writeFileSync(`${image}.sha256`, `${mac.dmg.sha256}  ${mac.dmg.archive}\n`, {
+    flag: 'wx',
+  })
   const { verifyReleaseOffers } = await import('./desktop-offer.mjs')
   const offers = await verifyReleaseOffers(root, source, pkg.version)
   const { verifyUpdateFeed } = await import(
@@ -121,6 +128,8 @@ if (mode === 'validate') {
     join(root, 'release', windows.archive),
     join(root, 'release/desktop-release.json'),
     join(root, 'release/SHA256SUMS'),
+    image,
+    `${image}.sha256`,
     join(root, 'macos-release', mac.archive),
     join(root, 'macos-release/desktop-macos-release.json'),
     join(root, 'linux-release', linux.archive),
@@ -154,6 +163,11 @@ if (mode === 'validate') {
     published.assets.map((asset) => asset.name).sort(),
     files.map((file) => basename(file)).sort(),
   )
+  const publishedImage = published.assets.find(
+    (asset) => asset.name === mac.dmg.archive,
+  )
+  assert.equal(publishedImage.size, mac.dmg.size)
+  assert.equal(publishedImage.digest, `sha256:${mac.dmg.sha256}`)
   if (test)
     assert.equal(
       published.isPrerelease,

@@ -131,7 +131,7 @@ the fastest way to prove the signing setup or to hand testers a signed build.
 Actions -> Windows signed package -> Run workflow -> pick a reviewed branch.
 
 The desk dispatches **Publish Desktop release** from protected `main` with
-the existing version tag, rehearsal run and final Mac ZIP digest.
+the existing version tag, rehearsal run and final Mac ZIP and DMG digests.
 It invokes **Desktop installer builds** at that tag's exact commit, retaining signing, signature and installed-app
 checks, waiting for approval only when required reviewers are enabled. Every
 successful build retains the signed installer and checksums as the
@@ -298,17 +298,22 @@ be visible to recipients. Do not select Developer ID Installer.
 After review and authorized integration, run **Desktop installer builds** on
 `main` with `rehearse` checked. Confirm the exact commit in the environment
 review. No release label, tag or publisher is involved. PRs exercise ad hoc
-signing on a disposable copy. The protected job uses a fresh hosted Mac, no
+signing, mount the test image read-only, copy into a disposable Applications
+directory, detach and verify the app on first launch and reopen. This does
+not test Apple trust. The protected job uses a fresh hosted Mac, no
 dependency install, a temporary keychain and a dedicated notary credential.
 It signs Mach-O files inside the pinned tools ZIP (Python, uv, uvx, extension
 modules and dylibs), refreshes its manifest and app-sealed pin, then signs
 Electron libraries, helpers, frameworks and the outer app. Only Electron apps
-get JIT. The signed ZIP must be Accepted by Apple. The job staples the app,
-rebuilds the ZIP with ditto and checks an extracted copy, including tool
-signatures and rejection after modification. An outage stops the job.
+get JIT. After Apple accepts the ZIP submission, the job staples the app and
+uses that app unchanged in both the final updater ZIP and the DMG with its
+Applications shortcut. It signs the DMG with the same Developer ID, submits
+it to Apple separately and staples the accepted image. Verification checks
+both tickets, Gatekeeper, tool signatures, equality of the extracted and
+copied apps, and rejection after modification. An outage stops the job.
 
-After sealing, a separate step checks the final ZIP digest and extracts a fresh
-copy on the disposable Mac. Desktop uses a mock keychain and receives only
+After sealing, a separate step checks both final digests and launches fresh
+copies from the ZIP and the detached DMG. Desktop uses a mock keychain and receives only
 isolated data paths and the system search path. Upload requires a loaded
 primary window, a live Home child and a clean quit of both processes. Test
 browser quarantine, real Keychain behavior and MPS separately on Apple Silicon.
@@ -322,15 +327,18 @@ node scripts/mac-candidate.mjs inspect ~/Downloads/candidate.bin ~/.dinkster-sig
 ```
 
 Use a new output directory each time. Check `desktop-macos-release.json`
-against the run commit, expected team, displayed signer, Apple submission ID,
-status and final SHA256. Keep `native-inventory.json` private. Transfer only
-the exact ZIP through an access-controlled HTTPS download to a clean Apple
+against the run commit, expected team, displayed signer and both Apple submission
+IDs, statuses and final SHA256s (`sha256` and `dmg.sha256`). Keep
+`native-inventory.json` private. Transfer only the exact DMG and ZIP
+through an access-controlled HTTPS download to a clean Apple
 Silicon Mac running macOS 14 or later. Never share the decryption key.
 
-1. Download in a browser with automatic extraction off. Check `shasum -a 256`
-   and `xattr -p com.apple.quarantine` on the ZIP. Disconnect all networking
-   before extracting with Finder. Drag to Applications, confirm quarantine on
-   the app, then open normally. Record the OS, architecture, offline state,
+1. Test each download separately from a clean state. Download in a browser with
+   automatic extraction off. Check `shasum -a 256` and `xattr -p com.apple.quarantine`
+   on the download. Disconnect all networking before opening it in Finder.
+   Drag Dinkster to Applications (use the shortcut on the DMG), eject the
+   image and remove the download. Confirm quarantine on the installed app,
+   then open normally. Record the OS, architecture, offline state,
    Gatekeeper result and Home startup. Never clear quarantine or use Open Anyway.
 2. Reconnect, create a fresh Stable project and record the selected mac-arm64
    base, engine and wheel identities. These downloads are outside the app's
@@ -360,15 +368,16 @@ sealed copy of the pinned tools.
 
 After public approval, the desk tags the tested commit and runs **Publish
 Desktop release** on `main` at that exact commit. Supply `release_tag` (the
-existing version tag), `mac_run` (the successful rehearsal run ID) and
-`mac_sha256` (the tested final ZIP SHA256, not the encrypted artifact digest).
+existing version tag), `mac_run` (the successful rehearsal run ID),
+`mac_sha256` (the tested final ZIP SHA256) and `mac_dmg_sha256` (the tested
+final DMG SHA256). Neither digest is the encrypted artifact digest.
 The protected `mac-signing` job reuses `MAC_TEAM` and `CANDIDATE_KEY`. Do not
 copy credentials or change deployment protections. It does not use the
 certificate or notarization credentials.
 
-Check the exact run, tag, main SHA and digest before approving the environment:
-the verified ZIP becomes public as an Actions artifact. The publisher independently
-checks the stapled app and hashes the final ZIP again without rebuilding it.
+Check the exact run, tag, main SHA and both digests before approving the environment:
+both downloads become public as an Actions artifact. The publisher independently
+checks the stapled app and image and hashes both downloads again without rebuilding.
 Expired artifacts (30 days), changed source or changed bytes require a fresh
 rehearsal and approval. Never substitute the unsigned validation ZIP.
 

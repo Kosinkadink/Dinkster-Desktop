@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
+  appendFile,
   mkdtemp,
   open,
   readFile,
@@ -407,7 +408,14 @@ if (import.meta.main) {
         directory,
       )
       if (mode === 'review') console.log(canonicalDesktopJson(offers))
-      else await rename(root, 'release-assets')
+      else {
+        await rename(root, 'release-assets')
+        if (process.env.GITHUB_OUTPUT)
+          await appendFile(
+            process.env.GITHUB_OUTPUT,
+            `prepare_run=${prepare.runId}\n`,
+          )
+      }
     } else {
       const { root, prepareSha256 } = await desktopHandoff(
         'prepare',

@@ -28,18 +28,23 @@
       File /oname=$PLUGINSDIR\download-runtime.ps1 "${PROJECT_DIR}\scripts\download-runtime.ps1"
       SetDetailsPrint both
     downloadRuntime:
-      DetailPrint "Downloading and verifying Microsoft Visual C++ Redistributable (x64) ${VC_VERSION}..."
+      DetailPrint "Downloading and verifying Microsoft Visual C++ (x64)..."
+      ; Keep ExecWait's command line from replacing the progress label.
+      SetDetailsPrint none
       ClearErrors
       ExecWait '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File "$PLUGINSDIR\download-runtime.ps1" ${VC_VERSION}' $3
+      SetDetailsPrint both
       ${If} ${Errors}
       ${OrIf} $3 != 0
         MessageBox MB_RETRYCANCEL|MB_ICONSTOP "Setup could not download or verify Visual C++ (x64) from Microsoft. Check your internet connection and Windows certificate settings, then retry." /SD IDCANCEL IDRETRY downloadRuntime
         SetErrorLevel 1603
         Quit
       ${EndIf}
-      DetailPrint "Installing Microsoft Visual C++ Redistributable (x64) ${VC_VERSION}..."
+      DetailPrint "Installing Microsoft Visual C++ (x64)..."
+      SetDetailsPrint none
       ClearErrors
       ExecWait '"$PLUGINSDIR\vc_redist.x64.exe" /install /quiet /norestart' $3
+      SetDetailsPrint both
       ${If} ${Errors}
         StrCpy $3 1603
       ${EndIf}

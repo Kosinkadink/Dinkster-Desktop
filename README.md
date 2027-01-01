@@ -40,10 +40,19 @@ On RC1 or RC2, install [RC3](https://github.com/Kosinkadink/Dinkster-Desktop/rel
 manually first. Stable does not offer RC4. To try the preview, use the
 [downloads above](#install-and-open-desktop).
 
-Staying on [Stable 0.2.9](https://github.com/Kosinkadink/Dinkster-Desktop/releases/tag/desktop-v0.2.9)?
-On Windows or Linux, open **Projects > Manage a local installation**, enter
-the project name and full installation path, then **Inspect hardware and variants**.
-Select the compatible NVIDIA build, **Review environment plan**, then **Confirm and apply**.
+## Stable 0.2.9 setup and engine updates
+
+On [Stable 0.2.9](https://github.com/Kosinkadink/Dinkster-Desktop/releases/tag/desktop-v0.2.9)
+for Windows or Linux, open **Projects > Manage a local installation**.
+
+- To install, enter the project name and full installation path. In
+  **Assigned NVIDIA devices**, enter your GPU index (`0` for the first GPU)
+  before choosing **Inspect hardware and variants**. Leaving the field blank
+  assigns no GPU, even if you select an NVIDIA build. Choose the compatible
+  NVIDIA variant, then **Review environment plan > Confirm and apply**.
+- To update the engine, select your **Saved project**, set **Operation** to
+  **Update / change variant**, then **Review environment plan > Confirm and apply**.
+
 The [0.2.9 Mac ZIP is unsigned](https://github.com/Kosinkadink/Dinkster-Desktop/releases/download/desktop-v0.2.9/desktop-macos-release.json).
 Use the signed preview or wait for a signed stable release.
 

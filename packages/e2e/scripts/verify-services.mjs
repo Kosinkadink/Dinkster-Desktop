@@ -16,6 +16,7 @@ import { delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { _electron as electron, chromium, expect } from '@playwright/test'
+import stable from '../../../scripts/acceptance-candidate.json' with { type: 'json' }
 import { cpuEnvironment } from './cpu-environment.mjs'
 import {
   installedSmokeArgs,
@@ -698,19 +699,6 @@ try {
       release: `https://releases.dinkster.org/tools/${pin.label}`,
       cacheRoot: join(root, 'foreign-tools'),
     })
-    // Match HomeProcess for CLI children, including the same-root update.
-    const hostPath = Object.entries(env).find(
-      ([name]) => name.toLowerCase() === 'path',
-    )?.[1]
-    for (const name of Object.keys(env))
-      if (name.toLowerCase() === 'path') delete env[name]
-    env.PATH = [
-      dirname(tools.python),
-      ...(process.platform === 'win32'
-        ? [join(dirname(tools.python), 'Scripts')]
-        : []),
-      ...(hostPath ? [hostPath] : []),
-    ].join(delimiter)
     const releases = new Map()
     for (const channel of receipt.channels) {
       const pin = candidate?.channel === channel ? candidate : undefined
@@ -742,20 +730,65 @@ try {
         { env, timeout: 30_000 },
       )
       const order = JSON.parse(comparison.stdout)
-      assert(
-        [-1, 1].includes(order),
-        `Forward upgrade requires distinct engine versions: ${versions.join(' and ')}`,
-      )
-      if (order > 0) receipt.channels.reverse()
+      assert([-1, 0, 1].includes(order))
+      if (order === 0) {
+        // Tools can advance independently on the same signed engine and bases.
+        assert.equal(
+          releases.get('stable').channel.tools.sha256,
+          stable.toolsManifestSha256,
+        )
+        const selection = ({
+          channel,
+          nightlyDate,
+          tools,
+          componentCompatibility,
+          ...inputs
+        }) => {
+          const {
+            tools: digest,
+            toolsVersions,
+            ...compatibility
+          } = componentCompatibility
+          return { ...inputs, compatibility }
+        }
+        assert.deepEqual(
+          selection(releases.get('nightly').channel),
+          selection(releases.get('stable').channel),
+          'Equal engine versions require identical non-tools release inputs',
+        )
+      }
+      if (order >= 0) receipt.channels.reverse()
       const [from, to] = receipt.channels
       receipt.channelSwitch = {
         from,
         to,
+        engineUpgrade: order !== 0,
         fromEngineVersion: releases.get(from).manifest.version,
         toEngineVersion: releases.get(to).manifest.version,
         result: 'before transition',
       }
     }
+    // Desktop boots with its bundled pin. Use the signed Stable manager for
+    // maintenance: the bootstrap CLI may predate the snapshot's dependencies.
+    const manager = channelSwitch
+      ? await acquireEnvironmentTools({
+          ...releases.get('stable').channel.tools,
+          // Each cache retains only one payload. Keep the bootstrap verifier live.
+          cacheRoot: join(root, 'maintenance-tools'),
+        })
+      : tools
+    const hostPath = Object.entries(env).find(
+      ([name]) => name.toLowerCase() === 'path',
+    )?.[1]
+    for (const name of Object.keys(env))
+      if (name.toLowerCase() === 'path') delete env[name]
+    env.PATH = [
+      dirname(manager.python),
+      ...(process.platform === 'win32'
+        ? [join(dirname(manager.python), 'Scripts')]
+        : []),
+      ...(hostPath ? [hostPath] : []),
+    ].join(delimiter)
     for (const channel of receipt.channels) {
       const selected = releases.get(channel)
       progress('setup started', channel)
@@ -772,7 +805,7 @@ try {
       }[process.platform]
       const environment = (...args) =>
         promisify(execFile)(
-          tools.python,
+          manager.python,
           [
             '-I',
             '-m',
@@ -823,6 +856,7 @@ try {
         assert.equal(review.status, 'planned')
         assert.equal(review.sourceChannel, receipt.channelSwitch.from)
         assert.equal(review.channel, channel)
+        assert.equal(review.channelChanged, true)
         assert.equal(review.engineRelease, selected.channel.engine.release)
         assert.match(review.approval, /^sha256:[a-f0-9]{64}$/)
         assert.equal(

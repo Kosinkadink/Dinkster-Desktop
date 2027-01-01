@@ -108,6 +108,18 @@ executable interop, and does not adopt other distributions. Tools run through
 `wsl.exe` as a non-root user. Model copying leaves the Windows originals in
 place. See [WSL2 boundaries](docs/desktop.md#wsl2-on-windows-x64).
 
+## Windows installer prerequisites
+
+Setup skips the Visual C++ prerequisite without a network request if Windows
+already has the x64 runtime version 14.52.37025.0 or newer. Otherwise, Setup
+downloads the redistributable directly from Microsoft and verifies its SHA256,
+Microsoft signature, architecture and version before running it. Connect to
+the internet and approve the Windows administrator prompt when asked.
+
+Canceling or failing this step stops Setup before it replaces Desktop. If
+the runtime requires a restart, Setup exits with code 3010. Restart Windows
+yourself and run Setup again. The published RC4 installer predates this check.
+
 ## Windows native pack sandbox
 
 Windows packages build the MXC executor from source at commit

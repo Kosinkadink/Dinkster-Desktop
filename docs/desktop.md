@@ -151,7 +151,7 @@ version, no write job runs.
 The job creates `desktop-vX.Y.Z` or `desktop-vX.Y.Z-rc.N` at that exact
 commit and stops. An existing tag at the same commit is a no-op; a different
 commit fails. The desk dispatches **Publish Desktop release** separately on
-`main` with the existing tag, approved rehearsal run ID and final ZIP digest.
+`main` with the existing tag, approved rehearsal run ID and final ZIP and DMG digests.
 The publisher refuses unrelated prefixes, version/source mismatches and
 existing releases before building.
 It creates no refs and uses `gh release create --verify-tag`, never `--target`.
@@ -164,8 +164,8 @@ dispatch publication. Keep main at the rehearsed commit through both dispatches.
 The reusable installer builds retain Windows Artifact
 Signing, signature and isolated-install checks.
 Only publication has `contents: write`. Releases carry the Windows NSIS
-installer, Linux x64 AppImage and notarized Apple Silicon ZIP, source metadata
-and shared `SHA256SUMS`. Windows/Linux updater manifests and the Windows
+installer, Linux x64 AppImage, notarized Apple Silicon ZIP and DMG, source metadata
+and checksums. Windows/Linux updater manifests and the Windows
 blockmap publish with the verified installer bytes. An `X.Y.Z-rc.N` version
 publishes a prerelease without moving latest; stable versions become latest.
 Existing releases and assets are not overwritten. See
@@ -185,13 +185,13 @@ Developer ID, a stapled ticket and successful system policy checks.
 Only Dinkster channel publication signs Desktop offers. Desktop never takes
 the channel private key. Sign the final installers once: rebuilding after
 approval changes the bytes. Dispatch both phases from protected `main` with
-the same `release_tag`, `mac_run` and `mac_sha256`. Start a new dispatch
+the same `release_tag`, `mac_run`, `mac_sha256` and `mac_dmg_sha256`. Start a new dispatch
 instead of rerunning a job. Run the read-only commands from that checkout with
 frozen dependencies and authenticated GitHub CLI access to both repositories'
 Actions artifacts, checks and contents. Never put credentials in the inputs.
 
 1. Run **Publish Desktop release** with `phase=prepare` and an empty `resume`.
-   This stops after freezing all ten files.
+   This freezes ten updater files and retains the manual DMG in `desktop-approved-mac`.
    Run `node scripts/desktop-actions.mjs prepare DESKTOP_RUN_ID` after success.
    Review the printed installer hashes, publishers and prepare pin against the
    approved builds. Use these fields in Dinkster's next channel approval with
@@ -228,6 +228,12 @@ creates `release/SHA256SUMS` exclusively with exactly one line per final
 Windows, Linux and macOS archive: lowercase SHA256, two spaces and the file
 name. Order is immaterial. A Windows-only file fails preparation. Resume and
 publication verify the original bytes without rewriting them.
+
+The manual DMG has no update offer. Its name, size, digest and separate Apple
+submission are in the frozen Mac receipt's `dmg` field. Resume downloads it
+from `desktop-approved-mac` in the approved prepare run, checks it against
+that receipt and the second approved hash, and publishes a `.dmg.sha256`
+file alongside it. The three-archive `SHA256SUMS` remains unchanged.
 
 The approval object has a `prepare` pin: `workflow` (repo-relative path),
 `workflowCommit`, `runId`, `runAttempt`, `artifactId` and `artifactSha256`

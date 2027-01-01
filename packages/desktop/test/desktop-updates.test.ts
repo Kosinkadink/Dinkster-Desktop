@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { createHash, generateKeyPairSync, sign } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
 import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -8,6 +8,7 @@ import { desktopHandoff } from '../../../scripts/desktop-handoff.mjs'
 import { verifyReleaseOffers, writeInstallerChecksums } from '../../../scripts/desktop-offer.mjs'
 import { macHops } from '../../e2e/scripts/verify-mac-hops.mjs'
 import frontend from '../../../scripts/frontend-release.json' with { type: 'json' }
+import pkg from '../package.json' with { type: 'json' }
 import tools from '../src/environment-tools-release.json' with { type: 'json' }
 import { afterEach, describe, expect, it } from 'vitest'
 import { activateAppImageSwap, prepareAppImageSwap, restoreAppImageSwap, verifyAppImage } from '../src/appimage-update.js'
@@ -85,6 +86,37 @@ function shellUpdater(root: string, updateFeed?: string): ShellUpdater {
 }
 
 describe('independently signed Desktop offers', () => {
+  it('promotes the sealed Mac pair only with separate approvals for the ZIP and DMG', async () => {
+    const root = await directory()
+    const zip = Buffer.from('updater\nZIP')
+    const dmg = Buffer.from('manual image')
+    const file = (extension: string, bytes: Buffer) => ({
+      archive: `Dinkster-${pkg.version}-macos-arm64.${extension}`, size: bytes.length,
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+      apple: { status: 'Accepted', id: randomUUID(), submittedSha256: 'b'.repeat(64) },
+    })
+    const team = 'ABC1234567'
+    const mac = { ...file('zip', zip), dmg: file('dmg', dmg), version: pkg.version, frontend, tools,
+      repository: 'Kosinkadink/Dinkster-Desktop', commit: 'a'.repeat(40), platform: { os: 'macos', arch: 'arm64' },
+      team, signer: `Developer ID Application: Fixture (${team})`, signed: true, notarized: true }
+    await writeFile(join(root, 'desktop-macos-release.json'), JSON.stringify(mac))
+    await writeFile(join(root, 'native-inventory.json'), '{}')
+    await writeFile(join(root, mac.archive), zip)
+    await writeFile(join(root, mac.dmg.archive), dmg)
+    const env = { ...process.env, MAC_TEAM: team, GITHUB_SHA: mac.commit, DESKTOP_SOURCE_COMMIT: mac.commit,
+      CANDIDATE_KEY: randomBytes(32).toString('base64'), APPROVED_SHA256: mac.sha256 }
+    const candidate = (mode: string, folder: string, approved?: string) => execFileSync(process.execPath,
+      ['../../scripts/mac-candidate.mjs', mode, join(root, 'candidate.bin'), folder],
+      { stdio: 'pipe', env: { ...env, APPROVED_DMG_SHA256: approved } })
+    const output = join(root, 'approved')
+    candidate('seal', root)
+    expect(() => candidate('promote', output, mac.sha256)).toThrow()
+    await expect(lstat(output)).rejects.toMatchObject({ code: 'ENOENT' })
+    candidate('promote', output, mac.dmg.sha256)
+    expect(await readFile(join(output, mac.archive))).toEqual(zip)
+    expect(await readFile(join(output, mac.dmg.archive))).toEqual(dmg)
+  })
+
   it('checks each private Mac hop against its predecessor and the reviewed bytes', async () => {
     const root = await directory()
     const team = 'ABC1234567'

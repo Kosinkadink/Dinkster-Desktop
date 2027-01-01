@@ -64,10 +64,15 @@ jobs:
           test "$(lipo -archs "$executable")" = arm64
           node ../scripts/verify-installed-tools.mjs "$RUNNER_TEMP/dinkster-macos-installed/Dinkster.app/Contents/Resources" > installed-tools.json
           shasum -a 256 "${archives[0]}" > installer-SHA256SUMS
-      - name: Exercise inside-out signing and native imports without credentials
+      - name: Exercise ad hoc signing, DMG install and native imports without credentials
         run: |
           ln -s packages/desktop/release unsigned
-          python3 -I scripts/mac-release.py adhoc
+          python3 -I scripts/mac-release.py adhoc "$RUNNER_TEMP/dmg-install"
+      - name: Launch and reopen the copied app after ejecting the image
+        env:
+          DINKSTER_DESKTOP_EXECUTABLE: ${{ runner.temp }}/dmg-install/Applications/Dinkster.app/Contents/MacOS/Dinkster
+          DINKSTER_DESKTOP_VERIFY_ROOT: ${{ runner.temp }}/dmg-smoke
+        run: node packages/e2e/scripts/verify-desktop-install.mjs
       - name: Record source and artifact identity
         working-directory: packages/desktop
         run: |
@@ -102,7 +107,7 @@ jobs:
       github.event_name == 'workflow_dispatch' && inputs.rehearse && !inputs.source
     environment: mac-signing
     runs-on: macos-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -115,7 +120,7 @@ jobs:
         with:
           name: desktop-unsigned-macos-arm64
           path: unsigned
-      - name: Sign, notarize, staple and verify extracted bytes
+      - name: Sign, notarize, staple and verify the app and disk image
         env:
           MAC_TEAM: ${{ vars.MAC_TEAM }}
           P12_BASE64: ${{ secrets.P12_BASE64 }}
@@ -123,17 +128,18 @@ jobs:
           NOTARY_BASE64: ${{ secrets.NOTARY_BASE64 }}
           NOTARY_ID: ${{ secrets.NOTARY_ID }}
           NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
-        run: python3 -I scripts/mac-release.py sign
+        run: python3 -I scripts/mac-release.py release
       - name: Seal the private download and evidence
         env:
           MAC_TEAM: ${{ vars.MAC_TEAM }}
           CANDIDATE_KEY: ${{ secrets.CANDIDATE_KEY }}
         run: node scripts/mac-candidate.mjs seal candidate.bin macos-release
-      - name: Launch the sealed ZIP after signing credentials are gone
-        timeout-minutes: 6
+      - name: Launch both sealed downloads after signing credentials are gone
+        timeout-minutes: 12
         run: |
           sha256=$(jq -er .sha256 macos-release/desktop-macos-release.json)
-          python3 -I scripts/mac-release.py smoke "$sha256"
+          dmg_sha256=$(jq -er .dmg.sha256 macos-release/desktop-macos-release.json)
+          python3 -I scripts/mac-release.py smoke "$sha256" "$dmg_sha256"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: desktop-mac-candidate

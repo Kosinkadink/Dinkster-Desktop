@@ -2,6 +2,10 @@
 
 ## Install and open Desktop
 
+For CUDA 13.2 on Windows or Linux x64, use an NVIDIA Turing GPU (such as
+an RTX 20 series card) or newer with driver 580 or newer. On a Mac, use
+Apple Silicon with macOS 14 or newer for MPS.
+
 Choose your download for the [0.2.10-rc.4 preview](https://github.com/Kosinkadink/Dinkster-Desktop/releases/tag/desktop-v0.2.10-rc.4).
 RC4 means the fourth release candidate for Desktop 0.2.10. It includes guided
 setup in Home. Stay online for the engine download. No terminal or Python
@@ -12,13 +16,16 @@ installation is required.
 - [Apple Silicon with MPS (.zip)](https://github.com/Kosinkadink/Dinkster-Desktop/releases/download/desktop-v0.2.10-rc.4/Dinkster-0.2.10-rc.4-macos-arm64.zip): on macOS 14 or newer, unzip in Finder, drag Dinkster to Applications and open it. This build is signed and notarized. Never bypass Gatekeeper.
 
 Check your file against [SHA256SUMS](https://github.com/Kosinkadink/Dinkster-Desktop/releases/download/desktop-v0.2.10-rc.4/SHA256SUMS) before opening it.
+For example, on Linux save both files in the same folder and run
+`sha256sum -c SHA256SUMS --ignore-missing` there. Look for `OK` beside the
+AppImage filename.
 
 ## First run
 
-1. In **Set up Dinkster**, check **Build** for your NVIDIA GPU or Apple Silicon.
-   If Home offers multiple choices, use **Change build**. For CUDA 13.2 use
-   a Turing or newer GPU and driver 580 or newer. Windows also offers CUDA
-   12.6 for [compatible older cards and drivers](https://github.com/Kosinkadink/Dinkster/blob/main/docs/environments-and-updates.md#choosing-the-nvidia-variant).
+1. In **Set up Dinkster**, check **Build**. The NVIDIA variants are
+   `win-nvidia` and `linux-nvidia`; Apple Silicon uses `mac-arm64`.
+   If Home offers multiple choices, use **Change build**. Windows also offers
+   `win-nvidia-cu126` for [compatible older cards and drivers](https://github.com/Kosinkadink/Dinkster/blob/main/docs/environments-and-updates.md#choosing-the-nvidia-variant).
 2. Review the folder and download size, choose **Set up**, then open a local
    project from **Projects**.
 3. Download the [first-image workflow](https://github.com/Kosinkadink/Dinkster/blob/main/docs/quickstart-sd15.json)
@@ -86,14 +93,6 @@ pnpm build
 
 `pnpm --filter @dinkster/desktop package:win` produces an unsigned Windows installer; `package:linux` produces a Linux AppImage; `package:mac` produces an unsigned Apple Silicon ZIP. All include the native standalone environment tools ZIP and its tools manifest, not backend source, engine wheels or base bundles. `packages/desktop/src/environment-tools-release.json` pins the independent tools publication label, sizes, SHA256 digests and pin date independently of the checkout-development backend. Build preparation downloads and verifies those public inputs from `https://releases.dinkster.org/tools/<label>` before packaging. The Windows release uses `package:win:signed` through the Artifact Signing account described in [Desktop signing](docs/desktop-signing.md). A merged version PR carrying the desk-applied `Release` label tags its squash commit. The desk dispatches publication separately on `main` with the approved Mac rehearsal. The verified installers, source metadata, checksums, Windows/Linux updater manifests and Windows blockmap publish on that existing `desktop-v<version>` tag. Release candidates publish without moving latest. See [Publishing installers](docs/desktop.md#publishing-installers). Local validation must not dispatch workflows or publish a release.
 
-Both Windows signing jobs reference the `desktop-signing` GitHub environment. Its
-approval gate is off while the program is being established: no required
-reviewers, wait timer or deployment-branch restrictions. Signing uses the
-existing repository-level `AZURE_*` secrets without moving them. To enable the
-approval gate later, the owner adds themselves as a required reviewer under
-Settings -> Environments -> desktop-signing; no workflow change is needed.
-The publisher creates the release without moving the tag.
-
 ## WSL2 engine on Windows x64
 
 Desktop offers WSL status, preparation, project-root and model-copy operations
@@ -160,3 +159,14 @@ credential storage or change the user's Keychain to dismiss a prompt.
 Pull requests run formatting, types, unit tests, a Linux build, cross-platform
 process ownership and Linux, Windows and macOS native-window checks. Installer and update
 validation remain separate workflows; local checks never publish releases.
+
+## Acknowledgements
+
+[Electron](https://www.electronjs.org/) provides the native window and app
+runtime. [electron-builder](https://www.electron.build/) packages the app and
+its electron-updater library handles installer updates. On Windows we build
+the sandbox executor from [Microsoft's MXC](https://github.com/microsoft/mxc/tree/c66201839d63cae2239db5e92f1f1d6076cf5181)
+and ship its MIT license and source provenance with it.
+
+Send Desktop fixes and proposals to this repository. See [Contributing](CONTRIBUTING.md)
+and the [project license](LICENSE).

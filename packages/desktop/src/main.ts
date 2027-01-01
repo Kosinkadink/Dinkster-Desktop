@@ -1,6 +1,8 @@
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { app, autoUpdater as macUpdater, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, powerMonitor, safeStorage, screen, session, shell, Tray } from 'electron'
 import updater from 'electron-updater'
 import { applicationIcon, showAbout, trayIcon, windowBackground } from './branding.js'
@@ -21,7 +23,7 @@ import { ShellUpdater } from './shell-updater.js'
 import type { LocalDesktopUpdate } from './desktop-update-store.js'
 import { UpdateRestartBarrier, type UpdateWindowParticipant } from './update-restart.js'
 import { prepareWindowsUpdate, prepareMacUpdate } from './native-update.js'
-import { activateAppImageSwap, prepareAppImageSwap } from './appimage-update.js'
+import { activateAppImageSwap, prepareAppImageSwap, restoreAppImageSwap, verifyAppImage } from './appimage-update.js'
 import { WslHost } from './wsl.js'
 import toolsRelease from './environment-tools-release.json' with { type: 'json' }
 import { denyRendererPermissions, secureWebPreferences } from './security.js'
@@ -820,14 +822,30 @@ async function prepareInstaller(update: LocalDesktopUpdate): Promise<string | un
 async function handoff(update?: LocalDesktopUpdate, swap?: string): Promise<void> {
   // Squirrel can start applying bytes as soon as it reports native readiness.
   if (update && process.platform === 'darwin') await prepareMacUpdate(update, macUpdater)
-  if (swap) app.relaunch({ execPath: await activateAppImageSwap(swap) })
-  if (!update) {
-    const image = process.platform === 'linux' && process.env['APPIMAGE']
-    app.relaunch(image ? { execPath: image } : {})
-  }
+  const image = swap ? await activateAppImageSwap(swap) : process.platform === 'linux' && process.env['APPIMAGE']
+  if (image && !swap) {
+    if (!isAbsolute(image)) throw new Error('An absolute AppImage path is required for restart')
+    await verifyAppImage(image)
+  } else if (!update) app.relaunch()
   quitting = true
   await lifecycleLease?.release()
   lifecycleLease = undefined
+  if (image) {
+    // Electron's Linux relaunch helper sets NoNewPrivs, preventing a fresh FUSE
+    // mount. Start the AppImage directly with the current process protections.
+    app.releaseSingleInstanceLock()
+    try {
+      const child = spawn(image, process.argv.slice(1).filter(arg => !arg.startsWith('dinkster://')),
+        { detached: true, stdio: 'ignore' })
+      await once(child, 'spawn')
+      child.unref()
+    } catch (error) {
+      if (!app.requestSingleInstanceLock({ services, setupRoot })) return app.exit(1)
+      lifecycleLease = await acquireLifecycleLease(dataDirectory)
+      if (swap) await restoreAppImageSwap(swap)
+      throw error
+    }
+  }
   if (update && process.platform === 'darwin') macUpdater.quitAndInstall()
   else if (update && process.platform === 'win32') autoUpdater.quitAndInstall(false, true)
   else app.exit(0)

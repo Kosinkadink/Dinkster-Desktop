@@ -36,8 +36,32 @@ export function validateMac(mac, bytes, source, team, approved) {
   assert.equal(createHash('sha256').update(bytes).digest('hex'), approved)
 }
 
-// Actions artifacts in a public repository are public. Authenticate the receipt,
-// inventory and ZIP together, and never write plaintext before checking the tag.
+// Keep the app envelope compatible; standalone tools bind their direction and
+// approved identities as additional authenticated data.
+export function seal(key, header, bytes, context) {
+  const nonce = randomBytes(12)
+  const cipher = createCipheriv('aes-256-gcm', key, nonce)
+  if (context) cipher.setAAD(context)
+  return Buffer.concat([
+    nonce,
+    cipher.update(JSON.stringify(header) + '\n'),
+    cipher.update(bytes),
+    cipher.final(),
+    cipher.getAuthTag(),
+  ])
+}
+
+export function openCandidate(key, sealed, context) {
+  const cipher = createDecipheriv('aes-256-gcm', key, sealed.subarray(0, 12))
+  if (context) cipher.setAAD(context)
+  cipher.setAuthTag(sealed.subarray(-16))
+  const plain = cipher.update(sealed.subarray(12, -16))
+  cipher.final()
+  const split = plain.indexOf(10)
+  assert(split > 0)
+  return [JSON.parse(plain.subarray(0, split)), plain.subarray(split + 1)]
+}
+
 if (import.meta.main) {
   process.umask(0o077)
   const [, , mode, file, directory] = process.argv
@@ -47,8 +71,6 @@ if (import.meta.main) {
   )
   assert.equal(key.length, 32)
   if (mode === 'seal') {
-    const nonce = randomBytes(12)
-    const cipher = createCipheriv('aes-256-gcm', key, nonce)
     const header = [metadata, inventory].map((name) =>
       JSON.parse(readFileSync(join(directory, name))),
     )
@@ -60,27 +82,10 @@ if (import.meta.main) {
       process.env.MAC_TEAM,
       header[0].sha256,
     )
-    writeFileSync(
-      file,
-      Buffer.concat([
-        nonce,
-        cipher.update(JSON.stringify(header) + '\n'),
-        cipher.update(bytes),
-        cipher.final(),
-        cipher.getAuthTag(),
-      ]),
-      { flag: 'wx' },
-    )
+    writeFileSync(file, seal(key, header, bytes), { flag: 'wx' })
   } else {
     assert(['inspect', 'promote'].includes(mode))
-    const sealed = readFileSync(file)
-    const cipher = createDecipheriv('aes-256-gcm', key, sealed.subarray(0, 12))
-    cipher.setAuthTag(sealed.subarray(-16))
-    const plain = cipher.update(sealed.subarray(12, -16))
-    cipher.final()
-    const split = plain.indexOf(10)
-    const [mac, files] = JSON.parse(plain.subarray(0, split))
-    const bytes = plain.subarray(split + 1)
+    const [[mac, files], bytes] = openCandidate(key, readFileSync(file))
     if (mode === 'promote')
       validateMac(
         mac,

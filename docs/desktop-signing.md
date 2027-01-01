@@ -356,6 +356,34 @@ tree digest and checks it again before restart and at startup. It never repairs
 an altered staged installation. The signed app carries its own separately
 sealed copy of the pinned tools.
 
+`scripts/mac-transfer.mjs` rehearses the exchange offline. It refuses Actions.
+No build, wheel, evidence or record belongs in public artifacts or logs.
+Use Node 26.15.1, a clean reviewed Desktop checkout and separate private working
+directories (mode 700). Independently pin `DINKSTER_COMMIT`, `DESKTOP_COMMIT`,
+`PREPARE_SHA256`, `MAC_TEAM`, `DESKTOP_RUN_ID` and `DESKTOP_RUN_ATTEMPT=1`.
+Run IDs and workflow paths in a local rehearsal identify the exchange, not
+proof that a hosted job ran. Use disposable keys and synthetic data offline.
+
+1. Run Dinkster's `mac_transfer verify-prepare` at the pinned source on the
+   approved `prepare.json` and adjacent `mac-tools-inputs.zip`. Keep the
+   native siblings on the producer. Use its checked `raw/` output and the
+   original `prepare.json` on the setup Mac. `pack` writes `inputs.bin`.
+2. `unpack` authenticates `inputs.bin` before writing `raw/`. Only the
+   protected signer may sign. `seal` takes the exact ZIP and evidence in
+   `sealed/` and writes `candidate.bin`. The four envelope commands (`pack`,
+   `unpack`, `seal`, `inspect`) take the candidate key on stdin only.
+3. The setup Mac runs `inspect` on `candidate.bin`. Send `inspected/`, the
+   ciphertext, checked raw pair and prepare record privately to a separate
+   Mac. Deliver the printed `INSPECTION_SHA256` over an independent channel.
+   Never transfer the candidate key. Only `verify` on that credential-free
+   Mac runs the relocated tools and produces `return.json` on success.
+4. Return the ciphertext, inspected pair and record privately to Dinkster.
+   Obtain the return and evidence hashes independently from the verifier for
+   `resume`. Require the resulting manifest to select the identical ZIP.
+
+This does not connect the private lanes to a hosted signer. Live work requires
+separate approval of the encrypted transport, run provenance and signing.
+
 ### Promotion requires separate public approval
 
 After public approval, the desk tags the tested commit and runs **Publish

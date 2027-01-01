@@ -8,12 +8,16 @@ Apple Silicon with macOS 14 or newer for MPS.
 
 Choose your download for the [0.2.10-rc.4 preview](https://github.com/Kosinkadink/Dinkster-Desktop/releases/tag/desktop-v0.2.10-rc.4).
 RC4 means the fourth release candidate for Desktop 0.2.10. It includes guided
-setup in Home. Stay online for the engine download. No terminal or Python
-installation is required.
+setup in Home. Stay online for the engine download. Desktop includes Python.
 
 - [Windows x64 with NVIDIA CUDA (.exe)](https://github.com/Kosinkadink/Dinkster-Desktop/releases/download/desktop-v0.2.10-rc.4/Dinkster-0.2.10-rc.4-Setup.exe): run the installer and open Dinkster.
 - [Linux x64 with NVIDIA CUDA (.AppImage)](https://github.com/Kosinkadink/Dinkster-Desktop/releases/download/desktop-v0.2.10-rc.4/Dinkster-0.2.10-rc.4-linux-x86_64.AppImage): allow execution in the file's permissions, then open it.
 - [Apple Silicon with MPS (.zip)](https://github.com/Kosinkadink/Dinkster-Desktop/releases/download/desktop-v0.2.10-rc.4/Dinkster-0.2.10-rc.4-macos-arm64.zip): on macOS 14 or newer, unzip in Finder, drag Dinkster to Applications and open it. This build is signed and notarized. Never bypass Gatekeeper.
+
+The Linux AppImage needs `libfuse.so.2` even if FUSE 3 is installed. On
+Ubuntu 24.04 or 26.04, if the AppImage reports that library is missing, run
+`sudo apt install libfuse2t64` in Terminal, then open the AppImage again.
+Keep FUSE 3 installed.
 
 On [releases](https://github.com/Kosinkadink/Dinkster-Desktop/releases) with both Mac downloads, choose **macos-arm64.dmg** for manual installation. Check its matching `.dmg.sha256` file, open the disk image, drag Dinkster onto the Applications shortcut, eject the image and open Dinkster from Applications. Desktop uses the ZIP for automatic updates. RC4 has only the ZIP.
 

@@ -110,17 +110,15 @@ place. See [WSL2 boundaries](docs/desktop.md#wsl2-on-windows-x64).
 
 ## Windows installer prerequisites
 
-Windows builds from source embed the Microsoft Visual C++ x64 Redistributable
-in Setup.exe. The published RC4 installer predates this check. Packaging
-verifies the pinned download's SHA256 and Microsoft signature. Before
-distributing an installer, confirm that your Visual Studio license permits
-[redistribution](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files).
+Setup skips the Visual C++ prerequisite without a network request if Windows
+already has the x64 runtime version 14.52.37025.0 or newer. Otherwise, Setup
+downloads the redistributable directly from Microsoft and verifies its SHA256,
+Microsoft signature, architecture and version before running it. Connect to
+the internet and approve the Windows administrator prompt when asked.
 
-Setup skips a registered x64 runtime at or above the bundled version. An
-older or missing runtime requires administrator approval for the Microsoft
-installer. Canceling or failing that step stops Setup before it replaces
-Desktop. If the runtime requires a restart, Setup exits with code 3010.
-Restart Windows yourself and run Setup again.
+Canceling or failing this step stops Setup before it replaces Desktop. If
+the runtime requires a restart, Setup exits with code 3010. Restart Windows
+yourself and run Setup again. The published RC4 installer predates this check.
 
 ## Windows native pack sandbox
 

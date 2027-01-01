@@ -1,8 +1,6 @@
 !ifndef BUILD_UNINSTALLER
 !include "WordFunc.nsh"
-!define VC_REDIST "${PROJECT_DIR}\resources\vc_redist.x64.exe"
-!getdllversion "${VC_REDIST}" VC_
-!define VC_VERSION "${VC_1}.${VC_2}.${VC_3}.${VC_4}"
+!define VC_VERSION "14.52.37025.0"
 
 ; Run before electron-builder removes an existing installation. Only the
 ; Microsoft bootstrapper requests elevation, never the per-user app.
@@ -26,9 +24,20 @@
   Section "-Visual C++ runtime"
     Call CheckVcRuntime
     ${If} $0 != 1
-      DetailPrint "Installing Microsoft Visual C++ Redistributable (x64) ${VC_VERSION}"
       InitPluginsDir
-      File /oname=$PLUGINSDIR\vc_redist.x64.exe "${VC_REDIST}"
+      File /oname=$PLUGINSDIR\download-runtime.ps1 "${PROJECT_DIR}\scripts\download-runtime.ps1"
+      SetDetailsPrint both
+    downloadRuntime:
+      DetailPrint "Downloading and verifying Microsoft Visual C++ Redistributable (x64) ${VC_VERSION}..."
+      ClearErrors
+      ExecWait '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File "$PLUGINSDIR\download-runtime.ps1" ${VC_VERSION}' $3
+      ${If} ${Errors}
+      ${OrIf} $3 != 0
+        MessageBox MB_RETRYCANCEL|MB_ICONSTOP "Setup could not download or verify Visual C++ (x64) from Microsoft. Check your internet connection and Windows certificate settings, then retry." /SD IDCANCEL IDRETRY downloadRuntime
+        SetErrorLevel 1603
+        Quit
+      ${EndIf}
+      DetailPrint "Installing Microsoft Visual C++ Redistributable (x64) ${VC_VERSION}..."
       ClearErrors
       ExecWait '"$PLUGINSDIR\vc_redist.x64.exe" /install /quiet /norestart' $3
       ${If} ${Errors}
@@ -44,14 +53,14 @@
       ${OrIf} $3 = 0x800704C7
       ${OrIf} $3 = 1602
       ${OrIf} $3 = 0x80070642
-        MessageBox MB_OK|MB_ICONEXCLAMATION "Microsoft Visual C++ installation was canceled. Run Dinkster Setup again and approve the Windows prompt." /SD IDOK
+        MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Microsoft Visual C++ installation was canceled. Retry and approve the Windows administrator prompt to continue." /SD IDCANCEL IDRETRY downloadRuntime
         SetErrorLevel 1223
         Quit
       ${EndIf}
       Call CheckVcRuntime
       ${If} $3 != 0
       ${OrIf} $0 != 1
-        MessageBox MB_OK|MB_ICONSTOP "Dinkster Setup stopped because Microsoft Visual C++ (x64) ${VC_VERSION} is not ready. Installer code: $3." /SD IDOK
+        MessageBox MB_RETRYCANCEL|MB_ICONSTOP "Microsoft Visual C++ (x64) ${VC_VERSION} is not ready (code $3). Check administrator permissions, then retry." /SD IDCANCEL IDRETRY downloadRuntime
         SetErrorLevel 1603
         Quit
       ${EndIf}

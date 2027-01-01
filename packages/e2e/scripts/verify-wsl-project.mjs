@@ -13,6 +13,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { _electron as electron, expect } from '@playwright/test'
+import { sha256 } from '../../desktop/dist/io.js'
 import { WslHost, wslLocation, wslWindowsPath } from '../../desktop/dist/wsl.js'
 import { cpuEnvironment } from './cpu-environment.mjs'
 
@@ -287,7 +288,12 @@ try {
     'Shared Home native bridge prepared its derived private distribution',
   )
 
-  checkpoint('checking project root and cancelled model copy')
+  checkpoint('checking on-demand Linux tools')
+  const cache = wslWindowsPath(
+    host.distribution,
+    `/home/dinkster/tools/${tools.sha256}`,
+  )
+  await assert.rejects(stat(cache), { code: 'ENOENT' })
   const projectRoot = await page.evaluate(() =>
     window.dinksterDesktop.wslProjectRoot('wsl-check'),
   )
@@ -296,6 +302,25 @@ try {
     path: '/home/dinkster/projects/wsl-check',
   })
   receipt.root = projectRoot
+  const { python } = JSON.parse(
+    await readFile(join(data, 'wsl-context.json'), 'utf8'),
+  )
+  const guest = pin.artifacts.find(
+    (row) => row.name === 'dinkster-tools-linux-x86_64.zip',
+  )
+  const allocation = resolve(
+    wslWindowsPath(host.distribution, python),
+    '../../../..',
+  )
+  assert.equal(dirname(allocation), cache)
+  const archive = join(allocation, guest.name)
+  receipt.guestTools = {
+    name: guest.name,
+    size: (await stat(archive)).size,
+    sha256: await sha256(archive),
+  }
+  assert.deepEqual(receipt.guestTools, guest)
+  checkpoint('checking cancelled model copy')
   await app.evaluate(({ dialog }) => {
     globalThis.wslOriginalDialog = dialog.showOpenDialog
     dialog.showOpenDialog = async () => ({ canceled: true, filePaths: [] })

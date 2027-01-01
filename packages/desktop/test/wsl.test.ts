@@ -173,7 +173,7 @@ describe('private WSL readiness', () => {
     } finally { await rm(root, { recursive: true, force: true }) }
   })
 
-  it('configures the private home with bundled Linux tools and reuses its interpreter', async () => {
+  it('fetches only pinned Linux tools on demand, retries failures and reuses a verified private cache offline', async () => {
     host()
     const root = await mkdtemp(join(tmpdir(), 'dinkster-wsl-tools-'))
     const archive = Buffer.from('UEsDBBQAAAAAAAAAIQDuQOUFBwAAAAcAAAASAAAAcHl0aG9uL2Jpbi9weXRob24zZml4dHVyZVBLAwQUAAAAAAAAACEA7kDlBQcAAAAHAAAAEQAAAHB5dGhvbi9weXRob24uZXhlZml4dHVyZVBLAQIUAxQAAAAAAAAAIQDuQOUFBwAAAAcAAAASAAAAAAAAAAAAAADtgQAAAABweXRob24vYmluL3B5dGhvbjNQSwECFAMUAAAAAAAAACEA7kDlBQcAAAAHAAAAEQAAAAAAAAAAAAAA7YE3AAAAcHl0aG9uL3B5dGhvbi5leGVQSwUGAAAAAAIAAgB/AAAAbQAAAAAA', 'base64')
@@ -182,11 +182,13 @@ describe('private WSL readiness', () => {
     const artifacts = ['linux-x86_64', 'windows-x86_64', 'macos-arm64'].map((platform) => ({
       name: `dinkster-tools-${platform}.zip`, size: archive.length, sha256: createHash('sha256').update(archive).digest('hex'),
     }))
-    await writeFile(join(release, artifacts[0]!.name), archive)
     const manifest = JSON.stringify({ format: 'dinkster.tools/1', repository: 'Kosinkadink/Dinkster', commit: 'a'.repeat(40),
       version: '1.2.3', builtAt: '2026-11-05T18:36:00Z', label: '2026-11-05-1.2.3', artifacts })
     await writeFile(join(release, 'tools-manifest.json'), manifest)
-    const input = { manifest: join(release, 'tools-manifest.json'), release, sha256: createHash('sha256').update(manifest).digest('hex') }
+    const input = { manifest: join(release, 'tools-manifest.json'), release: 'https://tools.example.test/bundled', sha256: createHash('sha256').update(manifest).digest('hex') }
+    const requests: string[] = []
+    let respond = () => new Response(null, { status: 503 })
+    vi.stubGlobal('fetch', async (url: URL) => { requests.push(url.href); return respond() })
     const service = new WslHost(root, input)
     guestDisk.prefix = `\\\\wsl.localhost\\${service.distribution}`
     guestDisk.root = join(root, 'disk')
@@ -206,8 +208,28 @@ describe('private WSL readiness', () => {
       throw new Error('unexpected guest command')
     })
     try {
+      const path = join(root, 'wsl-context.json')
+      await writeFile(path, 'previous context')
+      expect((await service.prepare()).ready).toBe(true)
+      expect(requests).toEqual([])
+      await expect(service.configureHome()).rejects.toThrow('503')
+      respond = () => new Response(archive.subarray(1))
+      await expect(service.configureHome()).rejects.toThrow('size mismatch')
+      respond = () => new Response(Buffer.alloc(archive.length))
+      await expect(service.configureHome()).rejects.toThrow('checksum mismatch')
+      respond = () => new Response(new ReadableStream({ start(controller) {
+        controller.enqueue(archive.subarray(0, 16))
+        controller.error(new Error('interrupted', { cause: { code: 'ECONNRESET' } }))
+      } }))
+      await expect(service.configureHome()).rejects.toThrow('download interrupted')
+      expect(await readFile(path, 'utf8')).toBe('previous context')
+      expect(await readdir(join(guestDisk.root, 'home/dinkster/tools', input.sha256))).toEqual([])
+      respond = () => new Response(archive)
+      const before = requests.length
       await Promise.all([service.configureHome(), service.configureHome()])
-      const context = JSON.parse(await readFile(join(root, 'wsl-context.json'), 'utf8')) as { distribution: string; python: string }
+      expect(requests).toHaveLength(before + 1)
+      expect(new Set(requests)).toEqual(new Set([`${input.release}/${artifacts[0]!.name}`]))
+      const context = JSON.parse(await readFile(path, 'utf8')) as { distribution: string; python: string }
       expect(context.distribution).toBe(service.distribution)
       expect(context.python).toMatch(new RegExp(`^/home/dinkster/tools/${input.sha256}/.+/payload/python/bin/python3$`))
       expect(await readFile(join(guestDisk.root, context.python), 'utf8')).toBe('fixture')
@@ -215,7 +237,20 @@ describe('private WSL readiness', () => {
       expect(chmod).toHaveLength(1)
       expect(chmod[0]![1]).toEqual(expect.arrayContaining(['-i', '--user', 'dinkster',
         'chmod -R u+rwX "$1"; chmod u+x "$1"/bin/*', context.python.slice(0, -'/bin/python3'.length)]))
-      const path = join(root, 'wsl-context.json')
+      respond = () => new Response(null, { status: 503 })
+      await new WslHost(root, input).configureHome()
+      const python = join(guestDisk.root, context.python)
+      await writeFile(python, 'damaged')
+      await service.configureHome()
+      expect(await readFile(python, 'utf8')).toBe('fixture')
+      expect(requests).toHaveLength(before + 1)
+      const cached = join(python, '../../../..', artifacts[0]!.name)
+      await writeFile(cached, Buffer.alloc(archive.length))
+      await expect(service.configureHome()).rejects.toThrow('503')
+      expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(context)
+      respond = () => new Response(archive)
+      await service.configureHome()
+      expect(await readFile(cached)).toEqual(archive)
       await writeFile(path, 'previous context')
       const denied = Object.assign(new Error('Access denied'), { code: 'EPERM' })
       vi.mocked(rename).mockRejectedValueOnce(denied)
@@ -227,6 +262,13 @@ describe('private WSL readiness', () => {
       await service.configureHome()
       expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(context)
       expect((await readdir(root)).some((name) => name.endsWith('.pending'))).toBe(false)
+      const updated = manifest.replaceAll('1.2.3', '1.2.4')
+      const manager = { manifest: join(root, 'manager.json'), release: 'https://tools.example.test/updated', sha256: createHash('sha256').update(updated).digest('hex') }
+      await writeFile(manager.manifest, updated)
+      await service.configureHome(manager)
+      expect(requests.at(-1)).toBe(`${manager.release}/${artifacts[0]!.name}`)
+      expect(JSON.parse(await readFile(path, 'utf8')).python).toContain(`/${manager.sha256}/`)
+      expect(await readFile(python, 'utf8')).toBe('fixture')
     } finally { await rm(root, { recursive: true, force: true }) }
   })
 

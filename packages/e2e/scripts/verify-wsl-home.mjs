@@ -29,7 +29,11 @@ const tools = {
 await mkdir(artifacts, { recursive: true })
 const scratch = await mkdtemp(join(artifacts, 'wsl-home-'))
 const data = join(scratch, 'desktop')
-const host = new WslHost(data, tools)
+const { label } = JSON.parse(await readFile(manifest, 'utf8'))
+const host = new WslHost(data, {
+  ...tools,
+  release: `https://releases.dinkster.org/tools/${label}-${tools.sha256.slice(0, 8)}`,
+})
 const execute = promisify(execFile)
 const receipt = { scratch, distribution: host.distribution, tools, steps: [] }
 async function wsl(args) {

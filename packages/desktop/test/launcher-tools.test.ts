@@ -1,5 +1,5 @@
 import { createHash, sign } from 'node:crypto'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -27,18 +27,19 @@ vi.mock('../src/io.js', async (original) => {
   } }
 })
 
-it.skipIf(process.platform !== 'linux')('only acquires the reviewed independent manager on approval, retains it after Later, and preserves a newer confirmed manager across Desktop upgrades', async () => {
+it.skipIf(!['linux', 'win32'].includes(process.platform))('only acquires the reviewed native manager on approval, retains it after Later, and preserves a newer confirmed manager across Desktop upgrades', async () => {
   const root = await mkdtemp(join(tmpdir(), 'dinkster-manager-approval-'))
   const { privateKey, publicHex } = await authority
   const keyId = desktopKeyId(publicHex)
-  // A real ZIP containing an inert interpreter file. It is never executed.
-  const zip = Buffer.from('UEsDBBQAAAAAAGAFm127CO2cIwAAACMAAAASAAAAcHl0aG9uL2Jpbi9weXRob24zZml4dHVyZSBpbnRlcnByZXRlciwgbmV2ZXIgZXhlY3V0ZWRQSwECFAMUAAAAAABgBZtduwjtnCMAAAAjAAAAEgAAAAAAAAAAAAAAgAEAAAAAcHl0aG9uL2Jpbi9weXRob24zUEsFBgAAAAABAAEAQAAAAFMAAAAAAA==', 'base64')
+  const native = process.platform === 'win32' ? 'windows-x86_64' : 'linux-x86_64'
+  // A real ZIP containing inert interpreter files. Neither is executed.
+  const zip = Buffer.from('UEsDBBQAAAAAAAAAIQDuQOUFBwAAAAcAAAASAAAAcHl0aG9uL2Jpbi9weXRob24zZml4dHVyZVBLAwQUAAAAAAAAACEA7kDlBQcAAAAHAAAAEQAAAHB5dGhvbi9weXRob24uZXhlZml4dHVyZVBLAQIUAxQAAAAAAAAAIQDuQOUFBwAAAAcAAAASAAAAAAAAAAAAAADtgQAAAABweXRob24vYmluL3B5dGhvbjNQSwECFAMUAAAAAAAAACEA7kDlBQcAAAAHAAAAEQAAAAAAAAAAAAAA7YE3AAAAcHl0aG9uL3B5dGhvbi5leGVQSwUGAAAAAAIAAgB/AAAAbQAAAAAA', 'base64')
   const hash = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex')
   const files = new Map<string, string | Buffer>()
   const channel = (version: string) => {
     const manifest = JSON.stringify({ format: 'dinkster.tools/1', repository: 'Kosinkadink/Dinkster', commit: 'b'.repeat(40),
       version, builtAt: '2026-12-27T00:00:00Z', label: `2026-12-27-${version}`,
-      artifacts: ['windows-x86_64', 'linux-x86_64', 'macos-arm64'].map(platform => ({ name: `dinkster-tools-${platform}.zip`, size: platform === 'linux-x86_64' ? zip.length : 500, sha256: hash(zip) })) })
+      artifacts: ['windows-x86_64', 'linux-x86_64', 'macos-arm64'].map(platform => ({ name: `dinkster-tools-${platform}.zip`, size: platform === native ? zip.length : 500, sha256: hash(zip) })) })
     const sha256 = hash(manifest)
     const label = `2026-12-27-${version}-${sha256.slice(0, 8)}`
     const release = `https://tools.example.test/tools/${label}`
@@ -47,7 +48,7 @@ it.skipIf(process.platform !== 'linux')('only acquires the reviewed independent 
     const envelope = canonicalDesktopJson({ signed, signatures: [{ keyId,
       signature: sign(null, Buffer.from(canonicalDesktopJson(signed)), privateKey).toString('base64') }] })
     files.set(`/tools/${label}/tools-manifest.json`, manifest)
-    files.set(`/tools/${label}/dinkster-tools-linux-x86_64.zip`, zip)
+    files.set(`/tools/${label}/dinkster-tools-${native}.zip`, zip)
     return { envelope, sha256, label }
   }
   let offered = channel('0.0.20')
@@ -115,7 +116,9 @@ it.skipIf(process.platform !== 'linux')('only acquires the reviewed independent 
     expect(requests.filter(path => path.endsWith('.zip'))).toHaveLength(1)
     expect(await manager.pendingRestart()).toBe(true)
     const reopened = new LauncherSelection(root, '0.2.10', bundled)
-    expect((await reopened.startup(error => { throw error }))?.label).toBe(offered.label)
+    const selected = await reopened.startup(error => { throw error })
+    expect(selected?.tools).toMatchObject({ label: offered.label, sha256: offered.sha256, release: `https://tools.example.test/tools/${offered.label}` })
+    expect(hash(await readFile(selected!.tools.manifest))).toBe(offered.sha256)
     await reopened.confirm(reopened.attempt!)
     // A newer app's older bundled manager must not replace confirmed compatible tools.
     const desktopUpgrade = new LauncherSelection(root, '0.2.11', '2026-12-27-0.0.20-bbbbbbbb')
@@ -137,6 +140,7 @@ it.skipIf(process.platform !== 'linux')('only acquires the reviewed independent 
     expect(rollback.status(true).runningVersion).toBe('0.0.21')
     expect(rollback.attempt).toBeUndefined()
     expect(requests.filter(path => path.endsWith('.zip'))).toHaveLength(2)
+    expect(requests.filter(path => path.endsWith('.zip')).every(path => path.endsWith(`dinkster-tools-${native}.zip`))).toBe(true)
   } finally {
     server.closeAllConnections()
     await new Promise<void>(resolve => server.close(() => resolve()))

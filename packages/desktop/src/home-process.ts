@@ -38,7 +38,7 @@ export interface HomeStatus {
 
 export class HomeProcess {
   readonly url: string
-  private started: { child: ChildProcess; pid: number; instance: string; updateOwner: string } | undefined
+  private started: { child: ChildProcess; pid: number; instance: string; updateOwner: string; tools: EnvironmentToolsInput | undefined } | undefined
   private readonly queue = new LifecycleQueue()
 
   constructor(private readonly options: {
@@ -48,7 +48,7 @@ export class HomeProcess {
     readonly tools: EnvironmentToolsInput
     readonly desktopVersion: string
     readonly python?: string
-    readonly selectLauncher?: () => Promise<{ label: string; python: string } | undefined>
+    readonly selectLauncher?: () => Promise<{ tools: EnvironmentToolsInput; python: string } | undefined>
   }) {
     const port = options.port ?? 3638
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid Dinkster process port')
@@ -83,6 +83,7 @@ export class HomeProcess {
   }
 
   get owned(): boolean { return this.started !== undefined }
+  get launcherTools(): EnvironmentToolsInput | undefined { return this.started?.tools }
 
   async ownedStatus(project?: string): Promise<HomeStatus> {
     const owner = this.started
@@ -228,7 +229,7 @@ export class HomeProcess {
         const status = await this.status()
         if (status) {
           if (status.instance === instance && status.supervisor.pid === child.pid) {
-            this.started = { child, pid: status.supervisor.pid, instance, updateOwner }
+            this.started = { child, pid: status.supervisor.pid, instance, updateOwner, tools: launcher?.tools }
           } else child.kill()
           return status
         }

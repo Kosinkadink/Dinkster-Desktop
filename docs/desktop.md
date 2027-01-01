@@ -90,9 +90,13 @@ distribution, without adopting or reconfiguring existing user distributions.
 It disables Windows drive automount and executable interop and runs tools as
 a non-root Linux user. Desktop does not change the Windows version.
 
-Projects use `/home/dinkster/projects` on that distribution's disk. Verified
-Linux tools are cached independently by immutable pin under
-`/home/dinkster/tools`, so a new pin does not remove a running interpreter.
+Projects use `/home/dinkster/projects` on that distribution's disk. The Windows
+installer and manager updates include only the native archive and manifest.
+The first WSL project request downloads the Linux archive for the running
+manager and checks its size and SHA256 against the verified manifest. Desktop
+caches it by immutable pin under `/home/dinkster/tools` for offline reuse. If
+a new pin needs a download, reconnect and retry the WSL project request. A
+failed download leaves the previous interpreter and Home context in place.
 Windows Python and development-executable overrides do not run WSL commands.
 Copying models makes a separate copy under `/home/dinkster/models`; originals
 stay in place, and links and existing destination names are refused. Windows

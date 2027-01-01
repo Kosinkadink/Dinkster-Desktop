@@ -185,6 +185,16 @@ for (const version of versions) {
     ],
     { cwd: desktop, stdio: 'inherit', shell: process.platform === 'win32' },
   )
+  if (platform === 'windows') {
+    execFileSync(
+      process.execPath,
+      [
+        join(desktop, 'scripts/verify-installed-tools.mjs'),
+        join(output, 'win-unpacked/resources'),
+      ],
+      { stdio: 'inherit' },
+    )
+  }
   const name = archiveName(version)
   const path = join(output, name)
   const bytes = await readFile(path)

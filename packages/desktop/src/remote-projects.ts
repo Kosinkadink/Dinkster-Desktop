@@ -1,5 +1,40 @@
 import type { RemoteProjects, RemoteRuns } from './types.js'
+import { credentialOrigin } from './credential-store.js'
 import { validProjectId } from './window-layout.js'
+
+export function connectedOriginal(input: unknown, localOrigin: string): URL {
+  const { origin, homeId, projectId, uid } = (input ?? {}) as Record<string, unknown>
+  if (typeof origin !== 'string' || origin.length > 275 || origin === localOrigin || credentialOrigin(origin) !== origin
+    || !/^https?:\/\/[a-z0-9.\-\[\]:]+$/.test(origin) || !validProjectId(projectId)
+    || typeof homeId !== 'string' || !/^[a-f0-9]{32}$/.test(homeId)
+    || typeof uid !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(uid)
+    || Object.keys(input as object).length !== 4) throw new Error('Invalid connected project')
+  const url = new URL(origin)
+  url.search = new URLSearchParams({ dinksterProject: projectId, dinksterHome: homeId, dinksterUid: uid }).toString()
+  return url
+}
+
+// Only after native confirmation. Node fetch never uses Desktop's credential-injecting session.
+export async function checkConnectedOriginal(url: URL): Promise<void> {
+  const signal = AbortSignal.timeout(5000)
+  const read = async (path: string) => {
+    const response = await fetch(new URL(path, url.origin), { redirect: 'error', credentials: 'omit', signal })
+    if (!response.ok || !response.body) throw new Error('Unavailable Home')
+    const chunks: Uint8Array[] = []
+    let size = 0
+    for await (const chunk of response.body) {
+      size += chunk.length
+      if (size > 256 * 1024) throw new Error('Invalid Home response')
+      chunks.push(chunk)
+    }
+    return JSON.parse(Buffer.concat(chunks).toString())
+  }
+  const id = url.searchParams.get('dinksterProject')
+  const status = await read('/supervisor/status')
+  if (status?.role !== 'home' || status.homeId !== url.searchParams.get('dinksterHome')) throw new Error('Home changed')
+  const { project } = await read(`/api/projects/${id}`)
+  if (project?.id !== id || project.uid !== url.searchParams.get('dinksterUid') || project.deleted !== false) throw new Error('Project changed')
+}
 
 type Operation = Exclude<keyof (RemoteProjects & RemoteRuns), 'onHomesChanged' | 'onInspectionInterrupted' | 'onChanged'>
 

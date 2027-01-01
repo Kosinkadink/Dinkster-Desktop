@@ -12,7 +12,7 @@ import { LifecycleQueue } from './lifecycle-queue.js'
 import { HomeProcess, type HomeStatus } from './home-process.js'
 import { LauncherSelection } from './launcher-tools.js'
 import { isTrustedDesktopIpc } from './ipc-security.js'
-import { remoteProjectsRequest } from './remote-projects.js'
+import { checkConnectedOriginal, connectedOriginal, remoteProjectsRequest } from './remote-projects.js'
 import { assetLocations, chooseDirectory, importNativeFile, nativeFileCapabilities, requireLocalFiles, resolveDroppedPath, revealFile, revealModelLocation } from './local-files.js'
 import { saveFile } from './save-file.js'
 import { CredentialStore, credentialOrigin, hasAuthorizationHeader, type CredentialCipher } from './credential-store.js'
@@ -776,6 +776,38 @@ ipcMain.handle('desktop:open-project-window', (event, projectId: unknown) => win
   if (!validProjectId(projectId)) throw new Error('invalid project id')
   await openWorkspaceWindow(projectId, windows.get(senderWindowId(event))!.getBounds())
 }))
+let openingOriginal = false
+ipcMain.handle('desktop:open-connected-original', async (event, selection: unknown) => {
+  trustedIpc(event)
+  const id = senderWindowId(event)
+  const document = documents.get(id)
+  const href = event.senderFrame!.url
+  if (openingOriginal || document?.origin !== home.url || new URL(href).pathname !== '/'
+    || !windowLayout.workspaces.some(window => window.id === id)) throw new Error('Select a project from Desktop Home')
+  const url = connectedOriginal(selection, home.url)
+  const checkCaller = () => {
+    trustedIpc(event)
+    if (documents.get(id) !== document || event.senderFrame!.url !== href) throw new Error('Desktop page changed')
+  }
+  openingOriginal = true
+  try {
+    const { response } = await dialog.showMessageBox(windows.get(id)!, {
+      type: 'question', title: 'Dinkster', message: 'Open original in browser?',
+      detail: `Project: ${url.searchParams.get('dinksterProject')}\nHome: ${url.origin}\n\nContinue only if you trust this Home. Saving changes the original project.`,
+      buttons: ['Cancel', 'Open in browser'], defaultId: 0, cancelId: 0,
+    })
+    if (response !== 1) return
+    checkCaller()
+    await checkConnectedOriginal(url)
+    await currentHome()
+    checkCaller()
+    await shell.openExternal(url.href)
+  } catch {
+    throw new Error('Could not open the connected project')
+  } finally {
+    openingOriginal = false
+  }
+})
 ipcMain.handle('desktop:take-deep-links', (event) => {
   trustedIpc(event)
   const id = senderWindowId(event)

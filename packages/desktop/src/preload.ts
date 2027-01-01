@@ -133,6 +133,10 @@ const bridge: DesktopBridge = {
   redockWindow: () => ipcRenderer.invoke('desktop:redock-window') as Promise<void>,
   switchProject: (projectId) => ipcRenderer.invoke('desktop:switch-project', projectId) as Promise<void>,
   openProjectWindow: (projectId) => ipcRenderer.invoke('desktop:open-project-window', projectId) as Promise<void>,
+  openConnectedOriginal: async (selection) => {
+    if (!navigator.userActivation.isActive) throw new Error('Select a connected project first')
+    await ipcRenderer.invoke('desktop:open-connected-original', selection)
+  },
   setConnectionCredential: (profileId, url, secret) => ipcRenderer.invoke('desktop:set-connection-credential', profileId, url, secret) as Promise<void>,
   retireConnectionProfile: (profileId) => ipcRenderer.invoke('desktop:retire-connection-profile', profileId) as Promise<void>,
   connectionCredentials: () => ipcRenderer.invoke('desktop:connection-credentials') as Promise<DesktopConnectionCredentials>,

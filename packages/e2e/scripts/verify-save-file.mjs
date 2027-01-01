@@ -3,6 +3,7 @@ import { mkdir, readFile, readdir } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join, resolve } from 'node:path'
 import { _electron as electron } from '@playwright/test'
+import { smokeProfileArgs } from './installed-smoke.mjs'
 
 const root = resolve(import.meta.dirname, '../../..')
 const artifacts = process.env.DINKSTER_SMOKE_ARTIFACTS
@@ -22,7 +23,10 @@ const env = Object.fromEntries(
 )
 const app = await electron.launch({
   executablePath: require('electron'),
-  args: [join(import.meta.dirname, 'save-file-fixture.mjs')],
+  args: [
+    ...smokeProfileArgs(resolve(artifacts)),
+    join(import.meta.dirname, 'save-file-fixture.mjs'),
+  ],
   env,
 })
 try {

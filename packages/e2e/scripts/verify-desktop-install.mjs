@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { resolve, join } from 'node:path'
-import { _electron as electron, expect } from '@playwright/test'
-import { installedSmokeArgs, verifyInstalledLaunch } from './installed-smoke.mjs'
+import { expect } from '@playwright/test'
+import { launchInstalledSmoke } from './installed-smoke.mjs'
 import { cpuEnvironment } from './cpu-environment.mjs'
 
 const executablePath = process.env.DINKSTER_DESKTOP_EXECUTABLE
@@ -45,15 +45,13 @@ await mkdir(env.DINKSTER_HOME)
 await writeFile(join(env.DINKSTER_HOME, 'model-settings.json'), JSON.stringify({ version: 1, downloadLocation: null, locations: [] }))
 let previousInstance
 for (const launch of ['first-run', 'restart']) {
-  const app = await electron.launch({
+  const { app, startup } = await launchInstalledSmoke(root, {
     executablePath: resolve(executablePath),
-    args: installedSmokeArgs(root),
     env,
     timeout: 180_000,
   })
   let page
   try {
-    const startup = await verifyInstalledLaunch(app, root)
     page = await app.firstWindow({ timeout: 180_000 })
     await expect(page).toHaveURL(new RegExp(`^${homeUrl.replaceAll('.', '\\.')}[/?]`))
     await expect(page.locator('.dinkster-window-toolbar-host')).toHaveAttribute('data-desktop-chrome', '')

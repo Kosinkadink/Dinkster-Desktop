@@ -5,6 +5,25 @@ import { join } from 'node:path'
 import { expect } from '@playwright/test'
 import { selectDefaultInstallation } from './acceptance-candidate.mjs'
 
+// Both replacement rehearsals install Home's default selection from scratch.
+export async function defaultSelection(build, release) {
+  const manifest = await readFile(join(build, 'engine-manifest.json'))
+  assert.equal(
+    `sha256:${createHash('sha256').update(manifest).digest('hex')}`,
+    release,
+  )
+  const { defaultPacks } = JSON.parse(manifest)
+  const bytes = await readFile(join(build, 'dinkster.lock'))
+  const { packs } = JSON.parse(bytes)
+  const names = packs.map(({ pack }) => pack).sort()
+  assert.deepEqual(names, Object.keys(defaultPacks).sort())
+  return {
+    names,
+    packs,
+    lockSha256: createHash('sha256').update(bytes).digest('hex'),
+  }
+}
+
 export async function generate(
   request,
   home,
@@ -59,17 +78,34 @@ export async function generate(
   )
   assert.equal(plan.channel, 'stable')
   assert.equal(plan.stale, false)
-  const lockBytes = await readFile(
-    join(root, 'builds', environment.snapshot, 'dinkster.lock'),
+  const engine = plan.components.find((row) => row.kind === 'engine').current
+    .digest
+  const lock = await defaultSelection(
+    join(root, 'builds', environment.snapshot),
+    engine,
   )
-  const lock = JSON.parse(lockBytes.toString('utf8'))
-  const packs = lock.packs.map((pack) => pack.pack).sort()
-  assert(packs.includes('dinkster-image'))
+  const packs = lock.names
   const components = plan.components
-    .filter((row) => row.kind === 'pack')
+    .filter((row) => row.kind === 'pack' && row.current)
     .map((row) => row.name)
-  for (const name of packs)
-    assert(components.includes(name), `Missing pack review: ${name}`)
+  assert.deepEqual(components.sort(), packs)
+  const empty = 'dinkster.image.empty_image'
+  const save = 'dinkster.image.save_image'
+  await expect
+    .poll(
+      async () => {
+        const { packs: providers, nodes } = await get(`${api}nodes?wire=1`)
+        return (
+          lock.packs.every(
+            ({ pack, version, artifactDigest }) =>
+              providers[pack]?.version === version &&
+              providers[pack]?.artifactDigest === artifactDigest,
+          ) && [empty, save].every((type) => packs.includes(nodes[type]?.pack))
+        )
+      },
+      { timeout: 120_000, message: 'Waiting for locked PNG providers' },
+    )
+    .toBe(true)
   const jobId = randomUUID()
   const response = await request.post(`${api}jobs`, {
     data: {
@@ -79,11 +115,11 @@ export async function generate(
       graph: {
         nodes: {
           image: {
-            nodeType: 'dinkster.image.empty_image',
+            nodeType: empty,
             inputs: { width: 48, height: 32, batch_size: 1, color: 0x123456 },
           },
           save: {
-            nodeType: 'dinkster.image.save_image',
+            nodeType: save,
             slotVariants: { format: 'png', images: 'one' },
             inputs: {
               images: { $link: { node: 'image', output: 'IMAGE' } },
@@ -121,9 +157,9 @@ export async function generate(
   const identity = {
     project: project.uid,
     environment,
-    lockSha256: createHash('sha256').update(lockBytes).digest('hex'),
+    lockSha256: lock.lockSha256,
     packs,
-    engine: plan.engineRelease,
+    engine,
   }
   await writeFile(join(evidence, `${version}.png`), bytes)
   await writeFile(

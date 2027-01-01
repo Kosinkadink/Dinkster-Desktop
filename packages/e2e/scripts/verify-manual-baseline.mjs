@@ -243,7 +243,6 @@ async function exercise(release, previous) {
       release.offer.version,
       previous,
     )
-    assert.equal(identity.packs.length, 36)
     const stop = await api.post(`${home}/supervisor/engine/stop`)
     assert.equal(stop.status(), 200)
     assert.equal((await stop.json()).state, 'stopped')
@@ -265,7 +264,7 @@ try {
   const after = await exercise(current, old)
   assert.deepEqual(after, before)
   console.log(
-    'Manual installation retained project, output, environment and 36 packs and generated again',
+    `Manual installation retained project, output, environment and ${after.packs.length} packs and generated again`,
     after.lockSha256,
   )
 } finally {

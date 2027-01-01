@@ -16,6 +16,7 @@ import { delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { _electron as electron, chromium, expect } from '@playwright/test'
+import stable from '../../../scripts/acceptance-candidate.json' with { type: 'json' }
 import { cpuEnvironment } from './cpu-environment.mjs'
 import {
   installedSmokeArgs,
@@ -744,12 +745,29 @@ try {
       const order = JSON.parse(comparison.stdout)
       assert([-1, 0, 1].includes(order))
       if (order === 0) {
-        // A promotion can leave both channels on exactly the same release.
-        const selection = ({ channel, nightlyDate, ...inputs }) => inputs
+        // Tools can advance independently on the same signed engine and bases.
+        assert.equal(
+          releases.get('stable').channel.tools.sha256,
+          stable.toolsManifestSha256,
+        )
+        const selection = ({
+          channel,
+          nightlyDate,
+          tools,
+          componentCompatibility,
+          ...inputs
+        }) => {
+          const {
+            tools: digest,
+            toolsVersions,
+            ...compatibility
+          } = componentCompatibility
+          return { ...inputs, compatibility }
+        }
         assert.deepEqual(
           selection(releases.get('nightly').channel),
           selection(releases.get('stable').channel),
-          'Equal engine versions require identical signed release inputs',
+          'Equal engine versions require identical non-tools release inputs',
         )
       }
       if (order >= 0) receipt.channels.reverse()

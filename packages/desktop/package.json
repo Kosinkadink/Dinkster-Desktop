@@ -106,6 +106,7 @@
       "artifactName": "Dinkster-${version}-Setup.${ext}"
     },
     "nsis": {
+      "include": "scripts/installer.nsh",
       "installerIcon": "resources/branding/platform/dinkster.ico",
       "uninstallerIcon": "resources/branding/platform/dinkster.ico",
       "installerHeaderIcon": "resources/branding/platform/dinkster.ico",

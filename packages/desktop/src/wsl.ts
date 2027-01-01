@@ -70,7 +70,6 @@ function decode(output: Buffer): string {
 /** Owns one private distribution; never adopts or reconfigures a user's distribution. */
 export class WslHost {
   readonly distribution: string
-  private readonly commands = new Map<string, Promise<string>>()
   private configuringHome: Promise<void> | undefined
   private readonly jobs = new Map<string, { owner: string; value: WslJob }>()
   private readonly pendingCleanup = new Set<() => Promise<void>>()
@@ -294,40 +293,31 @@ printf '%s\\n' '[automount]' 'enabled=false' '[interop]' 'enabled=false' 'append
     return wslWindowsPath(this.distribution, `${home}/projects/${id}`)
   }
 
-  configureHome(): Promise<void> {
+  configureHome(input = this.bundledTools): Promise<void> {
     // Concurrent Windows renames can fail with EPERM even with distinct pending files.
-    this.configuringHome ??= this.writeHomeContext().finally(() => { this.configuringHome = undefined })
+    this.configuringHome ??= this.writeHomeContext(input).finally(() => { this.configuringHome = undefined })
     return this.configuringHome
   }
 
-  private async writeHomeContext(): Promise<void> {
-    const python = await this.tools(this.bundledTools)
+  private async writeHomeContext(input: EnvironmentToolsInput): Promise<void> {
+    const status = await this.status()
+    if (!status.ready) throw new Error(status.detail)
+    const cacheRoot = wslWindowsPath(this.distribution, `${home}/tools/${input.sha256}`)
+    const tools = await acquireEnvironmentTools({ ...input, platform: 'linux', cacheRoot }).catch((error: unknown) => {
+      if (!(error instanceof AggregateError)) throw error
+      throw new Error(`Could not get verified Linux tools for WSL2. Check your connection and retry the WSL project. ${error.message}`, { cause: error })
+    })
+    const python = wslLinuxPath(this.distribution, tools.python)
+    const target = posix.dirname(posix.dirname(python))
+    const current = await this.status()
+    if (!current.ready) throw new Error(current.detail)
+    await this.command('dinkster', '/bin/sh', '-ec', 'chmod -R u+rwX "$1"; chmod u+x "$1"/bin/*', 'dinkster-tools', target)
     const path = join(this.directory, 'wsl-context.json')
     const pending = `${path}-${randomUUID()}.pending`
     try {
       await writeFile(pending, JSON.stringify({ distribution: this.distribution, python }), { flag: 'wx' })
       await rename(pending, path)
     } finally { await rm(pending, { force: true }) }
-  }
-
-  private async tools(input: EnvironmentToolsInput): Promise<string> {
-    const key = input.sha256
-    let pending = this.commands.get(key)
-    if (!pending) {
-      pending = this.installTools(input).catch((error: unknown) => { this.commands.delete(key); throw error })
-      this.commands.set(key, pending)
-    }
-    return pending
-  }
-
-  private async installTools(input: EnvironmentToolsInput): Promise<string> {
-    const status = await this.status()
-    if (!status.ready) throw new Error(status.detail)
-    const tools = await acquireEnvironmentTools({ ...input, platform: 'linux', cacheRoot: wslWindowsPath(this.distribution, `${home}/tools/${input.sha256}`) })
-    const python = wslLinuxPath(this.distribution, tools.python)
-    const target = posix.dirname(posix.dirname(python))
-    await this.command('dinkster', '/bin/sh', '-ec', 'chmod -R u+rwX "$1"; chmod u+x "$1"/bin/*', 'dinkster-tools', target)
-    return python
   }
 
   async copyModels(source: string, signal?: AbortSignal, progress: (value: WslProgress) => void = () => {}): Promise<string> {

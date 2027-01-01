@@ -41,6 +41,7 @@ const services = parseDesktopServices(process.argv)
 process.env['DINKSTER_SERVICES'] = services
 const dataDirectory = process.env['DINKSTER_DESKTOP_DATA'] ?? defaultDataDirectory()
 const appDirectory = app.isPackaged ? join(process.resourcesPath, 'app') : join(app.getAppPath(), '..', 'app', 'dist')
+const toolsReleaseUrl = `https://releases.dinkster.org/tools/${toolsRelease.label}`
 const tools = app.isPackaged ? {
   manifest: join(process.resourcesPath, 'tools', toolsRelease.manifest.name),
   // Mac signing changes the embedded interpreter and seals its new pin with the app.
@@ -50,9 +51,9 @@ const tools = app.isPackaged ? {
   release: join(process.resourcesPath, 'tools'),
 } : {
   label: toolsRelease.label,
-  manifest: `https://releases.dinkster.org/tools/${toolsRelease.label}/tools-manifest.json`,
+  manifest: `${toolsReleaseUrl}/tools-manifest.json`,
   sha256: toolsRelease.manifest.sha256,
-  release: `https://releases.dinkster.org/tools/${toolsRelease.label}`,
+  release: toolsReleaseUrl,
 }
 const launcher = new LauncherSelection(dataDirectory, app.getVersion(), toolsRelease.label)
 const home = new HomeProcess({ frontend: appDirectory, dataDirectory, tools, desktopVersion: app.getVersion(),
@@ -61,7 +62,7 @@ let homeIdentity: HomeStatus | undefined
 const setupRoot = process.env['DINKSTER_HOME_RUN_ROOT']
 const setupUrl = `${home.url}/?homeSetup=1`
 let operator: BrowserWindow | undefined
-const wslHost = new WslHost(dataDirectory, tools)
+const wslHost = new WslHost(dataDirectory, { ...tools, label: toolsRelease.label, release: toolsReleaseUrl })
 if (app.isPackaged && process.platform === 'win32') {
   process.env['DINKSTER_MXC_EXECUTABLE'] = join(process.resourcesPath, 'sandbox', 'wxc-exec.exe')
 }
@@ -975,9 +976,8 @@ ipcMain.handle('desktop:wsl-cancel-job', (event, id: unknown) => {
 ipcMain.handle('desktop:wsl-project-root', (event, id: unknown) => serializeLifecycle(async () => {
   trustedIpc(event)
   if (!validProjectId(id)) throw new Error('Invalid WSL project id')
-  const status = await wslHost.status()
-  if (!status.ready) throw new Error(status.detail)
-  await wslHost.configureHome()
+  await wslHost.configureHome(home.launcherTools)
+  trustedIpc(event)
   return wslHost.projectRoot(id)
 }))
 ipcMain.handle('desktop:wsl-copy-models', (event) => serializeLifecycle(async () => {

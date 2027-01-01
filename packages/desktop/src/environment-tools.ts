@@ -2,7 +2,7 @@ import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, w
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import extract from 'extract-zip'
-import { download, verifyFile } from './io.js'
+import { download, sha256, verifyFile } from './io.js'
 
 /** Inputs identify a verified independently published tools release. */
 export interface EnvironmentToolsInput {
@@ -128,7 +128,9 @@ async function acquireTools(input: EnvironmentToolsInput): Promise<{ python: str
       }
     }
     const allocations: { name: string; sha256: string }[] = []
+    const locations = [...mirrors, input.release].map((release) => releaseFile(release, name))
     let cached: string | undefined
+    let cachedArchive: string | undefined
     if (input.cacheRoot) {
       const entries = await readdir(input.cacheRoot, { withFileTypes: true })
       for (const entry of entries) {
@@ -149,14 +151,34 @@ async function acquireTools(input: EnvironmentToolsInput): Promise<{ python: str
         }
       }
       if (cached) {
+        // Repair the WSL archive independently of the in-use interpreter. It is
+        // also the offline source if the extracted interpreter needs repair.
+        if (input.platform === 'linux') {
+          cachedArchive = join(cached, name)
+          const info = await lstat(cachedArchive).catch((error: NodeJS.ErrnoException) => {
+            if (error.code !== 'ENOENT') throw error
+            return undefined
+          })
+          if (info && !info.isFile()) throw new Error('unsafe cached tools archive')
+          if (info?.size !== row.size || await sha256(cachedArchive) !== row.sha256) {
+            const replacement = join(directory, name)
+            await acquire(locations, replacement, row.size, row.sha256, true)
+            await rename(replacement, cachedArchive)
+          }
+        }
         try {
           const payload = join(cached, 'payload')
           if (!(await lstat(payload)).isDirectory() || !(await lstat(join(payload, 'python'))).isDirectory()
             || (platform !== 'win32' && !(await lstat(join(payload, 'python', 'bin'))).isDirectory())
             || !(await lstat(join(payload, interpreter))).isFile()) throw new Error('unsafe cached tools interpreter')
-          console.info(`Reusing environment tools ${cached}`)
-          await rm(directory, { recursive: true, force: true })
-          return { python: join(payload, interpreter), directory: cached, persistent: true }
+          const python = join(payload, interpreter)
+          const digest = join(cached, 'python.sha256')
+          if (cachedArchive && !(await lstat(digest)).isFile()) throw new Error('unsafe cached interpreter metadata')
+          if (!cachedArchive || await readFile(digest, 'utf8') === await sha256(python)) {
+            console.info(`Reusing environment tools ${cached}`)
+            await rm(directory, { recursive: true, force: true })
+            return { python, directory: cached, persistent: true }
+          }
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
         }
@@ -168,8 +190,8 @@ async function acquireTools(input: EnvironmentToolsInput): Promise<{ python: str
         cached = join(input.cacheRoot, name)
       }
     }
-    const archive = join(directory, name)
-    await acquire([...mirrors, input.release].map((release) => releaseFile(release, name)), archive, row.size, row.sha256, true)
+    const archive = cachedArchive ?? join(directory, name)
+    if (!cachedArchive) await acquire(locations, archive, row.size, row.sha256, true)
     const payload = join(directory, 'payload')
     await mkdir(payload)
     const entries = new Set<string>()
@@ -188,9 +210,11 @@ async function acquireTools(input: EnvironmentToolsInput): Promise<{ python: str
     if (!(await stat(python)).isFile()) throw new Error('tools archive lacks its interpreter')
     if (cached && input.cacheRoot) {
       await writeFile(join(directory, 'complete'), row.sha256)
+      if (input.platform === 'linux') await writeFile(join(directory, 'python.sha256'), await sha256(python))
       // A checked tree is its own recovery record. Never rename an existing
       // interpreter; evicted identities retain their original folder reservation.
       if (allocations.some((entry) => join(input.cacheRoot!, entry.name) === cached)) {
+        if (cachedArchive) await rename(join(directory, 'python.sha256'), join(cached, 'python.sha256'))
         await rm(join(cached, 'payload'), { recursive: true, force: true })
         await rename(payload, join(cached, 'payload'))
         await rm(directory, { recursive: true, force: true })

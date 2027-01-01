@@ -230,10 +230,12 @@ export class LauncherSelection {
     if (!(await lstat(cache)).isDirectory() || !(await lstat(directory)).isDirectory()) throw new Error('Invalid launcher directory')
     const offer = stableLauncherOffer(await readFile(join(cache, 'stable.json'), 'utf8'), this.desktop, current)
     if (!offer || offer.sha256 !== slot.manifest) throw new Error('Launcher offer no longer matches this Desktop')
-    const artifact = await launcherArchive(join(directory, 'tools-manifest.json'), offer)
+    const manifest = join(directory, 'tools-manifest.json')
+    const artifact = await launcherArchive(manifest, offer)
     await verifyFile(join(directory, artifact.name), artifact.sha256)
     if (await payloadDigest(directory) !== slot.payload) throw new Error('Launcher payload changed after staging')
-    return { label: offer.label, python: join(directory, 'payload', process.platform === 'win32' ? 'python/python.exe' : 'python/bin/python3') }
+    return { label: offer.label, tools: { ...offer, manifest },
+      python: join(directory, 'payload', process.platform === 'win32' ? 'python/python.exe' : 'python/bin/python3') }
   }
 
   private async install(restart: (digest: string, version: string, approve: () => Promise<void>) => Promise<void>, notify: () => void): Promise<void> {

@@ -6,7 +6,8 @@ import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { _electron as electron, expect } from '@playwright/test'
+import { expect } from '@playwright/test'
+import { launchInstalledSmoke } from './installed-smoke.mjs'
 import { acquireEnvironmentTools } from '../../desktop/dist/environment-tools.js'
 import toolsPin from '../../desktop/src/environment-tools-release.json' with { type: 'json' }
 import {
@@ -162,23 +163,17 @@ async function quit() {
   await expect.poll(homeStopped, { timeout: 30_000 }).toBe(true)
 }
 try {
-  app = await electron.launch({
+  const launch = await launchInstalledSmoke(root, {
     executablePath,
-    args: [
-      '--no-sandbox',
-      // Hosted macOS checks must not wait for an interactive Keychain prompt.
-      ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
-      `--user-data-dir=${join(root, 'electron')}`,
-    ],
     env,
     timeout: 60_000,
   })
+  app = launch.app
   app
     .process()
     .stderr?.on('data', (bytes) =>
       appendFileSync(join(root, 'desktop-stderr.log'), bytes),
     )
-  assert.equal(await app.evaluate(({ app }) => app.isPackaged), true)
   assert.match(
     await app.evaluate(({ app }) => app.getVersion()),
     /^\d+\.\d+\.\d+(?:-rc\.\d+)?$/,

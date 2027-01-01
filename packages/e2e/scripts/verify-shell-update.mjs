@@ -10,7 +10,7 @@ import { _electron as electron, expect } from '@playwright/test'
 import { defaultDataDirectory } from '../../desktop/src/desktop-manager.ts'
 import { verifyMacApp } from '../../desktop/src/mac-update.ts'
 import { cpuEnvironment } from './cpu-environment.mjs'
-import { installedSmokeArgs } from './installed-smoke.mjs'
+import { installedSmokeArgs, launchInstalledSmoke } from './installed-smoke.mjs'
 
 // Supply real packaged builds, not a development Electron process or a fake updater.
 const executable = resolve(process.env.DINKSTER_UPDATE_OLD_EXECUTABLE ?? '')
@@ -169,13 +169,11 @@ env.APPIMAGE_EXTRACT_AND_RUN = '1'
 env.TEMP = env.TMP = join(root, 'temp')
 env.TMPDIR = env.TEMP
 await mkdir(env.TEMP)
-const launch = () =>
-  electron.launch({
-    executablePath: executable,
-    args: mac ? installedSmokeArgs(root) : ['--no-sandbox'],
-    env,
-    timeout: 120_000,
-  })
+async function launch() {
+  const options = { executablePath: executable, env, timeout: 120_000 }
+  if (mac) return (await launchInstalledSmoke(root, options)).app
+  return electron.launch({ ...options, args: ['--no-sandbox'] })
+}
 const sentinel = join(env.DINKSTER_DESKTOP_DATA, 'update-retains-user-data.txt')
 await mkdir(env.DINKSTER_DESKTOP_DATA, { recursive: true })
 await writeFile(sentinel, 'retained user data\n')

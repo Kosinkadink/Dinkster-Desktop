@@ -152,10 +152,15 @@ Development interpreter and manifest overrides, tools verification and the
 real process/native-window checks are documented under
 [Tools and development](docs/desktop.md#tools-and-development). Isolate HOME,
 the shared library/model registry and Desktop data when running those checks.
-For isolated non-credential smoke tests on macOS, including ad hoc runs, pass
-`--use-mock-keychain` and a private `--user-data-dir` at launch. Verify both in
-Electron's `process.argv` on every start. Do not use these runs to validate
-credential storage or change the user's Keychain to dismiss a prompt.
+For custom signed-out packaged UI tests, import `launchInstalledSmoke` from
+[`installed-smoke.mjs`](packages/e2e/scripts/installed-smoke.mjs). Call
+`const { app, startup } = await launchInstalledSmoke(root, { executablePath, env })`
+on first launch and every reopen, with an absolute disposable root and the
+isolated environment above. Close `app` in `finally`. The helper checks the
+private Electron profile and, on macOS, `--use-mock-keychain` in both startup
+arguments and effective switches. Changing HOME alone leaves the login
+Keychain in scope. Do not use these runs to validate credential storage or
+interact with personal Keychain prompts.
 Pull requests run formatting, types, unit tests, a Linux build, cross-platform
 process ownership and Linux, Windows and macOS native-window checks. Installer and update
 validation remain separate workflows; local checks never publish releases.

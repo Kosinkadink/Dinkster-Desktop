@@ -18,6 +18,10 @@ import { promisify } from 'node:util'
 import { _electron as electron, chromium, expect } from '@playwright/test'
 import { cpuEnvironment } from './cpu-environment.mjs'
 import {
+  installedSmokeArgs,
+  verifyInstalledLaunch,
+} from './installed-smoke.mjs'
+import {
   readCandidate,
   readSignedRelease,
   selectDefaultInstallation,
@@ -46,10 +50,7 @@ const executablePath = process.env.DINKSTER_DESKTOP_EXECUTABLE
   ? resolve(process.env.DINKSTER_DESKTOP_EXECUTABLE)
   : createRequire(join(repository, 'packages/desktop/package.json'))('electron')
 const baseArgs = [
-  '--no-sandbox',
-  // Hosted macOS checks must not wait for an interactive Keychain prompt.
-  ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
-  `--user-data-dir=${join(root, 'electron')}`,
+  ...installedSmokeArgs(root),
   ...(process.env.DINKSTER_DESKTOP_EXECUTABLE
     ? []
     : [join(repository, 'packages/desktop')]),
@@ -172,6 +173,8 @@ async function launch(selection, installedRoot) {
     },
     timeout: 60_000,
   })
+  if (process.env.DINKSTER_DESKTOP_EXECUTABLE)
+    await verifyInstalledLaunch(app, root)
   progress(`launch ${number} connected; pid ${app.process().pid}`, selection)
   app
     .process()

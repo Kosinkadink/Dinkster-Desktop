@@ -773,7 +773,8 @@ try {
     const manager = channelSwitch
       ? await acquireEnvironmentTools({
           ...releases.get('stable').channel.tools,
-          cacheRoot: join(root, 'foreign-tools'),
+          // Each cache retains only one payload. Keep the bootstrap verifier live.
+          cacheRoot: join(root, 'maintenance-tools'),
         })
       : tools
     const hostPath = Object.entries(env).find(

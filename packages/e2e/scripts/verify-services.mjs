@@ -699,19 +699,6 @@ try {
       release: `https://releases.dinkster.org/tools/${pin.label}`,
       cacheRoot: join(root, 'foreign-tools'),
     })
-    // Match HomeProcess for CLI children, including the same-root update.
-    const hostPath = Object.entries(env).find(
-      ([name]) => name.toLowerCase() === 'path',
-    )?.[1]
-    for (const name of Object.keys(env))
-      if (name.toLowerCase() === 'path') delete env[name]
-    env.PATH = [
-      dirname(tools.python),
-      ...(process.platform === 'win32'
-        ? [join(dirname(tools.python), 'Scripts')]
-        : []),
-      ...(hostPath ? [hostPath] : []),
-    ].join(delimiter)
     const releases = new Map()
     for (const channel of receipt.channels) {
       const pin = candidate?.channel === channel ? candidate : undefined
@@ -781,6 +768,26 @@ try {
         result: 'before transition',
       }
     }
+    // Desktop boots with its bundled pin. Use the signed Stable manager for
+    // maintenance: the bootstrap CLI may predate the snapshot's dependencies.
+    const manager = channelSwitch
+      ? await acquireEnvironmentTools({
+          ...releases.get('stable').channel.tools,
+          cacheRoot: join(root, 'foreign-tools'),
+        })
+      : tools
+    const hostPath = Object.entries(env).find(
+      ([name]) => name.toLowerCase() === 'path',
+    )?.[1]
+    for (const name of Object.keys(env))
+      if (name.toLowerCase() === 'path') delete env[name]
+    env.PATH = [
+      dirname(manager.python),
+      ...(process.platform === 'win32'
+        ? [join(dirname(manager.python), 'Scripts')]
+        : []),
+      ...(hostPath ? [hostPath] : []),
+    ].join(delimiter)
     for (const channel of receipt.channels) {
       const selected = releases.get(channel)
       progress('setup started', channel)
@@ -797,7 +804,7 @@ try {
       }[process.platform]
       const environment = (...args) =>
         promisify(execFile)(
-          tools.python,
+          manager.python,
           [
             '-I',
             '-m',

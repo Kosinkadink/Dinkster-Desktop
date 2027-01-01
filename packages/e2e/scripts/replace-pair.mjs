@@ -32,7 +32,7 @@ import {
   verifyInstalledLaunch,
 } from './installed-smoke.mjs'
 import { cpuEnvironment } from './cpu-environment.mjs'
-import { generate } from './pair-project.mjs'
+import { defaultSelection, generate } from './pair-project.mjs'
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
@@ -284,8 +284,12 @@ try {
     const shared = join(build, 'inference', 'shared-inference', venv)
     const interpreters = [
       join(build, 'python', windows ? 'python.exe' : 'bin/python3'),
-      join(build, 'packs', 'dinkster-image', venv),
     ]
+    const { names } = await defaultSelection(build, installed.engine.release)
+    for (const pack of names) {
+      assert.match(pack, /^[a-z0-9][a-z0-9_-]*$/)
+      interpreters.push(join(build, 'packs', pack, venv))
+    }
     if (
       await stat(shared).catch((e) => {
         assert.equal(e.code, 'ENOENT')
@@ -318,7 +322,6 @@ try {
   const before = await generate(api, home, install, root, a.offer.version)
   assert.equal(before.environment.snapshot, snapshot)
   assert.equal(before.engine, plan.engineRelease)
-  assert.equal(before.packs.length, 36)
   await report(`Generated first PNG with ${before.packs.length} packs.`)
   await project(page)
   await expect

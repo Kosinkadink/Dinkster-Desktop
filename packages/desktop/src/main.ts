@@ -11,7 +11,7 @@ import { acquireLifecycleLease, type LifecycleLease } from './lifecycle-lease.js
 import { LifecycleQueue } from './lifecycle-queue.js'
 import { HomeProcess, type HomeStatus } from './home-process.js'
 import { LauncherSelection } from './launcher-tools.js'
-import { isTrustedDesktopIpc } from './ipc-security.js'
+import { isCurrentAccountOrigin, isTrustedDesktopIpc } from './ipc-security.js'
 import { remoteProjectsRequest } from './remote-projects.js'
 import { assetLocations, chooseDirectory, importNativeFile, nativeFileCapabilities, requireLocalFiles, resolveDroppedPath, revealFile, revealModelLocation } from './local-files.js'
 import { saveFile } from './save-file.js'
@@ -576,11 +576,12 @@ ipcMain.handle('desktop:account-sign-in', async (event, ...args: unknown[]) => {
   trustedIpc(event)
   const id = senderWindowId(event)
   const document = documents.get(id)
-  if (!document || document.origin !== home.url || args.length || startingSignIn) throw new Error('Sign-in requires Desktop Home')
+  if (!document || args.length || startingSignIn) throw new Error('Sign-in requires Desktop Home')
   const current = async () => {
     const status = await home.ownedStatus()
     trustedIpc(event)
-    if (documents.get(id) !== document || status.state !== 'ready' || !status.open?.root || !status.homeId) throw new Error('Sign-in context changed')
+    if (documents.get(id) !== document || status.state !== 'ready' || !status.open?.root || !status.homeId
+      || !isCurrentAccountOrigin(document.origin, home.url, status.installationFrontend)) throw new Error('Sign-in context changed')
     return JSON.stringify([status.instance, status.homeId, status.open.root, status.open.engine])
   }
   const endpoint = `${home.url}/api/account`
@@ -657,7 +658,7 @@ for (const [channel, operation] of [
       const status = await currentHome()
       trustedIpc(event)
       if (!document || documents.get(id) !== document || accountRevision !== revision || !status.homeId
-        || (document.origin !== home.url && (!status.installationFrontend || new URL(status.installationFrontend).origin !== document.origin))) {
+        || !isCurrentAccountOrigin(document.origin, home.url, status.installationFrontend)) {
         throw new Error('The requesting account or document changed')
       }
       return status.homeId
